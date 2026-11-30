@@ -464,17 +464,19 @@ file's totals on its set (`residues`, `multi_conformer_residues`).
   Ensemble keeps its counts until its next read; the residue filter leaves out Ensemble models by
   their type.
 
-They are merged off: `coordinate_index.residue_counts: false` in `backend/config/<env>.yml`
-(on locally), and `coordinateIndexJob.residueFill: false`. Off, a read stores chains only and keeps
-any counts an earlier read stored.
+They are on in every environment: `coordinate_index.residue_counts: true` in
+`backend/config/<env>.yml`, and on dev and prod `coordinateIndexJob.residueFill: true` until its
+fill is done. Off, a read stores chains only and keeps any counts an earlier read stored.
 
 Rollout, once the job runs (`coordinateIndexJob.enabled`) and its own fill is done:
 
 1. Switch-on PR: `residue_counts: true` in `backend/config/dev.yml` and `production.yml`, and
    `coordinateIndexJob.residueFill: true`. The first run sends every done set without current
-   counts back to pending as a fill row (about 225,000 on prod, pages of 2,000), and reads them
-   after uploads. Failed sets are left as they are. A set queued again keeps its chains, so the
-   chain filter never loses a model meanwhile. At 500 files a run this takes about 1.6 days.
+   counts back to pending as a fill row (222,236 on prod, 8 on dev, pages of 2,000), and reads
+   them after uploads. Failed sets are left as they are. A set queued again keeps its chains, so
+   the chain filter never loses a model meanwhile. Uncapped (`maxFilesPerRun: 0`), a run reads
+   about 960 files: about 20 to 24 hours. To stop at once, suspend the CronJob (as in
+   "Coordinate index job"); a set already queued stays pending until it is read or put back.
 2. Fill-off PR: `residueFill: false` once a run logs `residue_fill_sets_requeued=0` and none are
    pending:
 

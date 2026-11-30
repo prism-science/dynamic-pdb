@@ -186,8 +186,8 @@ modelCompoundsJob:
 # Reads every model file in our bucket (and the checksum job's copy of each archive model file)
 # and stores its chains: author chain, entity, deposited length, modeled residues and whether it
 # is a protein (S2), one file at a time, outside the API pods. The model search's chain filters
-# read them. On; its fill is done (fill, below). The conformer counts (S3) stay off until their
-# own switch-on PR. See the README, "Coordinate index job".
+# read them. On; its fill is done (fill, below). The conformer counts (S3) are on, with their own
+# fill (residueFill, below). See the README, "Coordinate index job" and "Conformer counts".
 coordinateIndexJob:
   # To stop: false here; until that deploys, suspend the CronJob (README, "Coordinate index job").
   # On again since #217: it was off from 2026-11-25 while S3 denied its reads, because
@@ -203,9 +203,9 @@ coordinateIndexJob:
   # The job claims files for 4 minutes and gives each at most fileTimeout; this ends a run that
   # hangs after both.
   activeDeadlineSeconds: 900
-  # Caps the files one run reads; 0 means no cap. None for the fill: a run then reads for its 4
-  # claim minutes, about 880 files (the model-compounds job uncapped on 2026-11-03), so the fill of
-  # about 225,500 files takes about 22 hours (at 500 files a run, 451 runs, about 1.6 days).
+  # Caps the files one run reads; 0 means no cap. None for the fills: a run then reads for its 4
+  # claim minutes, about 960 files (the chain fill from 2026-11-27: 11,500 to 13,700 files an
+  # hour), so a fill of the 222,236 prod files takes about a day.
   maxFilesPerRun: 0
   fileTimeout: 10m
   # Gives every model file stored before the job existed a set, as a fill row: uploads are read
@@ -216,8 +216,10 @@ coordinateIndexJob:
   # Sends every done file whose conformer counts are missing or from an older reader back to
   # pending as a fill row, so it is read again with counts (S3). Needs
   # coordinate_index.residue_counts on in backend/config/<env>.yml. Waits while fill rows are
-  # pending. Off again once a run logs residue_fill_sets_requeued=0 and none are pending.
-  residueFill: false
+  # pending. Off again once a run logs residue_fill_sets_requeued=0 and none are pending. On: its
+  # first run queues every prod set (222,236; 8 on dev), read in about 20 to 24 hours. To stop at
+  # once, suspend the CronJob (README, "Conformer counts").
+  residueFill: true
   # The largest statement stores the chains of one file (2,000 per insert).
   statementTimeout: 30s
   # The largest file (538 MB, 100 members) streamed with a 40 MB peak in the S3 spike; the limit
