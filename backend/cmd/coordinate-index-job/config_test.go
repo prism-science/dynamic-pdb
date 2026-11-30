@@ -87,6 +87,22 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.ResidueFill)
 }
 
+func Test_should_read_the_claim_window_from_the_environment_when_the_cronjob_sets_it(t *testing.T) {
+	// given: deploy/values.yaml's claimFor reaches the job as DYNAMIC_PDB_COORDINATE_INDEX_CLAIM_FOR.
+	writeTestConfig(t, `
+db:
+  host: localhost
+`)
+	t.Setenv("DYNAMIC_PDB_COORDINATE_INDEX_CLAIM_FOR", "8m")
+
+	// when
+	cfg, err := readConfig("test")
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, 8*time.Minute, cfg.CoordinateIndex.ClaimFor)
+}
+
 func Test_should_count_conformers_in_every_environment_when_the_repository_configs_are_read(t *testing.T) {
 	for _, env := range []string{"local", "dev", "production"} {
 		t.Run(env, func(t *testing.T) {
