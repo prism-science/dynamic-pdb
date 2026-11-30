@@ -186,11 +186,11 @@ modelCompoundsJob:
 # Reads every model file in our bucket (and the checksum job's copy of each archive model file)
 # and stores its chains: author chain, entity, deposited length, modeled residues and whether it
 # is a protein (S2), one file at a time, outside the API pods. The model search's chain filters
-# read them. On, with its fill (see enabled, below); the conformer counts (S3) stay off until
-# their own switch-on PR. See the README, "Coordinate index job".
+# read them. On; its fill is done (fill, below). The conformer counts (S3) stay off until their
+# own switch-on PR. See the README, "Coordinate index job".
 coordinateIndexJob:
   # To stop: false here; until that deploys, suspend the CronJob (README, "Coordinate index job").
-  # On again, with its fill: it was off from 2026-11-25 while S3 denied its reads, because
+  # On again since #217: it was off from 2026-11-25 while S3 denied its reads, because
   # backend/config/<env>.yml still named the old data bucket (cdn.s3.bucket; fixed by #216).
   enabled: true
   # Every 5 minutes, as the model-compounds job.
@@ -210,8 +210,9 @@ coordinateIndexJob:
   fileTimeout: 10m
   # Gives every model file stored before the job existed a set, as a fill row: uploads are read
   # first. The first run with it queues them all; later runs add nothing while fill rows are
-  # pending. Off again once a run logs fill_sets_added=0 and none are pending.
-  fill: true
+  # pending. Off again once a run logs fill_sets_added=0 and none are pending: off since the
+  # fill finished on 2026-11-30.
+  fill: false
   # Sends every done file whose conformer counts are missing or from an older reader back to
   # pending as a fill row, so it is read again with counts (S3). Needs
   # coordinate_index.residue_counts on in backend/config/<env>.yml. Waits while fill rows are
