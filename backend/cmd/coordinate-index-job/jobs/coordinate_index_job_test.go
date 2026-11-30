@@ -77,8 +77,10 @@ type fakeQueue struct {
 	conformerPages   []models.RequeuedSetsPage
 	conformerAfter   []uuid.UUID
 	conformerVersion []string
-	// ensembleTypeSince records each RequeueForEnsembleTypeChanges call.
-	ensembleTypeSince []time.Time
+	// ensembleTypeSince records each RequeueForEnsembleTypeChanges call, depositedFilesSince each
+	// RequeueForDepositedFiles call.
+	ensembleTypeSince   []time.Time
+	depositedFilesSince []time.Time
 	// deposited is what DepositedFileOf answers for each model file; depositedErr fails it;
 	// depositedAsked records each call.
 	deposited      map[uuid.UUID]*models.DepositedFile
@@ -121,6 +123,11 @@ func (q *fakeQueue) DepositedFileOf(_ context.Context, artifactID uuid.UUID) (*m
 	return q.deposited[artifactID], nil
 }
 
+func (q *fakeQueue) RequeueForDepositedFiles(_ context.Context, since time.Time, _ time.Time) (int64, error) {
+	q.depositedFilesSince = append(q.depositedFilesSince, since)
+	return 0, nil
+}
+
 func (q *fakeQueue) RequeueForEnsembleTypeChanges(_ context.Context, since time.Time, _ time.Time) (int64, error) {
 	q.ensembleTypeSince = append(q.ensembleTypeSince, since)
 	return 0, nil
@@ -151,7 +158,14 @@ func (q *fakeQueue) RecordFailure(_ context.Context, artifactID uuid.UUID, messa
 
 // Save resolves the read against the file's FASTA records, and its conformer counts against the
 // file's model types, as DatabaseQueue.Save does inside its transaction.
-func (q *fakeQueue) Save(_ context.Context, artifactID uuid.UUID, read cif.CoordinateIndex, readAt time.Time, conformers bool) (SavedIndex, error) {
+func (q *fakeQueue) Save(
+	_ context.Context,
+	artifactID uuid.UUID,
+	read cif.CoordinateIndex,
+	mapping *models.FileResidueMapping,
+	readAt time.Time,
+	conformers bool,
+) (SavedIndex, error) {
 	q.saveConformers = append(q.saveConformers, conformers)
 	if q.saveErr != nil {
 		return SavedIndex{}, q.saveErr
@@ -164,7 +178,7 @@ func (q *fakeQueue) Save(_ context.Context, artifactID uuid.UUID, read cif.Coord
 		return SavedIndex{}, err
 	}
 	if conformers {
-		stored, err := fileConformers(read.Conformers, q.ensembleType[artifactID])
+		stored, err := storedConformers(read.Conformers, mapping, q.ensembleType[artifactID])
 		if err != nil {
 			return SavedIndex{}, err
 		}
@@ -181,6 +195,23 @@ type fakeFiles struct {
 	// context ends.
 	opened map[string]int
 	delay  map[string]time.Duration
+	// failAfter makes reading a key fail with readErr once its contents are read.
+	failAfter map[string]bool
+	readErr   error
+}
+
+// failingReader returns its contents, then err.
+type failingReader struct {
+	contents io.Reader
+	err      error
+}
+
+func (r *failingReader) Read(buffer []byte) (int, error) {
+	read, err := r.contents.Read(buffer)
+	if errors.Is(err, io.EOF) {
+		return read, r.err
+	}
+	return read, err
 }
 
 func (f *fakeFiles) StoredKey(uri string) (string, bool) {
@@ -209,6 +240,9 @@ func (f *fakeFiles) Open(ctx context.Context, key string) (io.ReadCloser, error)
 	contents, ok := f.contents[key]
 	if !ok {
 		return nil, errors.New("no such object")
+	}
+	if f.failAfter[key] {
+		return io.NopCloser(&failingReader{contents: bytes.NewReader(contents), err: f.readErr}), nil
 	}
 	return io.NopCloser(bytes.NewReader(contents)), nil
 }
@@ -768,6 +802,50 @@ func Test_should_fail_when_a_read_names_an_unknown_residue_key(t *testing.T) {
 	require.ErrorContains(t, err, `unknown residue key "sequence"`)
 }
 
+func Test_should_look_for_usable_deposited_files_only_when_residue_counts_are_on(t *testing.T) {
+	for _, countsOn := range []bool{false, true} {
+		// given
+		queue := &fakeQueue{}
+		cfg := testConfig()
+		cfg.ResidueCounts = countsOn
+		job := newTestJob(t, queue, &fakeFiles{}, cfg)
+
+		// when
+		err := job.Run(context.Background())
+
+		// then: off, no read maps residue numbering, so none records a mapping to retry.
+		require.NoError(t, err)
+		if countsOn {
+			assert.Equal(t, []time.Time{testNow.Add(-cfg.RecentWindow)}, queue.depositedFilesSince)
+		} else {
+			assert.Empty(t, queue.depositedFilesSince)
+		}
+	}
+}
+
+func Test_should_store_no_residue_mapping_when_the_file_is_read_as_an_ensemble_by_type(t *testing.T) {
+	// given: a PDB-format file of an Ensemble model; its entry has no deposited mmCIF.
+	claim := storedClaim("model.pdb", ptr("pdb"), 1)
+	queue := &fakeQueue{
+		claims:       []models.CoordinateIndexClaim{claim},
+		deposited:    map[uuid.UUID]*models.DepositedFile{claim.ArtifactID: nil},
+		ensembleType: map[uuid.UUID]bool{claim.ArtifactID: true},
+	}
+	cfg := testConfig()
+	cfg.ResidueCounts = true
+	job := newTestJob(t, queue, &fakeFiles{contents: map[string][]byte{"model.pdb": []byte(pdbWithAlternates)}}, cfg)
+
+	// when
+	err := job.Run(context.Background())
+
+	// then: an ensemble keeps no counts, so there is no mapping to record or retry.
+	require.NoError(t, err)
+	saved := queue.saved[claim.ArtifactID].index
+	require.NotNil(t, saved.Conformers)
+	assert.Equal(t, models.ConformerScopeEnsembleModelType, saved.Conformers.Scope)
+	assert.Nil(t, saved.Conformers.Mapping)
+}
+
 func Test_should_look_for_ensemble_type_changes_only_when_residue_counts_are_on(t *testing.T) {
 	for _, countsOn := range []bool{false, true} {
 		// given
@@ -832,6 +910,7 @@ func Test_should_key_residues_by_mapped_label_numbering_when_the_entry_has_a_dep
 		conformers := queue.saved[claim.ArtifactID].index.Conformers
 		require.NotNil(t, conformers)
 		assert.Equal(t, ptr(models.ResidueKeyMapped), conformers.Key)
+		assert.Equal(t, &models.FileResidueMapping{Outcome: models.ResidueMappingMapped, CheckedAt: testNow}, conformers.Mapping)
 		assert.Equal(t, []string{"ARG 1 x1", "LYS 2 x1"}, conformerSummaries(conformers))
 		assert.Empty(t, queue.saved[claim.ArtifactID].index.Warnings)
 	}
@@ -870,14 +949,32 @@ func Test_should_save_the_mapping_warning_when_the_mapping_leaves_a_residue_by_a
 }
 
 func Test_should_keep_author_numbering_with_a_warning_when_no_mapping_can_be_read(t *testing.T) {
+	notCopied := depositedFile("deposited.cif")
+	notCopied.URI = ptr("https://files.rcsb.org/download/7ABC.cif")
+	pdbFormat := depositedFile("deposited.cif")
+	pdbFormat.Format = ptr("pdb")
 	cases := map[string]struct {
 		deposited   *models.DepositedFile
 		contents    string
 		wantWarning string
+		wantMapping models.ResidueMapping
 	}{
-		"no deposited model":    {wantWarning: "has no active Deposited model"},
-		"no scheme in the file": {deposited: depositedFile("deposited.cif"), contents: "data_DEP\n_entry.id DEP\n", wantWarning: "has no _pdbx_poly_seq_scheme"},
-		"file missing":          {deposited: depositedFile("missing.cif"), wantWarning: "could not be opened"},
+		"no deposited model": {wantWarning: "has no active Deposited model", wantMapping: models.ResidueMappingNoDepositedModel},
+		"no scheme in the file": {
+			deposited: depositedFile("deposited.cif"), contents: "data_DEP\n_entry.id DEP\n",
+			wantWarning: "has no _pdbx_poly_seq_scheme", wantMapping: models.ResidueMappingDepositedUnusable,
+		},
+		"not an mmCIF file": {
+			deposited: pdbFormat, contents: pdbWithAlternates,
+			wantWarning: "is not an mmCIF file", wantMapping: models.ResidueMappingDepositedUnusable,
+		},
+		"file missing": {deposited: depositedFile("missing.cif"), wantWarning: "could not be opened", wantMapping: models.ResidueMappingDepositedUnavailable},
+		// A gzip header that breaks off may be the stream, not the file: read again on the next copy.
+		"gzip header cut off": {
+			deposited: depositedFile("deposited.cif"), contents: "\x1f\x8b\x08",
+			wantWarning: "could not be opened", wantMapping: models.ResidueMappingDepositedUnavailable,
+		},
+		"not copied yet": {deposited: notCopied, wantWarning: "could not be located", wantMapping: models.ResidueMappingDepositedUnavailable},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -898,14 +995,79 @@ func Test_should_keep_author_numbering_with_a_warning_when_no_mapping_can_be_rea
 			// when
 			err := job.Run(context.Background())
 
-			// then: saved, keyed by author numbering, with the reason.
+			// then: saved, keyed by author numbering, with the reason, and the outcome a later
+			// requeue looks for.
 			require.NoError(t, err)
 			saved := queue.saved[claim.ArtifactID].index
 			require.NotNil(t, saved.Conformers)
 			assert.Equal(t, ptr(models.ResidueKeyAuthor), saved.Conformers.Key)
+			assert.Equal(t, &models.FileResidueMapping{Outcome: testCase.wantMapping, CheckedAt: testNow}, saved.Conformers.Mapping)
 			require.Len(t, saved.Warnings, 1)
 			assert.Contains(t, saved.Warnings[0], testCase.wantWarning)
 		})
+	}
+}
+
+func Test_should_look_for_the_deposited_mmcif_again_for_each_file_while_it_is_unavailable(t *testing.T) {
+	// given: two PDB-format files of one entry whose deposited mmCIF is not in the bucket yet.
+	first, second := storedClaim("first.pdb", ptr("pdb"), 1), storedClaim("second.pdb", ptr("pdb"), 1)
+	deposited := depositedFile("missing.cif")
+	queue := &fakeQueue{
+		claims:    []models.CoordinateIndexClaim{first, second},
+		deposited: map[uuid.UUID]*models.DepositedFile{first.ArtifactID: deposited, second.ArtifactID: deposited},
+	}
+	files := &fakeFiles{contents: map[string][]byte{"first.pdb": []byte(pdbWithAlternates), "second.pdb": []byte(pdbWithAlternates)}}
+	cfg := testConfig()
+	cfg.ResidueCounts = true
+	job := newTestJob(t, queue, files, cfg)
+
+	// when
+	err := job.Run(context.Background())
+
+	// then: the run does not keep the failure, since a copy may come before the second file.
+	require.NoError(t, err)
+	assert.Equal(t, 2, files.opened["missing.cif"])
+	for _, claim := range []models.CoordinateIndexClaim{first, second} {
+		conformers := queue.saved[claim.ArtifactID].index.Conformers
+		require.NotNil(t, conformers)
+		assert.Equal(t, &models.FileResidueMapping{Outcome: models.ResidueMappingDepositedUnavailable, CheckedAt: testNow}, conformers.Mapping)
+	}
+}
+
+func Test_should_record_a_deposited_mmcif_whose_read_breaks_off_as_unavailable(t *testing.T) {
+	// given: two PDB-format files of one entry; reading its deposited mmCIF fails part way, as when
+	// the connection is reset.
+	first, second := storedClaim("first.pdb", ptr("pdb"), 1), storedClaim("second.pdb", ptr("pdb"), 1)
+	deposited := depositedFile("deposited.cif")
+	queue := &fakeQueue{
+		claims:    []models.CoordinateIndexClaim{first, second},
+		deposited: map[uuid.UUID]*models.DepositedFile{first.ArtifactID: deposited, second.ArtifactID: deposited},
+	}
+	files := &fakeFiles{
+		contents: map[string][]byte{
+			"first.pdb": []byte(pdbWithAlternates), "second.pdb": []byte(pdbWithAlternates),
+			"deposited.cif": []byte(depositedWithScheme[:len(depositedWithScheme)/2]),
+		},
+		failAfter: map[string]bool{"deposited.cif": true},
+		readErr:   errors.New("connection reset by peer"),
+	}
+	cfg := testConfig()
+	cfg.ResidueCounts = true
+	job := newTestJob(t, queue, files, cfg)
+
+	// when
+	err := job.Run(context.Background())
+
+	// then: both saved by author numbering, recorded as unavailable (read again on the entry's next
+	// copy), and the failure not kept for the second file.
+	require.NoError(t, err)
+	assert.Equal(t, 2, files.opened["deposited.cif"])
+	for _, claim := range []models.CoordinateIndexClaim{first, second} {
+		saved := queue.saved[claim.ArtifactID].index
+		require.NotNil(t, saved.Conformers)
+		assert.Equal(t, &models.FileResidueMapping{Outcome: models.ResidueMappingDepositedUnavailable, CheckedAt: testNow}, saved.Conformers.Mapping)
+		require.Len(t, saved.Warnings, 1)
+		assert.Contains(t, saved.Warnings[0], "connection reset by peer")
 	}
 }
 

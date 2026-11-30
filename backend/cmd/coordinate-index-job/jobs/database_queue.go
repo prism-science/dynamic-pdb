@@ -61,6 +61,14 @@ func (q *DatabaseQueue) RequeueForEnsembleTypeChanges(ctx context.Context, since
 	return queued, nil
 }
 
+func (q *DatabaseQueue) RequeueForDepositedFiles(ctx context.Context, since time.Time, now time.Time) (int64, error) {
+	queued, err := q.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, now)
+	if err != nil {
+		return 0, fmt.Errorf("coordinate index queue: %w", err)
+	}
+	return queued, nil
+}
+
 func (q *DatabaseQueue) RequeueForConformersAfter(
 	ctx context.Context,
 	after uuid.UUID,
@@ -108,6 +116,7 @@ func (q *DatabaseQueue) Save(
 	ctx context.Context,
 	artifactID uuid.UUID,
 	read cif.CoordinateIndex,
+	mapping *models.FileResidueMapping,
 	readAt time.Time,
 	conformers bool,
 ) (SavedIndex, error) {
@@ -128,7 +137,7 @@ func (q *DatabaseQueue) Save(
 	}
 	if conformers {
 		params.Conformers = func(ensembleType bool) (models.FileConformers, error) {
-			resolved, err := fileConformers(read.Conformers, ensembleType)
+			resolved, err := storedConformers(read.Conformers, mapping, ensembleType)
 			if err != nil {
 				return models.FileConformers{}, err
 			}

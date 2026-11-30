@@ -91,11 +91,13 @@ func mmcifExtraction(ctx context.Context, text string, truncated bool, reference
 		addPositiveInt(fields, "atom_count", result.Atoms.AtomCount)
 		addPositiveInt(fields, "modeled_residues", result.Atoms.ModeledResidues)
 		addPositiveInt(fields, "unique_protein_chains", result.Atoms.ProteinChains)
-		if result.Atoms.ModeledResidues > 0 {
+		// With ATOM-record residues the fraction is reported, 0 when no polymer residue was counted;
+		// without them, only when polymer residues were counted (a polymer written only as HETATM).
+		if result.Atoms.ModeledResidues > 0 || result.Atoms.altlocCounted {
 			addField(fields, "altloc_fraction", result.Atoms.AltlocFraction)
-			if result.Atoms.MemberCount != nil {
-				addPositiveInt(fields, "member_count", *result.Atoms.MemberCount)
-			}
+		}
+		if result.Atoms.ModeledResidues > 0 && result.Atoms.MemberCount != nil {
+			addPositiveInt(fields, "member_count", *result.Atoms.MemberCount)
 		}
 	}
 	review := addCompoundFields(fields, result.Ligands, result.Cofactors, result.Atoms != nil)

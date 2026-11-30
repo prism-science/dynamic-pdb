@@ -343,6 +343,7 @@ func (r *atomSiteReader) result(complete bool) (*AtomStats, map[compoundInstance
 	}
 	if fraction, counted := r.conformers.counts(false, nil).AltlocFraction(); counted {
 		stats.AltlocFraction = fraction
+		stats.altlocCounted = true
 	}
 	stats.MemberCount = wholeModelStates(tally.modelCount, tally)
 	if stats.AtomCount == 0 {

@@ -53,6 +53,10 @@ type Queue interface {
 	// another Ensemble state than the file's models have now: files of model revisions created since
 	// a time, and every file read as an Ensemble's by its type.
 	RequeueForEnsembleTypeChanges(ctx context.Context, since time.Time, now time.Time) (int64, error)
+	// RequeueForDepositedFiles queues done sets again whose last read found no usable deposited
+	// mmCIF to map residue numbering through, once their entry gained a Deposited model or that
+	// model's file was copied since a time, after the read.
+	RequeueForDepositedFiles(ctx context.Context, since time.Time, now time.Time) (int64, error)
 	// RequeueForConformersAfter sends the done sets in the next page after an artifact id whose
 	// conformer counts are missing or from another version back to pending as fill rows.
 	RequeueForConformersAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
@@ -66,8 +70,16 @@ type Queue interface {
 	// Save takes the lengths the file does not state from the FASTA records of the entries of its
 	// models, as the save transaction sees them (resolveIndex), replaces the file's chains and
 	// finishes its set. With conformers it also replaces the file's conformer counts
-	// (fileConformers), with the models' types as the save transaction sees them.
-	Save(ctx context.Context, artifactID uuid.UUID, read cif.CoordinateIndex, readAt time.Time, conformers bool) (SavedIndex, error)
+	// (fileConformers), with the models' types as the save transaction sees them, and how residue
+	// numbering was mapped (mapping, nil when nothing needed it).
+	Save(
+		ctx context.Context,
+		artifactID uuid.UUID,
+		read cif.CoordinateIndex,
+		mapping *models.FileResidueMapping,
+		readAt time.Time,
+		conformers bool,
+	) (SavedIndex, error)
 }
 
 type Config struct {
@@ -198,11 +210,16 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 	}
 	// Only while counts are stored: a read without them keeps the Ensemble state it found, so the
 	// same files would be queued on every run.
-	ensembleTypeChanges := int64(0)
+	ensembleTypeChanges, depositedFiles := int64(0), int64(0)
 	if j.cfg.ResidueCounts {
 		ensembleTypeChanges, err = j.queue.RequeueForEnsembleTypeChanges(ctx, windowStart, started)
 		if err != nil {
 			return fmt.Errorf("queue model files whose ensemble type changed: %w", err)
+		}
+		// Only reads with counts map residue numbering, so only they record a mapping to retry.
+		depositedFiles, err = j.queue.RequeueForDepositedFiles(ctx, windowStart, started)
+		if err != nil {
+			return fmt.Errorf("queue model files whose entry's deposited mmCIF became usable: %w", err)
 		}
 	}
 	fill, fillWaiting := int64(0), false
@@ -223,6 +240,7 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 		"recent_sets_added", recent,
 		"new_entry_sets_requeued", requeued,
 		"ensemble_type_sets_requeued", ensembleTypeChanges,
+		"deposited_file_sets_requeued", depositedFiles,
 		"fill_sets_added", fill,
 		"fill_waiting_for_pending", fillWaiting,
 		"residue_counts", j.cfg.ResidueCounts,
@@ -340,8 +358,9 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 	readCtx, cancel := context.WithTimeout(ctx, j.cfg.FileTimeout)
 	defer cancel()
 	read, from, readErr := j.read(readCtx, claim)
+	var mapping *models.FileResidueMapping
 	if readErr == nil {
-		read, readErr = j.mapResidues(readCtx, claim, read)
+		read, mapping, readErr = j.mapResidues(readCtx, claim, read)
 	}
 	if ctx.Err() != nil {
 		return outcomeStopped, nil
@@ -349,7 +368,7 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 	if readErr != nil {
 		return j.recordFailure(ctx, claim, readErr)
 	}
-	saved, err := j.queue.Save(ctx, claim.ArtifactID, read, j.now(), j.cfg.ResidueCounts)
+	saved, err := j.queue.Save(ctx, claim.ArtifactID, read, mapping, j.now(), j.cfg.ResidueCounts)
 	if err != nil {
 		if ctx.Err() != nil {
 			return outcomeStopped, nil
@@ -380,6 +399,9 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 		attributes = append(attributes, "conformers", string(conformers.Scope), "residue_count_rows", len(conformers.Counts))
 		if conformers.Key != nil {
 			attributes = append(attributes, "residue_key", string(*conformers.Key))
+		}
+		if conformers.Mapping != nil {
+			attributes = append(attributes, "residue_mapping", string(conformers.Mapping.Outcome))
 		}
 		if conformers.Residues != nil && conformers.MultiConformerResidues != nil {
 			attributes = append(attributes,

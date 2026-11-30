@@ -46,6 +46,20 @@ func fileConformers(counts cif.ConformerCounts, ensembleType bool) (models.FileC
 	return conformers, nil
 }
 
+// storedConformers is what a save with conformer counts stores: the read's counts (fileConformers)
+// and, for a file whose counts are kept, how its residue numbering was mapped. An ensemble keeps no
+// counts, so its mapping does not apply.
+func storedConformers(counts cif.ConformerCounts, mapping *models.FileResidueMapping, ensembleType bool) (models.FileConformers, error) {
+	conformers, err := fileConformers(counts, ensembleType)
+	if err != nil {
+		return models.FileConformers{}, err
+	}
+	if conformers.Scope == models.ConformerScopeCounted {
+		conformers.Mapping = mapping
+	}
+	return conformers, nil
+}
+
 func residueKey(key cif.ResidueKey) (models.ResidueKey, error) {
 	switch key {
 	case cif.ResidueKeyLabel:

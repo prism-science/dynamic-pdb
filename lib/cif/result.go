@@ -28,6 +28,9 @@ type AtomStats struct {
 	ModeledResidues int     `json:"modeled_residues"`
 	ProteinChains   int     `json:"unique_protein_chains"`
 	AltlocFraction  float64 `json:"altloc_fraction"`
+	// altlocCounted is set when the conformer counts counted polymer residues, so AltlocFraction
+	// is a measured value even without ATOM-record residues (a polymer written only as HETATM).
+	altlocCounted bool
 	// MemberCount is how many whole-model states the file holds, when it holds several.
 	MemberCount *int `json:"member_count,omitempty"`
 }

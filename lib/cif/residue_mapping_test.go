@@ -336,6 +336,58 @@ func Test_should_take_altloc_fraction_from_the_conformer_counts_when_a_file_is_e
 	}
 }
 
+func Test_should_report_altloc_fraction_when_a_pdb_polymer_is_written_only_as_hetatm(t *testing.T) {
+	// given: chain A's SEQRES names two MSE, both written as HETATM; MSE 1 has letters A 0.5 / B 0.5.
+	text := "SEQRES   1 A    2  MSE MSE\n" +
+		pdbConformerAtom("HETATM", 1, "SE", "A", "MSE", "A", 1, 0.5, "SE") +
+		pdbConformerAtom("HETATM", 2, "SE", "B", "MSE", "A", 1, 0.5, "SE") +
+		pdbConformerAtom("HETATM", 3, "SE", "", "MSE", "A", 2, 1.0, "SE") +
+		"TER       4      MSE A   2\nEND\n"
+
+	// when
+	fields, err := PDBFields(text)
+
+	// then: no ATOM-record residues, but two polymer residues, one with two conformers.
+	require.NoError(t, err)
+	_, hasModeledResidues := fields["modeled_residues"]
+	assert.False(t, hasModeledResidues)
+	assert.Equal(t, 0.5, fields["altloc_fraction"])
+}
+
+func Test_should_report_altloc_fraction_when_an_mmcif_polymer_is_written_only_as_hetatm(t *testing.T) {
+	// given: MSE 1 and MSE 2 are HETATM rows with label numbering; MSE 1 has letters A 0.5 / B 0.5.
+	text := conformerText(
+		conformerAtom{group: "HETATM", element: "SE", atom: "SE", alt: "A", compound: "MSE", labelSeq: "1", occupancy: "0.50"},
+		conformerAtom{group: "HETATM", element: "SE", atom: "SE", alt: "B", compound: "MSE", labelSeq: "1", occupancy: "0.50"},
+		conformerAtom{group: "HETATM", element: "SE", atom: "SE", alt: ".", compound: "MSE", labelSeq: "2", occupancy: "1.00"},
+	)
+
+	// when
+	fields, err := MMCIFFields(text)
+
+	// then
+	require.NoError(t, err)
+	_, hasModeledResidues := fields["modeled_residues"]
+	assert.False(t, hasModeledResidues)
+	assert.Equal(t, 0.5, fields["altloc_fraction"])
+}
+
+func Test_should_report_no_altloc_fraction_when_a_file_has_no_polymer_residues(t *testing.T) {
+	// given: a heme and nothing else, in both formats.
+	pdb := pdbConformerAtom("HETATM", 1, "FE", "", "HEM", "A", 101, 1.0, "FE") + "END\n"
+	mmcif := conformerText(conformerAtom{group: "HETATM", element: "FE", atom: "FE", alt: ".", compound: "HEM", labelSeq: ".", authSeq: "101", occupancy: "1.00"})
+
+	// when
+	pdbFields, pdbErr := PDBFields(pdb)
+	mmcifFields, mmcifErr := MMCIFFields(mmcif)
+
+	// then
+	require.NoError(t, pdbErr)
+	require.NoError(t, mmcifErr)
+	assert.NotContains(t, pdbFields, "altloc_fraction")
+	assert.NotContains(t, mmcifFields, "altloc_fraction")
+}
+
 func Test_should_count_a_modified_residue_inside_its_chain_when_extracting_altloc_fraction(t *testing.T) {
 	// given: ALA 1 without letters, MSE 2 (HETATM with a label_seq_id) with A 0.5 / B 0.5.
 	text := conformerText(

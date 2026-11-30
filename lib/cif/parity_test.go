@@ -28,6 +28,8 @@ var parityFiles = []string{
 	// Alternate conformations (one rule for conformer_count and altloc_fraction, 17 Nov Q1).
 	"conformers/deposited_2CO3.cif", "conformers/deposited_7TDY.cif", "conformers/single_conformer_5RGD.cif",
 	"conformers/qfit_4hxp.cif", "conformers/qfit_3sjm_dna.cif", "conformers/altloc_ensemble_44PS.cif",
+	// A polymer written only as HETATM (all MSE) still has an altloc_fraction.
+	"parity/hetatm_polymer.cif", "parity/hetatm_polymer.pdb",
 	"1A62.pdb", "3CLN.pdb", "3CEB.pdb", "1II5.pdb", "7LTB.pdb", "6OIM.pdb", "2HQZ.pdb",
 	"parity/pdb_rules.pdb", "parity/pdb_no_metal_link.pdb", "parity/pdb_seqres_columns.pdb",
 	"parity/pdb_blank_chain.pdb", "parity/no_seqres_3CEB.pdb",

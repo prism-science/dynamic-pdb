@@ -171,7 +171,9 @@ func pdbExtraction(ctx context.Context, text string, truncated bool, reference *
 		addPositiveInt(fields, "atom_count", tally.atomCount)
 		addPositiveInt(fields, "modeled_residues", len(tally.residues))
 		addPositiveInt(fields, "unique_protein_chains", len(tally.chains))
-		if fraction, counted := conformers.counts(false, nil).AltlocFraction(); counted && len(tally.residues) > 0 {
+		// Counted polymer residues give the fraction, ATOM records or not: a polymer written only as
+		// HETATM (an all-MSE chain) has one too.
+		if fraction, counted := conformers.counts(false, nil).AltlocFraction(); counted {
 			addField(fields, "altloc_fraction", fraction)
 		}
 		if members := wholeModelStates(tally.modelCount, tally); members != nil {

@@ -184,6 +184,45 @@ func (key ResidueKey) Validate() error {
 	}
 }
 
+// ResidueMapping is how a read with conformer counts mapped the residues its file writes without
+// label numbering (PDB format) to label numbering through the entry's deposited mmCIF.
+type ResidueMapping string
+
+const (
+	// ResidueMappingMapped: the deposited mmCIF's _pdbx_poly_seq_scheme was read and applied.
+	ResidueMappingMapped ResidueMapping = "mapped"
+	// ResidueMappingNoDepositedModel: the file's models had no single entry with an active
+	// Deposited model (or that model's file is the file itself). The entry may gain one.
+	ResidueMappingNoDepositedModel ResidueMapping = "no_deposited_model"
+	// ResidueMappingDepositedUnavailable: the deposited file could not be located, opened or read
+	// to the end, as before the checksum job copies an archive file. A later copy can change that.
+	ResidueMappingDepositedUnavailable ResidueMapping = "deposited_unavailable"
+	// ResidueMappingDepositedUnusable: the deposited file is not mmCIF, has no usable scheme or is
+	// over the read limit.
+	ResidueMappingDepositedUnusable ResidueMapping = "deposited_unusable"
+)
+
+var ResidueMappings = []ResidueMapping{
+	ResidueMappingMapped, ResidueMappingNoDepositedModel, ResidueMappingDepositedUnavailable, ResidueMappingDepositedUnusable,
+}
+
+func (mapping ResidueMapping) Validate() error {
+	switch mapping {
+	case ResidueMappingMapped, ResidueMappingNoDepositedModel, ResidueMappingDepositedUnavailable, ResidueMappingDepositedUnusable:
+		return nil
+	default:
+		return unknownValueError("residue mapping", mapping, ResidueMappings)
+	}
+}
+
+// FileResidueMapping is how a read mapped residue numbering (Outcome), and when it looked for the
+// entry's deposited mmCIF (CheckedAt): a Deposited model or copy that comes after that time can
+// change a no_deposited_model or deposited_unavailable outcome.
+type FileResidueMapping struct {
+	Outcome   ResidueMapping
+	CheckedAt time.Time
+}
+
 // ResidueConformerCount is how many residues of a type have a number of conformers in a model file.
 type ResidueConformerCount struct {
 	ResidueType    string
@@ -204,6 +243,9 @@ type FileConformers struct {
 	MultiConformerResidues *int
 	// ReadAsEnsembleType is set when a model using the file was an Ensemble at that read.
 	ReadAsEnsembleType bool
+	// Mapping is how that read mapped residues without label numbering; nil when it had none to map
+	// (an ensemble, or every residue label-numbered).
+	Mapping *FileResidueMapping
 	// Counts are in (ResidueType, ConformerCount) order; empty for an ensemble.
 	Counts []ResidueConformerCount
 }
