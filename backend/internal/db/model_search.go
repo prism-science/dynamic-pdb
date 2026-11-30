@@ -146,15 +146,31 @@ func (search ModelSearch) readsEntryRevision() bool {
 		search.HasRelatedDatasets != nil || len(search.RelatedDatasetRelations) > 0 || search.RelatedDatasetRelationUnstated
 }
 
+// searchShape says how a query uses the search conditions. A condition that can be written two
+// ways is written for that use: what is fast for one is slow for the other.
+type searchShape int
+
+const (
+	// searchAsSet: the query gathers every match (a count, a page of a search with few matches,
+	// a frozen selection), so a condition that finds its matching files once and joins them is
+	// fastest.
+	searchAsSet searchShape = iota + 1
+	// searchWalked: the query walks models in list order and stops at a page (a search with many
+	// matches), so a condition checks each model it passes, through an index.
+	searchWalked
+)
+
 // modelSearchConditions turns the search into SQL conditions on model_revisions, models and the
-// left-joined active entry_revisions row, adding their arguments to args.
-func modelSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+// left-joined active entry_revisions row, written for shape, adding their arguments to args.
+func modelSearchConditions(search ModelSearch, shape searchShape, args map[string]any) ([]string, error) {
 	builders := []func(ModelSearch, map[string]any) ([]string, error){
 		entrySearchConditions,
 		polymerEntitySearchConditions,
 		modelMetadataSearchConditions,
 		modelFileSearchConditions,
-		proteinChainSearchConditions,
+		func(search ModelSearch, args map[string]any) ([]string, error) {
+			return proteinChainSearchConditions(search, shape, args)
+		},
 		residueSearchConditions,
 		metricSearchConditions,
 		reviewFlagSearchConditions,
@@ -308,6 +324,20 @@ func organismContainment(organism string) (string, error) {
 	return string(data), nil
 }
 
+// modelTypeCondition matches the model types, adding their arguments to args. One type is an
+// equality, so model_revisions_active_model_type_idx, ordered by created_at and id within a type,
+// hands a list page its rows in list order. With = any(...) Postgres cannot rely on that order: on
+// a copy of production's catalog (30 Nov), page 2 of model_type=Deposited read and sorted all
+// 73,000 Deposited models (3.7 s); as an equality it takes 2 ms.
+func modelTypeCondition(values []string, args map[string]any) string {
+	if len(values) == 1 {
+		args["search_model_type"] = values[0]
+		return modelTypeExpression + " = :search_model_type"
+	}
+	args["search_model_types"] = pq.StringArray(values)
+	return modelTypeExpression + " = any(cast(:search_model_types as text[]))"
+}
+
 func modelMetadataSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
 	conditions := make([]string, 0)
 	if len(search.ModelTypes) > 0 {
@@ -315,8 +345,7 @@ func modelMetadataSearchConditions(search ModelSearch, args map[string]any) ([]s
 		if err != nil {
 			return nil, err
 		}
-		conditions = append(conditions, modelTypeExpression+" = any(cast(:search_model_types as text[]))")
-		args["search_model_types"] = pq.StringArray(values)
+		conditions = append(conditions, modelTypeCondition(values, args))
 	}
 	if len(search.Purposes) > 0 {
 		values, err := validatedStrings(search.Purposes)
@@ -438,9 +467,8 @@ const confirmedCompoundCondition = `exists (select 1
 // proteinChainSearchConditions counts the protein chains of the model's coordinate file, as the
 // coordinate-index job stored them (S2). A file the job has not read has no chains, so it never
 // matches; a file queued for a new read keeps the chains of its last read until the new read
-// replaces them. The subquery finds the matching files once; the length index serves a bounded
-// at_least search.
-func proteinChainSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+// replaces them. See proteinChainCondition for the two ways the condition is written.
+func proteinChainSearchConditions(search ModelSearch, shape searchShape, args map[string]any) ([]string, error) {
 	filter := search.ProteinChains
 	if filter == nil {
 		return nil, nil
@@ -472,31 +500,57 @@ func proteinChainSearchConditions(search ModelSearch, args map[string]any) ([]st
 			*filter.MinLength, *filter.MaxLength, ErrInvalidModelSearch)
 	}
 	args["search_protein_chains_min"] = filter.MinChains
+	var chainsOfFile, enoughChains string
 	switch filter.Mode {
 	case ProteinChainsAtLeast:
-		lengthConditions := ""
-		for _, condition := range withinBounds {
-			lengthConditions += " and " + condition
-		}
-		return []string{`model_revisions.primary_artifact_id in (select search_chain.artifact_id
-			from coordinate_index_chains search_chain
-			where search_chain.protein` + lengthConditions + `
-			group by search_chain.artifact_id
-			having count(*) >= :search_protein_chains_min)`}, nil
+		chainsOfFile = strings.Join(append([]string{"search_chain.protein"}, withinBounds...), " and ")
+		enoughChains = "count(*) >= :search_protein_chains_min"
 	case ProteinChainsEvery:
 		if len(withinBounds) == 0 {
 			return nil, fmt.Errorf("protein chain mode %s needs a length bound: %w", filter.Mode, ErrInvalidModelSearch)
 		}
 		// A chain of unknown length makes the bound null, so the filtered count leaves it out and
 		// the file does not match.
-		return []string{`model_revisions.primary_artifact_id in (select search_chain.artifact_id
-			from coordinate_index_chains search_chain
-			where search_chain.protein
-			group by search_chain.artifact_id
-			having count(*) >= :search_protein_chains_min
-			   and count(*) filter (where ` + strings.Join(withinBounds, " and ") + `) = count(*))`}, nil
+		chainsOfFile = "search_chain.protein"
+		enoughChains = "count(*) >= :search_protein_chains_min and count(*) filter (where " +
+			strings.Join(withinBounds, " and ") + ") = count(*)"
 	default:
 		return nil, fmt.Errorf("unknown protein chain mode %q: %w", filter.Mode, ErrInvalidModelSearch)
+	}
+	condition, err := proteinChainCondition(shape, chainsOfFile, enoughChains)
+	if err != nil {
+		return nil, err
+	}
+	return []string{condition}, nil
+}
+
+// proteinChainCondition matches a model whose coordinate file has protein chains satisfying
+// enoughChains among its chains satisfying chainsOfFile, written for shape:
+//   - searchAsSet finds the matching files once (grouped over the chain table; the length index
+//     serves a bounded at_least search) and joins them. On a copy of production's catalog (30 Nov)
+//     a count of protein_chains_min=5 takes 0.5 s this way and 1.1 s checking each model.
+//   - searchWalked checks each model it passes through the chain table's primary key, so a page
+//     of a broad search stops after its rows. Joined as a set, the planner instead walked the
+//     models and rescanned the whole list of matching files for each one: on the same copy, a
+//     page of protein_chains_min=2 took 2.7 s that way and takes 5 ms this way.
+func proteinChainCondition(shape searchShape, chainsOfFile, enoughChains string) (string, error) {
+	switch shape {
+	case searchAsSet:
+		return `model_revisions.primary_artifact_id in (select search_chain.artifact_id
+			from coordinate_index_chains search_chain
+			where ` + chainsOfFile + `
+			group by search_chain.artifact_id
+			having ` + enoughChains + `)`, nil
+	case searchWalked:
+		// An aggregate over no chains still gives one row, with a count of 0, so a file with no
+		// matching chains fails the having clause as it fails the grouped one.
+		return `exists (select 1
+			from coordinate_index_chains search_chain
+			where search_chain.artifact_id = model_revisions.primary_artifact_id
+			  and ` + chainsOfFile + `
+			having ` + enoughChains + `)`, nil
+	default:
+		return "", fmt.Errorf("unknown search shape %d", shape)
 	}
 }
 

@@ -487,7 +487,14 @@ func modelRevisionListQuery(filters ModelRevisionFilters) (string, map[string]an
 		return "", nil, errors.New("after and offset cannot be combined")
 	}
 
-	fromWhere, args, err := modelRevisionFromWhere(filters)
+	// A search with few matches collects them all, then orders them; any other list walks the
+	// models in list order until it has a page.
+	collectMatches := filters.Search != nil && filters.SearchMatchesFew
+	shape := searchWalked
+	if collectMatches {
+		shape = searchAsSet
+	}
+	fromWhere, args, err := modelRevisionFromWhere(filters, shape)
 	if err != nil {
 		return "", nil, err
 	}
@@ -517,7 +524,7 @@ func modelRevisionListQuery(filters ModelRevisionFilters) (string, map[string]an
 		args["offset"] = *filters.Offset
 	}
 
-	if filters.Search != nil && filters.SearchMatchesFew {
+	if collectMatches {
 		// The materialized match list keeps the planner from walking every model in list order.
 		query := `with search_matches as materialized (
 			    select model_revisions.id, model_revisions.created_at
@@ -537,8 +544,9 @@ func modelRevisionListQuery(filters ModelRevisionFilters) (string, map[string]an
 }
 
 // modelRevisionFromWhere is the from and where clauses of a model revision list: every filter
-// except paging. The where clause always exists, so callers can append "and" conditions.
-func modelRevisionFromWhere(filters ModelRevisionFilters) (string, map[string]any, error) {
+// except paging, with the search's conditions written for shape. The where clause always exists,
+// so callers can append "and" conditions.
+func modelRevisionFromWhere(filters ModelRevisionFilters, shape searchShape) (string, map[string]any, error) {
 	conditions := []string{"true"}
 	args := map[string]any{}
 
@@ -596,7 +604,7 @@ func modelRevisionFromWhere(filters ModelRevisionFilters) (string, map[string]an
 		args["idempotency_key"] = *filters.IdempotencyKey
 	}
 	if filters.Search != nil {
-		searchConditions, err := modelSearchConditions(*filters.Search, args)
+		searchConditions, err := modelSearchConditions(*filters.Search, shape, args)
 		if err != nil {
 			return "", nil, fmt.Errorf("build model search conditions: %w", err)
 		}
@@ -625,7 +633,8 @@ func (r *ModelsRepository) CountCapped(ctx context.Context, filters ModelRevisio
 	if limit < 0 {
 		return 0, false, errors.New("count limit must be non-negative")
 	}
-	fromWhere, args, err := modelRevisionFromWhere(filters)
+	// A count gathers every match, up to limit.
+	fromWhere, args, err := modelRevisionFromWhere(filters, searchAsSet)
 	if err != nil {
 		return 0, false, fmt.Errorf("build model revision count query: %w", err)
 	}

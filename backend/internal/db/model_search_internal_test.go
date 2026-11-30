@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,4 +64,85 @@ func withoutSQLComments(text string) string {
 		}
 	}
 	return strings.Join(kept, "\n")
+}
+
+// A broad chain search's page walks the models in list order and checks each one through the
+// chain table's primary key; counts and the pages of searches with few matches find the
+// matching files once. Either way round is many times slower (see proteinChainCondition).
+func TestProteinChainConditionShapes(t *testing.T) {
+	probe := normalizedSQL(`exists (select 1 from coordinate_index_chains search_chain
+		where search_chain.artifact_id = model_revisions.primary_artifact_id`)
+	set := normalizedSQL(`model_revisions.primary_artifact_id in (select search_chain.artifact_id
+		from coordinate_index_chains search_chain`)
+	limit := 51
+	modes := map[string]*ProteinChainFilter{
+		"at least": {Mode: ProteinChainsAtLeast, MinChains: 2},
+		"every":    {Mode: ProteinChainsEvery, MinChains: 2, MinLength: &limit},
+	}
+	for name, filter := range modes {
+		t.Run(name, func(t *testing.T) {
+			// given
+			search := ModelSearch{ProteinChains: filter}
+			walked := ModelRevisionFilters{Search: &search, Limit: &limit}
+			collected := ModelRevisionFilters{Search: &search, Limit: &limit, SearchMatchesFew: true}
+
+			// when
+			walkedQuery, _, walkedErr := modelRevisionListQuery(walked)
+			collectedQuery, _, collectedErr := modelRevisionListQuery(collected)
+			countWhere, _, countErr := modelRevisionFromWhere(walked, searchAsSet)
+
+			// then
+			require.NoError(t, walkedErr)
+			require.NoError(t, collectedErr)
+			require.NoError(t, countErr)
+			assert.Contains(t, normalizedSQL(walkedQuery), probe)
+			assert.NotContains(t, normalizedSQL(walkedQuery), set)
+			assert.Contains(t, normalizedSQL(collectedQuery), set)
+			assert.NotContains(t, normalizedSQL(collectedQuery), probe)
+			assert.Contains(t, normalizedSQL(countWhere), set)
+			assert.NotContains(t, normalizedSQL(countWhere), probe)
+		})
+	}
+}
+
+func TestProteinChainConditionRefusesAnUnknownShape(t *testing.T) {
+	// when
+	_, err := proteinChainCondition(searchShape(0), "search_chain.protein", "count(*) >= 1")
+
+	// then
+	require.EqualError(t, err, "unknown search shape 0")
+}
+
+// One model type is an equality, which lets the model-type index give a page its rows in list
+// order; several types need any(...).
+func TestModelTypeConditionShapes(t *testing.T) {
+	cases := map[string]struct {
+		types []string
+		want  string
+		args  map[string]any
+	}{
+		"one type": {
+			types: []string{"Deposited"},
+			want:  "(model_revisions.metadata ->> 'model_type') = :search_model_type",
+			args:  map[string]any{"search_model_type": "Deposited"},
+		},
+		"several types": {
+			types: []string{"Deposited", "Ensemble"},
+			want:  "(model_revisions.metadata ->> 'model_type') = any(cast(:search_model_types as text[]))",
+			args:  map[string]any{"search_model_types": pq.StringArray{"Deposited", "Ensemble"}},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// given
+			args := map[string]any{}
+
+			// when
+			condition := modelTypeCondition(tc.types, args)
+
+			// then
+			assert.Equal(t, tc.want, condition)
+			assert.Equal(t, tc.args, args)
+		})
+	}
 }
