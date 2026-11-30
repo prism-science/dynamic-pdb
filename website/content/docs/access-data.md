@@ -14,6 +14,8 @@ Open an entry or model and select an available file's download link. Files may b
 
 The API provides public records without authentication. Responses use JSON format, with records inside a `data` field. Scripts and LLM agents should use these structured records to retrieve metadata and file references. The [API reference](/docs/api) describes every endpoint and request format.
 
+Some fields hold a value from a list, such as a status or a reason code. A list marked `x-extensible-enum` in the [OpenAPI specification](/api/openapi.yaml) can gain values. A script should handle a value it does not know, for example by showing it as text or by stopping with a message that the script needs an update, and never treat it as one of the listed values.
+
 For reproducible analysis, retain the entry and model identifiers, file checksums where available, and the date of retrieval. Public records may change when a newer revision is approved.
 
 ### 1. Find an entry by PDB ID

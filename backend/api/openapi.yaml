@@ -17,6 +17,11 @@ info:
 
     Every request and response is a JSON:API document: send and accept
     `application/vnd.api+json`.
+
+    Some fields hold a value from a list, such as a status or a reason code. A list
+    marked `x-extensible-enum` can gain values in responses: handle a value you do not
+    know (show it as text, or stop and say the client needs an update), and never read
+    it as one of the listed values. Requests still accept only the listed values.
 servers:
   - url: https://dynamicpdb.com/api
     description: Production
@@ -4122,7 +4127,10 @@ components:
         and files Dynamic PDB or one of Prism's accounts added, CC0 1.0. not_confirmed: files
         other people deposited, "Reuse terms not yet confirmed by the depositor" until they
         confirm. repository: files another repository holds, under that repository's terms.
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum: [cc0, not_confirmed, repository]
+      x-extensible-enum: [cc0, not_confirmed, repository]
       x-enum-varnames: [ReuseTermsCc0, ReuseTermsNotConfirmed, ReuseTermsRepository]
 
     SelectionFileRole:
@@ -4131,7 +4139,10 @@ components:
         primary: the model revision's primary file. model: another file of the model revision.
         run_input, run_output: an input or output of a run of the model revision. entry: a file
         of the entry revision.
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum: [primary, model, run_input, run_output, entry]
+      x-extensible-enum: [primary, model, run_input, run_output, entry]
       x-enum-varnames:
         [
           SelectionFileRolePrimary,
@@ -4148,7 +4159,10 @@ components:
         one and the checksum job computed it from the bytes. not_recorded: neither exists yet
         (the job has not read the bytes, could not, or found them differing from the declared
         size).
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum: [declared, computed, not_recorded]
+      x-extensible-enum: [declared, computed, not_recorded]
       x-enum-varnames:
         [SelectionSHA256SourceDeclared, SelectionSHA256SourceComputed, SelectionSHA256SourceNotRecorded]
 
@@ -4178,7 +4192,10 @@ components:
         select the entry's Deposited model too). modified_coordinates: the coordinate files of
         the selected Dynamic PDB models. all_files: every file of the selected models and their
         entries (coordinates, structure factors, logs, sequences, other).
+        Requests outside this list get 422. Responses may gain values (x-extensible-enum): handle a
+        value you do not know, and never read it as one of the values listed here.
       enum: [original_mmcif, modified_coordinates, all_files]
+      x-extensible-enum: [original_mmcif, modified_coordinates, all_files]
       x-enum-varnames:
         [DownloadFileChoiceOriginalMmcif, DownloadFileChoiceModifiedCoordinates, DownloadFileChoiceAllFiles]
 
@@ -4190,7 +4207,10 @@ components:
         preparing: the zip is being written. ready: download it until expires_at. blocked: the
         files to include add up to more than max_archive_bytes; nothing was written. failed:
         message says why. expired: a ready archive past expires_at; ask again.
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum: [queued, planning, planned, preparing, ready, blocked, failed, expired]
+      x-extensible-enum: [queued, planning, planned, preparing, ready, blocked, failed, expired]
       x-enum-varnames:
         [DownloadStatusQueued, DownloadStatusPlanning, DownloadStatusPlanned, DownloadStatusPreparing,
          DownloadStatusReady, DownloadStatusBlocked, DownloadStatusFailed, DownloadStatusExpired]
@@ -4455,7 +4475,11 @@ components:
 
     DownloadSizeKind:
       type: string
+      description: >
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum: [exact, partial, unknown]
+      x-extensible-enum: [exact, partial, unknown]
       x-enum-varnames: [DownloadSizeKindExact, DownloadSizeKindPartial, DownloadSizeKindUnknown]
 
     DownloadPreviewReuseTerms:
@@ -4498,7 +4522,10 @@ components:
         SHA-256. linked: Dynamic PDB holds no copy; the manifest gives the source URL.
         unavailable: cannot be read in its recorded form, for example "original bytes
         unavailable" (the source now serves other bytes and no copy was kept).
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum: [included, linked, unavailable]
+      x-extensible-enum: [included, linked, unavailable]
       x-enum-varnames:
         [DownloadFileAvailabilityIncluded, DownloadFileAvailabilityLinked, DownloadFileAvailabilityUnavailable]
 
@@ -4510,7 +4537,12 @@ components:
         original_bytes_unavailable, source_unreadable, copy_not_in_storage, copy_missing,
         copy_differs and read_failed are unavailable. Only read_failed (Dynamic PDB's copy could
         not be read while the archive was prepared) may be fetched by a retry.
+        Responses may gain values (x-extensible-enum): handle a value you do not know, and never
+        read it as one of the values listed here.
       enum:
+        [over_copy_limit, copy_failed, copy_off, not_checked_yet, copied_after_planning, stored_file_differs,
+         original_bytes_unavailable, source_unreadable, copy_not_in_storage, copy_missing, copy_differs, read_failed]
+      x-extensible-enum:
         [over_copy_limit, copy_failed, copy_off, not_checked_yet, copied_after_planning, stored_file_differs,
          original_bytes_unavailable, source_unreadable, copy_not_in_storage, copy_missing, copy_differs, read_failed]
       x-enum-varnames:

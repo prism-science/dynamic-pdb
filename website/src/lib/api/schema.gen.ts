@@ -1143,17 +1143,17 @@ export interface components {
             source_size_bytes: number | null;
         };
         /**
-         * @description What a file may be reused under, as an archive's manifest says it. cc0: PDB archive files, and files Dynamic PDB or one of Prism's accounts added, CC0 1.0. not_confirmed: files other people deposited, "Reuse terms not yet confirmed by the depositor" until they confirm. repository: files another repository holds, under that repository's terms.
+         * @description What a file may be reused under, as an archive's manifest says it. cc0: PDB archive files, and files Dynamic PDB or one of Prism's accounts added, CC0 1.0. not_confirmed: files other people deposited, "Reuse terms not yet confirmed by the depositor" until they confirm. repository: files another repository holds, under that repository's terms. Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         ReuseTerms: "cc0" | "not_confirmed" | "repository";
         /**
-         * @description primary: the model revision's primary file. model: another file of the model revision. run_input, run_output: an input or output of a run of the model revision. entry: a file of the entry revision.
+         * @description primary: the model revision's primary file. model: another file of the model revision. run_input, run_output: an input or output of a run of the model revision. entry: a file of the entry revision. Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         SelectionFileRole: "primary" | "model" | "run_input" | "run_output" | "entry";
         /**
-         * @description declared: recorded with the file when it was added. computed: the file was added without one and the checksum job computed it from the bytes. not_recorded: neither exists yet (the job has not read the bytes, could not, or found them differing from the declared size).
+         * @description declared: recorded with the file when it was added. computed: the file was added without one and the checksum job computed it from the bytes. not_recorded: neither exists yet (the job has not read the bytes, could not, or found them differing from the declared size). Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         SelectionSHA256Source: "declared" | "computed" | "not_recorded";
@@ -1172,12 +1172,12 @@ export interface components {
             prepare: boolean;
         };
         /**
-         * @description original_mmcif: the PDB's coordinate file, byte for byte, of each selected model whose own record holds it, usually the Deposited models (a computed model does not hold it; select the entry's Deposited model too). modified_coordinates: the coordinate files of the selected Dynamic PDB models. all_files: every file of the selected models and their entries (coordinates, structure factors, logs, sequences, other).
+         * @description original_mmcif: the PDB's coordinate file, byte for byte, of each selected model whose own record holds it, usually the Deposited models (a computed model does not hold it; select the entry's Deposited model too). modified_coordinates: the coordinate files of the selected Dynamic PDB models. all_files: every file of the selected models and their entries (coordinates, structure factors, logs, sequences, other). Requests outside this list get 422. Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         DownloadFileChoice: "original_mmcif" | "modified_coordinates" | "all_files";
         /**
-         * @description queued: waiting to be planned. planning: the selection is read and its files added up. planned: the preview is ready; the archive is built once asked for (prepare_requested). preparing: the zip is being written. ready: download it until expires_at. blocked: the files to include add up to more than max_archive_bytes; nothing was written. failed: message says why. expired: a ready archive past expires_at; ask again.
+         * @description queued: waiting to be planned. planning: the selection is read and its files added up. planned: the preview is ready; the archive is built once asked for (prepare_requested). preparing: the zip is being written. ready: download it until expires_at. blocked: the files to include add up to more than max_archive_bytes; nothing was written. failed: message says why. expired: a ready archive past expires_at; ask again. Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         DownloadStatus: "queued" | "planning" | "planned" | "preparing" | "ready" | "blocked" | "failed" | "expired";
@@ -1311,7 +1311,10 @@ export interface components {
             /** @description Files left out of bytes because no size is known for them. */
             files_size_unknown?: number;
         };
-        /** @enum {string} */
+        /**
+         * @description Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
+         * @enum {string}
+         */
         DownloadSizeKind: "exact" | "partial" | "unknown";
         /** @description The files by the terms they may be reused under. cc0: PDB archive files and Prism's own models, CC0 1.0. not_confirmed: files other people deposited, "Reuse terms not yet confirmed by the depositor" until they confirm. repository: files another repository holds, under its terms. We ask that you acknowledge Dynamic PDB and cite the depositors of the entries you use. */
         DownloadPreviewReuseTerms: {
@@ -1327,12 +1330,12 @@ export interface components {
             without_identifier: number;
         };
         /**
-         * @description How the manifest lists a file. included: in the zip, checked against its recorded SHA-256. linked: Dynamic PDB holds no copy; the manifest gives the source URL. unavailable: cannot be read in its recorded form, for example "original bytes unavailable" (the source now serves other bytes and no copy was kept).
+         * @description How the manifest lists a file. included: in the zip, checked against its recorded SHA-256. linked: Dynamic PDB holds no copy; the manifest gives the source URL. unavailable: cannot be read in its recorded form, for example "original bytes unavailable" (the source now serves other bytes and no copy was kept). Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         DownloadFileAvailability: "included" | "linked" | "unavailable";
         /**
-         * @description Why the archive leaves a file out. over_copy_limit, copy_failed, copy_off, not_checked_yet and copied_after_planning are linked; stored_file_differs, original_bytes_unavailable, source_unreadable, copy_not_in_storage, copy_missing, copy_differs and read_failed are unavailable. Only read_failed (Dynamic PDB's copy could not be read while the archive was prepared) may be fetched by a retry.
+         * @description Why the archive leaves a file out. over_copy_limit, copy_failed, copy_off, not_checked_yet and copied_after_planning are linked; stored_file_differs, original_bytes_unavailable, source_unreadable, copy_not_in_storage, copy_missing, copy_differs and read_failed are unavailable. Only read_failed (Dynamic PDB's copy could not be read while the archive was prepared) may be fetched by a retry. Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
          * @enum {string}
          */
         DownloadReasonCode: "over_copy_limit" | "copy_failed" | "copy_off" | "not_checked_yet" | "copied_after_planning" | "stored_file_differs" | "original_bytes_unavailable" | "source_unreadable" | "copy_not_in_storage" | "copy_missing" | "copy_differs" | "read_failed";
