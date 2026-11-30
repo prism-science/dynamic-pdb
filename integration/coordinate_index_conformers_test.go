@@ -3,10 +3,12 @@ package integration
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -155,6 +157,55 @@ func Test_should_store_conformer_counts_for_every_model_type_when_the_coordinate
 	assert.ElementsMatch(t, []uuid.UUID{files[0], files[2]}, heldFiles)
 }
 
+func Test_should_map_a_pdb_file_once_its_entrys_deposited_mmcif_is_copied(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if os.Getenv(integrationRunEnv) != "1" {
+		t.Skip("set " + integrationRunEnv + "=1 to run integration tests")
+	}
+
+	// given: an archive entry whose Deposited model's file the checksum job has not copied yet, and a
+	// qFit PDB file uploaded to it. The job reads the qFit file with conformer counts on.
+	root := repoRoot(t)
+	backendBinaryPath := buildBackend(t, root)
+	jobBinaryPath := buildCoordinateIndexJob(t, root)
+	database, schemaEnv := setupMigratedSchema(t, root)
+	auth := seedUserAndIssueToken(t, database)
+	s3 := newS3Stub(t)
+	defer s3.Close()
+	backend := startBackendWithEnv(t, root, backendBinaryPath, s3.URL(), schemaEnv)
+	archive := seedArchiveModelFile(t, database, time.Now().Add(-time.Hour))
+	qfit6LLX, err := os.ReadFile(filepath.Join(root, "lib", "cif", "testdata", "conformers", "qfit_6llx.pdb"))
+	require.NoError(t, err)
+	qfitFile := createModelWithStoredFile(t, backend.URL, auth.AccessToken, s3, archive.EntryID, "6llx_qfit.pdb", "pdb", string(qfit6LLX))
+	setModelType(t, database, qfitFile, "Multiconformer")
+	activateModelsOfEntry(t, database, archive.EntryID)
+	firstOutput := runCoordinateIndexJob(t, root, jobBinaryPath, s3.URL(), schemaEnv)
+	require.Equal(t, "done", coordinateIndexStatus(t, database, qfitFile), firstOutput)
+	require.Equal(t, "author", residueKey(t, database, qfitFile), "no copy of the deposited mmCIF to map through yet")
+	require.Equal(t, "deposited_unavailable", residueMapping(t, database, qfitFile))
+	require.Contains(t, setWarnings(t, database, qfitFile), "could not be located")
+
+	// when: the checksum job records its copy of the deposited mmCIF, and the job runs again.
+	objectPath := fmt.Sprintf("/dynamic-pdb/%s/models/%s/artifacts/%s/%s.cif", archive.EntryID, archive.ModelID, archive.ArtifactID, archive.PDBID)
+	s3.recordBody(objectPath, []byte(depositedSchemeFor6LLX))
+	_, err = database.Conn.ExecContext(t.Context(),
+		`update artifact_checksums
+		 set status = 'verified', sha256 = $2, size_bytes = $3, stored_uri = $4, copy_status = 'copied', checked_at = now()
+		 where artifact_id = $1`,
+		archive.ArtifactID, sha256Hex(depositedSchemeFor6LLX), len(depositedSchemeFor6LLX), s3.URL()+objectPath)
+	require.NoError(t, err)
+	output := runCoordinateIndexJob(t, root, jobBinaryPath, s3.URL(), schemaEnv)
+
+	// then: the qFit file is read again and mapped through the copy; its counts are unchanged.
+	assert.Contains(t, output, "deposited_file_sets_requeued=1")
+	assert.Equal(t, "done", coordinateIndexStatus(t, database, qfitFile), output)
+	assert.Equal(t, "mapped", residueKey(t, database, qfitFile))
+	assert.Equal(t, "mapped", residueMapping(t, database, qfitFile))
+	assert.Equal(t, conformerModels[4].rows, residueCounts(t, database, qfitFile))
+}
+
 // depositedSchemeFor6LLX is a deposited mmCIF for the 6LLX qFit fixture's residues A 175–179: one
 // atom each, and the _pdbx_poly_seq_scheme mapping them to label chain A residues 1–5.
 const depositedSchemeFor6LLX = `data_6LLX
@@ -229,6 +280,14 @@ func residueKey(t *testing.T, database integrationDB, artifactID uuid.UUID) stri
 }
 
 // residueCounts writes each count row of a file as "type count xresidues", nil when it has none.
+func residueMapping(t *testing.T, database integrationDB, artifactID uuid.UUID) string {
+	t.Helper()
+	var mapping string
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select coalesce(residue_mapping, '-') from coordinate_index_sets where artifact_id = $1`, artifactID).Scan(&mapping))
+	return mapping
+}
+
 func residueCounts(t *testing.T, database integrationDB, artifactID uuid.UUID) []string {
 	t.Helper()
 	rows := textRows(t, database,

@@ -331,6 +331,75 @@ func (r *CoordinateIndexRepository) RequeueForEnsembleTypeChanges(ctx context.Co
 	return queued, nil
 }
 
+// RequeueForDepositedFiles queues done sets again, ahead of the fill, whose last read could not map
+// their residues without label numbering because the entry had no usable deposited mmCIF
+// (residue_mapping no_deposited_model or deposited_unavailable), once that may have changed: since
+// the given time, the entry gained an active Deposited model revision (found through the
+// (created_by, created_at) index, as in RequeueForNewEntries), or the checksum job recorded a copy of
+// an active Deposited model's file (through the index of copied rows by checked_at). It also takes
+// counted sets with residues still keyed by author numbering and no recorded outcome: reads from
+// before residue_mapping existed.
+//
+// A set is queued when the event came after its read looked for the deposited mmCIF
+// (residue_mapping_checked_at; read_at for the older reads), less depositedEventMargin: the event
+// times come from other processes' clocks, and an extra read is cheaper than a file left unmapped.
+// A read after the event looks again, so it never queues the file twice. A Deposited revision that
+// becomes active by a review decision alone is not seen, as in RequeueForNewEntries. The job calls
+// it only while it stores conformer counts. It returns how many sets it queued.
+// depositedEventMargin is how long before a read's look for the deposited mmCIF an event still
+// queues the file (RequeueForDepositedFiles).
+const depositedEventMargin = time.Minute
+
+func (r *CoordinateIndexRepository) RequeueForDepositedFiles(ctx context.Context, since time.Time, now time.Time) (int64, error) {
+	query := `with events as (
+			    select models.entry_id, recent.created_at as happened_at
+			    from users
+			    join lateral (
+			      select model_revisions.model_id, model_revisions.created_at, model_revisions.state, model_revisions.metadata
+			      from model_revisions
+			      where model_revisions.created_by = users.id and model_revisions.created_at >= $1
+			    ) recent on true
+			    join models on models.id = recent.model_id
+			    where recent.state = 'active' and recent.metadata ->> 'model_type' = 'Deposited'
+			    union all
+			    select models.entry_id, artifact_checksums.checked_at as happened_at
+			    from artifact_checksums
+			    join model_revisions deposited on deposited.primary_artifact_id = artifact_checksums.artifact_id
+			    join models on models.id = deposited.model_id
+			    where artifact_checksums.copy_status = 'copied'
+			      and artifact_checksums.checked_at >= $1
+			      and deposited.state = 'active'
+			      and deposited.metadata ->> 'model_type' = 'Deposited'
+			  ), entry_events as (
+			    select entry_id, max(happened_at) as happened_at from events group by entry_id
+			  ), stale as (
+			    select distinct sets.artifact_id
+			    from entry_events
+			    join models on models.entry_id = entry_events.entry_id
+			    join model_revisions on model_revisions.model_id = models.id
+			    join coordinate_index_sets sets on sets.artifact_id = model_revisions.primary_artifact_id
+			    where sets.status = 'done'
+			      and (sets.residue_mapping in ('no_deposited_model', 'deposited_unavailable')
+			           or (sets.residue_mapping is null and sets.conformers = 'counted'
+			               and sets.residue_key in ('author', 'mixed')))
+			      and coalesce(sets.residue_mapping_checked_at, sets.read_at) < entry_events.happened_at + $3::interval
+			  )
+			  update coordinate_index_sets
+			  set status = 'pending', fill = false, attempts = 0, next_attempt_at = $2, last_error = null
+			  from stale
+			  where coordinate_index_sets.artifact_id = stale.artifact_id`
+	margin := fmt.Sprintf("%d seconds", int(depositedEventMargin/time.Second))
+	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query, since, now, margin)
+	if err != nil {
+		return 0, fmt.Errorf("queue coordinate index sets whose deposited mmCIF changed since %s: %w", since.Format(time.RFC3339), err)
+	}
+	queued, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count queued coordinate index sets: %w", err)
+	}
+	return queued, nil
+}
+
 // RequeueForConformersAfter takes the next limit sets in artifact order after the given id and
 // sends each done one whose conformer counts are missing or from another cif.ResidueCountVersion
 // back to pending as a fill row: the file is read again, its chains as before, with conformer
@@ -549,12 +618,14 @@ type coordinateIndexSetRow struct {
 	ReadAt        sql.NullTime   `db:"read_at"`
 	FASTAEntryIDs pq.StringArray `db:"fasta_entry_ids"`
 	// The conformer columns: all null until a read with conformer counts.
-	ResiduesVersion        sql.NullString `db:"residues_version"`
-	Conformers             sql.NullString `db:"conformers"`
-	ResidueKey             sql.NullString `db:"residue_key"`
-	Residues               sql.NullInt64  `db:"residues"`
-	MultiConformerResidues sql.NullInt64  `db:"multi_conformer_residues"`
-	ReadAsEnsembleType     sql.NullBool   `db:"read_as_ensemble_type"`
+	ResiduesVersion         sql.NullString `db:"residues_version"`
+	Conformers              sql.NullString `db:"conformers"`
+	ResidueKey              sql.NullString `db:"residue_key"`
+	Residues                sql.NullInt64  `db:"residues"`
+	MultiConformerResidues  sql.NullInt64  `db:"multi_conformer_residues"`
+	ReadAsEnsembleType      sql.NullBool   `db:"read_as_ensemble_type"`
+	ResidueMapping          sql.NullString `db:"residue_mapping"`
+	ResidueMappingCheckedAt sql.NullTime   `db:"residue_mapping_checked_at"`
 }
 
 type coordinateIndexResidueCountRow struct {
@@ -578,7 +649,8 @@ type coordinateIndexChainRow struct {
 // file has none.
 func (r *CoordinateIndexRepository) Get(ctx context.Context, artifactID uuid.UUID) (*models.CoordinateIndexSet, error) {
 	query := `select artifact_id, status, fill, reader_version, warnings, attempts, last_error, read_at, fasta_entry_ids,
-			         residues_version, conformers, residue_key, residues, multi_conformer_residues, read_as_ensemble_type
+			         residues_version, conformers, residue_key, residues, multi_conformer_residues, read_as_ensemble_type,
+			         residue_mapping, residue_mapping_checked_at
 			  from coordinate_index_sets
 			  where artifact_id = $1`
 	var row coordinateIndexSetRow
@@ -689,6 +761,13 @@ func (row coordinateIndexSetRow) conformers() (*models.FileConformers, error) {
 		multi := int(row.MultiConformerResidues.Int64)
 		conformers.MultiConformerResidues = &multi
 	}
+	if row.ResidueMapping.Valid {
+		outcome := models.ResidueMapping(row.ResidueMapping.String)
+		if err := outcome.Validate(); err != nil {
+			return nil, fmt.Errorf("read residue mapping: %w", err)
+		}
+		conformers.Mapping = &models.FileResidueMapping{Outcome: outcome, CheckedAt: row.ResidueMappingCheckedAt.Time}
+	}
 	return conformers, nil
 }
 
@@ -790,12 +869,22 @@ func (r *CoordinateIndexRepository) replaceConformers(ctx context.Context, artif
 			return fmt.Errorf("insert coordinate index residue counts: %w", err)
 		}
 	}
+	var mapping *string
+	var mappingCheckedAt *time.Time
+	if conformers.Mapping != nil {
+		if err := conformers.Mapping.Outcome.Validate(); err != nil {
+			return fmt.Errorf("conformers: %w", err)
+		}
+		outcome, checkedAt := string(conformers.Mapping.Outcome), conformers.Mapping.CheckedAt
+		mapping, mappingCheckedAt = &outcome, &checkedAt
+	}
 	query := `update coordinate_index_sets
 			  set residues_version = $2, conformers = $3, residue_key = $4, residues = $5,
-			      multi_conformer_residues = $6, read_as_ensemble_type = $7
+			      multi_conformer_residues = $6, read_as_ensemble_type = $7,
+			      residue_mapping = $8, residue_mapping_checked_at = $9
 			  where artifact_id = $1 and status = 'pending'`
 	updated, err := querier.ExecContext(ctx, query, artifactID, conformers.Version, string(conformers.Scope), key,
-		conformers.Residues, conformers.MultiConformerResidues, conformers.ReadAsEnsembleType)
+		conformers.Residues, conformers.MultiConformerResidues, conformers.ReadAsEnsembleType, mapping, mappingCheckedAt)
 	if err != nil {
 		return fmt.Errorf("store conformer columns: %w", err)
 	}

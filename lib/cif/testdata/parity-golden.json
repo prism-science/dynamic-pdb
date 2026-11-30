@@ -858,6 +858,23 @@
       "authors": []
     }
   },
+  "parity/hetatm_polymer.cif": {
+    "atom_count": 3,
+    "modeled_residues": 0,
+    "unique_protein_chains": 0,
+    "altloc_fraction": 0.5,
+    "compounds": [],
+    "header": {
+      "authors": []
+    }
+  },
+  "parity/hetatm_polymer.pdb": {
+    "atom_count": 3,
+    "modeled_residues": 0,
+    "unique_protein_chains": 0,
+    "altloc_fraction": 0.5,
+    "compounds": []
+  },
   "parity/ihm_probe.cif": {
     "atom_count": 6,
     "modeled_residues": 2,

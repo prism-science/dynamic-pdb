@@ -1,0 +1,6 @@
+SEQRES   1 A    2  MSE MSE
+HETATM    1 SE  AMSE A   1       1.000   2.000   3.000  0.50 20.00          SE
+HETATM    2 SE  BMSE A   1       1.000   2.000   3.000  0.50 20.00          SE
+HETATM    3 SE   MSE A   2       1.000   2.000   3.000  1.00 20.00          SE
+TER       4      MSE A   2
+END

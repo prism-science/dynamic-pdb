@@ -156,6 +156,70 @@ const MMCIF = [
   "#",
 ].join("\n");
 
+// A polymer written only as HETATM (an all-MSE chain): MSE 1 with letters A and B, MSE 2 without.
+const HETATM_POLYMER_PDB = [
+  "SEQRES   1 A    2  MSE MSE",
+  atomLine({ record: "HETATM", serial: 1, name: " SE ", resName: "MSE", altLoc: "A", resSeq: 1, element: "SE" }),
+  atomLine({ record: "HETATM", serial: 2, name: " SE ", resName: "MSE", altLoc: "B", resSeq: 1, element: "SE" }),
+  atomLine({ record: "HETATM", serial: 3, name: " SE ", resName: "MSE", resSeq: 2, element: "SE" }),
+  "TER       4      MSE A   2",
+  "END",
+].join("\n");
+
+const HETATM_POLYMER_MMCIF = [
+  "data_TEST",
+  "loop_",
+  "_atom_site.group_PDB",
+  "_atom_site.id",
+  "_atom_site.type_symbol",
+  "_atom_site.label_atom_id",
+  "_atom_site.label_alt_id",
+  "_atom_site.label_comp_id",
+  "_atom_site.label_asym_id",
+  "_atom_site.label_entity_id",
+  "_atom_site.label_seq_id",
+  "_atom_site.pdbx_PDB_ins_code",
+  "_atom_site.occupancy",
+  "_atom_site.auth_seq_id",
+  "_atom_site.auth_asym_id",
+  "_atom_site.pdbx_PDB_model_num",
+  "HETATM 1 SE SE A MSE A 1 1 ? 0.50 1 A 1",
+  "HETATM 2 SE SE B MSE A 1 1 ? 0.50 1 A 1",
+  "HETATM 3 SE SE . MSE A 1 2 ? 1.00 2 A 1",
+  "#",
+].join("\n");
+
+for (const [format, text] of [
+  ["pdb", HETATM_POLYMER_PDB],
+  ["mmcif", HETATM_POLYMER_MMCIF],
+]) {
+  test(`should_report_altloc_fraction_when_a_${format}_polymer_is_written_only_as_hetatm`, () => {
+    // when
+    const facts = parseStructureFacts(text, format);
+
+    // then: no ATOM-record residues, but two polymer residues, one with two conformers (as lib/cif).
+    assert.equal(facts.metadata.modeled_residues, undefined);
+    assert.equal(facts.metadata.altloc_fraction, 0.5);
+  });
+}
+
+test("should_report_no_altloc_fraction_when_a_file_has_no_polymer_residues", () => {
+  // given: a heme and nothing else, in both formats.
+  const pdb = [atomLine({ record: "HETATM", serial: 1, name: "FE  ", resName: "HEM", resSeq: 101, element: "FE" }), "END"].join("\n");
+  const mmcif = HETATM_POLYMER_MMCIF.split("\n")
+    .filter((line) => !line.startsWith("HETATM"))
+    .concat(["HETATM 1 FE FE . HEM A 2 . ? 1.00 101 A 1", "#"])
+    .join("\n");
+
+  // when
+  const pdbFacts = parseStructureFacts(pdb, "pdb");
+  const mmcifFacts = parseStructureFacts(mmcif, "mmcif");
+
+  // then
+  assert.equal(pdbFacts.metadata.altloc_fraction, undefined);
+  assert.equal(mmcifFacts.metadata.altloc_fraction, undefined);
+});
+
 test("mmcif picks the refinement software, not the first one listed", () => {
   const facts = parseStructureFacts(MMCIF, "mmcif");
 

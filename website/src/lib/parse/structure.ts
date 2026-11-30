@@ -499,9 +499,9 @@ function parseMmcif(fileText: string): StructureFacts {
       instanceFacts.chainsUndeclared = true;
     }
   }
-  // As lib/cif's mmCIF extraction: with modeled residues, altloc_fraction is reported, 0 when no
-  // polymer residue was counted.
-  residueTally.altlocFraction = conformers.altlocFraction() ?? 0;
+  // As lib/cif's mmCIF extraction: counted polymer residues give altloc_fraction, ATOM records or
+  // not (a polymer written only as HETATM); with modeled residues and none counted, it is 0.
+  residueTally.altlocFraction = conformers.altlocFraction() ?? (residueTally.residues.size > 0 ? 0 : null);
   applyCounts(facts, atomCount, residueTally, instances, readMetalcLinks(text), annotations);
   facts.glycans = annotations.glycans;
 
@@ -622,7 +622,7 @@ function applyCounts(
   if (residueTally.chains.size > 0) {
     facts.metadata.unique_protein_chains = residueTally.chains.size;
   }
-  if (residueCount > 0 && residueTally.altlocFraction !== null) {
+  if (residueTally.altlocFraction !== null) {
     facts.metadata.altloc_fraction = residueTally.altlocFraction;
   }
   const memberCount = residueTally.memberCount();
