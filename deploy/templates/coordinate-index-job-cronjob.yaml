@@ -67,6 +67,8 @@ spec:
                   value: {{ .Values.coordinateIndexJob.maxFilesPerRun | quote }}
                 - name: DYNAMIC_PDB_COORDINATE_INDEX_FILE_TIMEOUT
                   value: {{ .Values.coordinateIndexJob.fileTimeout | quote }}
+                - name: DYNAMIC_PDB_COORDINATE_INDEX_CLAIM_FOR
+                  value: {{ .Values.coordinateIndexJob.claimFor | quote }}
                 - name: DYNAMIC_PDB_COORDINATE_INDEX_FILL
                   value: {{ .Values.coordinateIndexJob.fill | quote }}
                 - name: DYNAMIC_PDB_COORDINATE_INDEX_RESIDUE_FILL
