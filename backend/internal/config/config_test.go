@@ -668,6 +668,39 @@ func Test_should_turn_model_search_on_when_env_var_sets_it(t *testing.T) {
 	assert.True(t, cfg.ModelSearch.FiltersEnabled)
 }
 
+func Test_should_leave_chain_filters_off_unless_config_or_env_var_sets_them(t *testing.T) {
+	// given
+	t.Chdir(writeSampleConfig(t))
+
+	// when
+	defaults, err := config.ReadFromFile("test")
+	require.NoError(t, err)
+	t.Setenv("DYNAMIC_PDB_MODEL_SEARCH_CHAIN_FILTERS_ENABLED", "true")
+	withEnv, err := config.ReadFromFile("test")
+
+	// then
+	require.NoError(t, err)
+	assert.False(t, defaults.ModelSearch.ChainFiltersEnabled)
+	assert.True(t, withEnv.ModelSearch.ChainFiltersEnabled)
+}
+
+func Test_should_turn_chain_filters_on_in_every_environment_config(t *testing.T) {
+	// given
+	t.Chdir(filepath.Join("..", ".."))
+	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
+	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
+	expected := map[string]bool{"local": true, "dev": true, "production": true}
+
+	for name, enabled := range expected {
+		// when
+		cfg, err := config.ReadFromFile(name)
+
+		// then: on everywhere since their switch-on, after the coordinate-index fill.
+		require.NoError(t, err, name)
+		assert.Equal(t, enabled, cfg.ModelSearch.ChainFiltersEnabled, name)
+	}
+}
+
 func Test_should_leave_residue_filters_off_unless_config_or_env_var_sets_them(t *testing.T) {
 	// given
 	t.Chdir(writeSampleConfig(t))

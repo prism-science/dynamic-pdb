@@ -19,6 +19,7 @@ build:
 	@mkdir -p bin "$(GOCACHE)"
 	GOCACHE="$(GOCACHE)" $(GO) build -o bin/server ./cmd/server
 	GOCACHE="$(GOCACHE)" $(GO) build -o bin/archive-worker ./cmd/archive-worker
+	GOCACHE="$(GOCACHE)" $(GO) build -o bin/coordinate-index-job ./cmd/coordinate-index-job
 
 test:
 	@mkdir -p "$(GOCACHE)"

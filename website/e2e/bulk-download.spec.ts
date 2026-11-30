@@ -7,7 +7,7 @@ import path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { createActiveEntry, createActiveModel, createActiveModelWithFile } from "./support/api";
+import { createActiveEntry, createActiveModel, createActiveModelWithFile, storeFile } from "./support/api";
 import { markStoredFileVerified } from "./support/database";
 import { freshPdbId } from "./support/fakeRcsb";
 import { expect, test } from "./support/fixtures";
@@ -74,14 +74,6 @@ async function startFailingS3(failingPath: string): Promise<{ url: string; close
 /** The drawer's archive card for the first archive, or a retry. */
 function archiveCards(page: Page) {
   return page.getByRole("dialog", { name: "Download selection" }).locator("[data-archive-id]");
-}
-
-/** Stores a file's bytes in the S3 stand-in, where an upload would have put them. */
-async function storeFile(uri: string, content: string): Promise<void> {
-  const response = await fetch(uri, { method: "PUT", body: content });
-  if (!response.ok) {
-    throw new Error(`store ${uri}: HTTP ${response.status}`);
-  }
 }
 
 function unzipList(zipPath: string): string[] {

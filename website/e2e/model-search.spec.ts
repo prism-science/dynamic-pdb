@@ -1,10 +1,13 @@
+import { execFile } from "node:child_process";
+import path from "node:path";
+
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
-import { createActiveEntry, createActiveModel } from "./support/api";
+import { createActiveEntry, createActiveModel, createActiveModelWithFile, storeFile } from "./support/api";
 import { reviewer, signIn } from "./support/auth";
 import { openReviewFlag, saveModelFileCompounds } from "./support/database";
 import { expect, test } from "./support/fixtures";
-import { stack } from "./support/stack";
+import { coordinateIndexJobEnvironment, stack } from "./support/stack";
 
 // The model search on /browse against GET /v1/models (filters are on in
 // backend/config/local.yml). Each test makes its own entries with a resolution
@@ -360,6 +363,157 @@ test("should leave out models whose compound copies all need review only when th
     await expect(sharedPanel.getByRole("checkbox", { name: EXCLUDE_NEEDS_REVIEW })).toBeDisabled();
     await sharedPanel.getByRole("button", { name: "Apply filters" }).click();
     await expect(shared).toHaveURL("/browse");
+  } finally {
+    await shared.close();
+  }
+});
+
+/**
+ * Runs the coordinate-index job once: it reads every model file waiting for
+ * its chains, stores them, then exits.
+ */
+function runCoordinateIndexJob(): Promise<void> {
+  const backendDirectory = path.join(__dirname, "../../backend");
+  return new Promise((resolve, reject) => {
+    execFile(
+      path.join(backendDirectory, "bin/coordinate-index-job"),
+      [],
+      { cwd: backendDirectory, env: { ...process.env, ...coordinateIndexJobEnvironment() }, timeout: 120_000 },
+      (error, _stdout, stderr) =>
+        error ? reject(new Error(`coordinate-index job: ${error.message}\n${stderr}`)) : resolve(),
+    );
+  });
+}
+
+/**
+ * An mmCIF file of protein chains named A, B, C… in the order given. Each
+ * entity is polypeptide(L) with `length` positions in _entity_poly_seq, the
+ * deposited sequence; each chain models only its first three residues, since a
+ * chain's length counts the residues without coordinates too.
+ */
+function mmcifWithChains(entities: { chains: number; length: number }[]): string {
+  const lines = ["data_TEST", "loop_", "_entity_poly.entity_id", "_entity_poly.type"];
+  entities.forEach((_, index) => lines.push(`${index + 1} 'polypeptide(L)'`));
+  lines.push("#", "loop_", "_entity_poly_seq.entity_id", "_entity_poly_seq.num", "_entity_poly_seq.mon_id");
+  entities.forEach((entity, index) => {
+    for (let position = 1; position <= entity.length; position++) {
+      lines.push(`${index + 1} ${position} ALA`);
+    }
+  });
+  lines.push(
+    "#",
+    "loop_",
+    "_atom_site.group_PDB",
+    "_atom_site.label_comp_id",
+    "_atom_site.label_asym_id",
+    "_atom_site.label_entity_id",
+    "_atom_site.label_seq_id",
+    "_atom_site.auth_seq_id",
+    "_atom_site.auth_asym_id",
+  );
+  let chainIndex = 0;
+  entities.forEach((entity, index) => {
+    for (let copy = 0; copy < entity.chains; copy++) {
+      const chain = String.fromCharCode("A".charCodeAt(0) + chainIndex++);
+      for (let residue = 1; residue <= 3; residue++) {
+        lines.push(`ATOM ALA ${chain} ${index + 1} ${residue} ${residue} ${chain}`);
+      }
+    }
+  });
+  lines.push("#", "");
+  return lines.join("\n");
+}
+
+// Researchers' example 2: "more than four protein chains, each longer than 300
+// residues" is protein_chains_min=5&protein_chain_length_min=301.
+test("should find models by their protein chains with the panel, and count chains the two ways the API does", async ({
+  page,
+  browser,
+  request,
+  submitterApi,
+  reviewerApi,
+  runTag,
+}) => {
+  // given one entry with three models, whose mmCIF files the coordinate-index job has read
+  const resolution = uniqueResolution();
+  const entryId = await createActiveEntry(submitterApi, reviewerApi, `43a chains ${runTag}`, {
+    resolution: Number(resolution),
+  });
+  const files = {
+    fiveLong: mmcifWithChains([{ chains: 5, length: 400 }]),
+    fiveLongOneShort: mmcifWithChains([
+      { chains: 5, length: 400 },
+      { chains: 1, length: 120 },
+    ]),
+    fourLong: mmcifWithChains([{ chains: 4, length: 400 }]),
+  };
+  const models: Record<keyof typeof files, string> = { fiveLong: "", fiveLongOneShort: "", fourLong: "" };
+  for (const [name, content] of Object.entries(files) as [keyof typeof files, string][]) {
+    const created = await createActiveModelWithFile(submitterApi, reviewerApi, entryId, {
+      title: `43a ${name} ${runTag}`,
+      modelType: "Multiconformer",
+      rFree: 0.2,
+      uploadedMmcif: content,
+    });
+    await storeFile(created.modelFile.uri, content);
+    models[name] = created.modelId;
+  }
+  await runCoordinateIndexJob();
+  const resolutionQuery = `resolution_min=${resolution}&resolution_max=${resolution}`;
+  await page.goto(`/browse?${resolutionQuery}`);
+  await expect(page.getByText("3 models match these filters", { exact: true })).toBeVisible();
+  const panel = page.getByRole("search", { name: "Filter models" });
+  // The Model group, which holds the block, is open from the start.
+  const chains = panel.getByRole("group", { name: "Protein chains" });
+
+  // when the reader asks for at least five chains, before any length
+  await chains.getByRole("textbox", { name: /^At least/ }).fill("5");
+
+  // then how chains are counted waits for a length
+  await expect(chains.getByText("Add a chain length to choose how chains are counted.", { exact: true })).toBeVisible();
+  await expect(chains.getByRole("radio")).toHaveCount(0);
+
+  // when the length is added and the search applied
+  await chains.getByLabel("Chain length minimum").fill("301");
+  await expect(chains.getByRole("radio", { name: "At least that many in the range (others any length)" })).toBeChecked();
+  await panel.getByRole("button", { name: "Apply filters" }).click();
+
+  // then the URL holds the API's parameters, without the default count, and
+  // both files with five long chains match, the one with a short sixth chain too
+  await expect(page).toHaveURL(`/browse?${resolutionQuery}&protein_chains_min=5&protein_chain_length_min=301`);
+  await expect(page.getByText("2 models match these filters", { exact: true })).toBeVisible();
+  expect((await resultModelIds(page)).sort()).toEqual([models.fiveLong, models.fiveLongOneShort].sort());
+  const atLeast = await apiSearch(request, searchQuery(page));
+  expect(await resultModelIds(page)).toEqual(atLeast.ids);
+  expect(atLeast.total).toEqual({ count: 2, exact: true });
+
+  // when every chain must be in the range, and four chains are enough
+  await chains.getByRole("textbox", { name: /^At least/ }).fill("4");
+  await chains.getByRole("radio", { name: "Every protein chain in the range" }).check();
+  await panel.getByRole("button", { name: "Apply filters" }).click();
+
+  // then the file with a short chain drops out and the four-chain file matches
+  await expect(page).toHaveURL(
+    `/browse?${resolutionQuery}&protein_chains_min=4&protein_chain_length_min=301&protein_chain_mode=every`,
+  );
+  await expect(page.getByText("2 models match these filters", { exact: true })).toBeVisible();
+  expect((await resultModelIds(page)).sort()).toEqual([models.fiveLong, models.fourLong].sort());
+  const query = searchQuery(page);
+  const every = await apiSearch(request, query);
+  expect(await resultModelIds(page)).toEqual(every.ids);
+  expect(every.total).toEqual({ count: 2, exact: true });
+
+  // and a new visitor with the same URL sees the same search
+  const shared = await browser.newPage();
+  try {
+    await shared.goto(`/browse?${query}`);
+    const sharedPanel = shared.getByRole("search", { name: "Filter models" });
+    const sharedChains = sharedPanel.getByRole("group", { name: "Protein chains" });
+    await expect(sharedChains.getByRole("textbox", { name: /^At least/ })).toHaveValue("4");
+    await expect(sharedChains.getByLabel("Chain length minimum")).toHaveValue("301");
+    await expect(sharedChains.getByRole("radio", { name: "Every protein chain in the range" })).toBeChecked();
+    await expect(shared.getByText("2 models match these filters", { exact: true })).toBeVisible();
+    expect(await resultModelIds(shared)).toEqual(every.ids);
   } finally {
     await shared.close();
   }

@@ -38,6 +38,13 @@ export type TestModel = {
    */
   modelFileSizeBytes?: number;
   /**
+   * An mmCIF model file uploaded to our bucket (under artifacts/<id>/, where an
+   * upload puts it), so the API queues it for the coordinate-index job. Its
+   * SHA-256 and size are recorded from these bytes, which the test stores. Not
+   * with the other model file fields.
+   */
+  uploadedMmcif?: string;
+  /**
    * Records the structure factors without a SHA-256, so a saved selection
    * marks them "not verified against the bytes at save time".
    */
@@ -194,17 +201,19 @@ export class BackendClient {
     if (model.modelFileContent !== undefined && model.modelFileSizeBytes !== undefined) {
       throw new Error("a test model's file has content or a recorded size, not both");
     }
+    if (
+      model.uploadedMmcif !== undefined &&
+      (model.archive || model.modelFileContent !== undefined || model.modelFileSizeBytes !== undefined)
+    ) {
+      throw new Error("an uploaded mmCIF test model takes no archive file, other content or recorded size");
+    }
+    const location = modelFileLocation(model, modelArtifactId, fileBase);
+    const content = model.modelFileContent ?? model.uploadedMmcif;
     const modelFile: ModelFileRecord = {
       artifactId: modelArtifactId,
-      uri: model.archive ? `${stack.rcsbURL}/download/${model.pdbId}.cif` : `${fileBase}/model.pdb`,
-      sha256:
-        model.modelFileContent === undefined
-          ? "a".repeat(64)
-          : createHash("sha256").update(model.modelFileContent).digest("hex"),
-      sizeBytes:
-        model.modelFileContent !== undefined
-          ? Buffer.byteLength(model.modelFileContent)
-          : (model.modelFileSizeBytes ?? 100),
+      uri: location.uri,
+      sha256: content === undefined ? "a".repeat(64) : createHash("sha256").update(content).digest("hex"),
+      sizeBytes: content !== undefined ? Buffer.byteLength(content) : (model.modelFileSizeBytes ?? 100),
     };
     const response = await this.post(`/v1/entries/${entryId}/models`, {
       model: {
@@ -219,10 +228,10 @@ export class BackendClient {
         artifacts: [
           {
             id: modelArtifactId,
-            name: model.archive ? `${model.pdbId}.cif` : "model.pdb",
+            name: location.name,
             level: "L2",
             type: "model",
-            format: model.archive ? "mmcif" : "pdb",
+            format: location.format,
             uri: modelFile.uri,
             sha256: modelFile.sha256,
             size_bytes: modelFile.sizeBytes,
@@ -364,6 +373,36 @@ export async function createActiveModelWithFile(
   const { modelId, revisionId, modelFile } = await submitter.createModel(entryId, model);
   await reviewer.approveModelRevision(entryId, modelId, revisionId);
   return { modelId, modelFile };
+}
+
+/**
+ * Where a test model's file lives, and under which name and format. fileBase
+ * is the test's own folder in the S3 stand-in, for files only recorded.
+ */
+function modelFileLocation(
+  model: TestModel,
+  artifactId: string,
+  fileBase: string,
+): { uri: string; name: string; format: "mmcif" | "pdb" } {
+  if (model.archive) {
+    return { uri: `${stack.rcsbURL}/download/${model.pdbId}.cif`, name: `${model.pdbId}.cif`, format: "mmcif" };
+  }
+  if (model.uploadedMmcif !== undefined) {
+    return {
+      uri: `${stack.s3URL}/${stack.s3Bucket}/uploads/artifacts/${artifactId}/model.cif`,
+      name: "model.cif",
+      format: "mmcif",
+    };
+  }
+  return { uri: `${fileBase}/model.pdb`, name: "model.pdb", format: "pdb" };
+}
+
+/** Stores a file's bytes in the S3 stand-in, where an upload would have put them. */
+export async function storeFile(uri: string, content: string): Promise<void> {
+  const response = await fetch(uri, { method: "PUT", body: content });
+  if (!response.ok) {
+    throw new Error(`store ${uri}: HTTP ${response.status}`);
+  }
 }
 
 export async function expectStatus<Body = unknown>(

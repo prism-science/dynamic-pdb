@@ -4,6 +4,7 @@ import {
   metricKeyValues,
   modelPurposeValues,
   modelSearchSourceValues,
+  proteinChainModeValues,
   structureMethodValues,
   structureModelTypeValues,
   type components,
@@ -38,16 +39,12 @@ export type ModelSearchParameter = Exclude<
 >;
 
 /**
- * GET /v1/models filters the panel does not offer yet. The protein chain
- * filters, the residue filters and the related dataset filters each have a
- * server switch of their own and answer 400 until it is on; their panel
- * controls come with that switch-on.
+ * GET /v1/models filters the panel does not offer yet. The residue filters have
+ * a server switch of their own and answer 400 until it is on; their panel
+ * controls come with that switch-on. The related dataset filters are on, but
+ * their panel controls are not built yet.
  */
 export const MODEL_SEARCH_PARAMETERS_NOT_OFFERED = [
-  "protein_chains_min",
-  "protein_chain_length_min",
-  "protein_chain_length_max",
-  "protein_chain_mode",
   "residue_type",
   "residue_conformers_min",
   "residues_min",
@@ -66,6 +63,32 @@ export const FILTER_GROUPS: readonly { id: FilterGroupId; label: string }[] = [
 
 export type FilterChoice = { value: string; label: string };
 
+/**
+ * Filters that work together and show as one block inside their group, under
+ * the block's label: the protein chain filters.
+ */
+export type FilterBlockId = "protein_chains";
+
+export const FILTER_BLOCKS: Readonly<Record<FilterBlockId, { label: string; help: string }>> = {
+  protein_chains: {
+    label: "Protein chains",
+    help:
+      "Chains of the coordinate file's first model; each copy of a chain counts. Lengths are deposited " +
+      "sequence lengths, residues without coordinates included. A file not read yet never matches.",
+  },
+};
+
+/**
+ * Parameters a filter means nothing without: the API answers 400 for it alone.
+ * The panel shows the filter only once one of them has a value, and Apply drops
+ * its value otherwise.
+ */
+export type FilterRequirement = {
+  anyOf: readonly ModelSearchParameter[];
+  /** Shown in the filter's place while none has a value. */
+  hint: string;
+};
+
 type FilterBase = {
   /** Unique key of the control; the parameter name for one-parameter filters. */
   id: string;
@@ -73,6 +96,9 @@ type FilterBase = {
   label: string;
   /** One line under the label, when the label alone could mislead. */
   help?: string;
+  /** The block the filter shows in; consecutive filters of a block show together. */
+  block?: FilterBlockId;
+  requires?: FilterRequirement;
 };
 
 /** Free text values, each its own repeated parameter (organism=A&organism=B). */
@@ -97,6 +123,34 @@ export type RangeFilter = FilterBase & {
   minParameter: ModelSearchParameter;
   maxParameter: ModelSearchParameter;
   unit?: string;
+  /** Whole numbers from this value up, as the API takes them; any decimal number otherwise. */
+  wholeFrom?: number;
+};
+
+/** One whole number with no partner: "at least … chains". */
+export type NumberFilter = FilterBase & {
+  kind: "number";
+  parameter: ModelSearchParameter;
+  minimum: number;
+  maximum?: number;
+  placeholder?: string;
+};
+
+/**
+ * One value from a short list, as radio buttons. The default is the API's own,
+ * so it is never written to the URL.
+ */
+export type OneOfFilter = FilterBase & {
+  kind: "one_of";
+  parameter: ModelSearchParameter;
+  choices: readonly FilterChoice[];
+  defaultValue: string;
+  /**
+   * The search the API runs for the default value given on its own: without any parameter this
+   * filter requires, and without this criterion's parameter. The panel reads such a URL as this
+   * criterion, since it hides the control there and Apply would drop the value, widening the search.
+   */
+  defaultAloneMeans?: { parameter: ModelSearchParameter; value: string };
 };
 
 /** A boolean parameter that may also be left out: any, true or false. */
@@ -128,7 +182,9 @@ export type ModelSearchFilter =
   | ChoiceListFilter
   | RangeFilter
   | YesNoFilter
-  | OptionFilter;
+  | OptionFilter
+  | NumberFilter
+  | OneOfFilter;
 
 /** Most values one list filter takes, and longest value, as GET /v1/models allows. */
 export const MAX_FILTER_VALUES = 20;
@@ -144,6 +200,11 @@ const DATA_LEVEL_LABELS: Record<Schemas["ArtifactLevel"], string> = {
   L1: "L1 processed data (reflections, maps)",
   L2: "L2 models",
   L3: "L3 evaluations",
+};
+
+const CHAIN_MODE_LABELS: Record<Schemas["ProteinChainMode"], string> = {
+  at_least: "At least that many in the range (others any length)",
+  every: "Every protein chain in the range",
 };
 
 const METRIC_LABELS = new Map<string, string>(
@@ -284,6 +345,44 @@ export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
     help: "Only copies the file reader is sure of count. Off by default.",
     needsValueHint: "Add a compound first.",
   },
+  {
+    kind: "number",
+    id: "protein_chains_min",
+    parameter: "protein_chains_min",
+    group: "model",
+    block: "protein_chains",
+    label: "At least … protein chains",
+    minimum: 1,
+    placeholder: "5",
+  },
+  {
+    kind: "range",
+    id: "protein_chain_length",
+    minParameter: "protein_chain_length_min",
+    maxParameter: "protein_chain_length_max",
+    group: "model",
+    block: "protein_chains",
+    label: "Chain length",
+    unit: "residues",
+    wholeFrom: 1,
+    help: "A chain whose length is unknown never satisfies a bound.",
+  },
+  {
+    kind: "one_of",
+    id: "protein_chain_mode",
+    parameter: "protein_chain_mode",
+    group: "model",
+    block: "protein_chains",
+    label: "Count",
+    choices: choices(proteinChainModeValues, (value) => CHAIN_MODE_LABELS[value]),
+    defaultValue: "at_least",
+    // The API reads protein_chain_mode=at_least on its own as at least one protein chain.
+    defaultAloneMeans: { parameter: "protein_chains_min", value: "1" },
+    requires: {
+      anyOf: ["protein_chain_length_min", "protein_chain_length_max"],
+      hint: "Add a chain length to choose how chains are counted.",
+    },
+  },
   ...metricKeyValues.map(metricRange),
   {
     kind: "choice_list",
@@ -314,6 +413,8 @@ export function filterParameters(filter: ModelSearchFilter): ModelSearchParamete
     case "choice_list":
     case "yes_no":
     case "option":
+    case "number":
+    case "one_of":
       return [filter.parameter];
     case "range":
       return [filter.minParameter, filter.maxParameter];
@@ -414,7 +515,27 @@ export function panelValuesFromCriteria(criteria: ModelSearchCriteria): PanelVal
   for (const [parameter, value] of criteria) {
     (values[parameter] ??= []).push(value);
   }
+  for (const filter of MODEL_SEARCH_FILTERS) {
+    if (filter.kind === "one_of" && filter.defaultAloneMeans !== undefined) {
+      readDefaultAlone(filter, filter.defaultAloneMeans, values);
+    }
+  }
   return values;
+}
+
+/** Replaces a one_of default given on its own with the criterion the API reads it as. */
+function readDefaultAlone(
+  filter: OneOfFilter,
+  meaning: NonNullable<OneOfFilter["defaultAloneMeans"]>,
+  values: PanelValues,
+): void {
+  const given = (values[filter.parameter] ?? []).map((value) => value.trim());
+  const meaningGiven = (values[meaning.parameter] ?? []).some((value) => value.trim() !== "");
+  if (given.length !== 1 || given[0] !== filter.defaultValue || requirementMet(filter, values) || meaningGiven) {
+    return;
+  }
+  values[meaning.parameter] = [meaning.value];
+  delete values[filter.parameter];
 }
 
 /**
@@ -425,20 +546,39 @@ export function criteriaFromPanel(
   values: PanelValues,
   filters: readonly ModelSearchFilter[] = MODEL_SEARCH_FILTERS,
 ): ModelSearchCriteria {
+  const defaults = new Map(
+    filters
+      .filter((filter): filter is OneOfFilter => filter.kind === "one_of")
+      .map((filter) => [filter.parameter, filter.defaultValue]),
+  );
   const criteria = filters.flatMap(filterParameters).flatMap((parameter) =>
     (values[parameter] ?? [])
       .map((value) => value.trim())
-      .filter((value) => value !== "")
+      // The API's own default says nothing, so the URL leaves it out.
+      .filter((value) => value !== "" && value !== defaults.get(parameter))
       .map((value): ModelSearchCriterion => [parameter, value]),
   );
-  // An option without the filter it modifies would only get the API's 400.
+  // An option without the filter it modifies, or a filter without the ones it
+  // requires, would only get the API's 400.
   const set = new Set(criteria.map(([parameter]) => parameter));
-  const idleOptions = new Set(
+  const idle = new Set(
     filters
-      .filter((filter): filter is OptionFilter => filter.kind === "option" && !set.has(filter.modifies))
-      .map((filter) => filter.parameter),
+      .filter(
+        (filter) =>
+          (filter.kind === "option" && !set.has(filter.modifies)) ||
+          (filter.requires !== undefined && !filter.requires.anyOf.some((parameter) => set.has(parameter))),
+      )
+      .flatMap(filterParameters),
   );
-  return criteria.filter(([parameter]) => !idleOptions.has(parameter));
+  return criteria.filter(([parameter]) => !idle.has(parameter));
+}
+
+/** Whether the parameters a filter requires have a value in the panel; true for a filter that requires none. */
+export function requirementMet(filter: ModelSearchFilter, values: PanelValues): boolean {
+  if (filter.requires === undefined) {
+    return true;
+  }
+  return filter.requires.anyOf.some((parameter) => (values[parameter] ?? []).some((value) => value.trim() !== ""));
 }
 
 /**
@@ -474,7 +614,10 @@ const DIGITS_ONLY = /^\d+$/;
 export function panelProblems(values: PanelValues): PanelProblem[] {
   const problems: PanelProblem[] = [];
   for (const filter of MODEL_SEARCH_FILTERS) {
-    problems.push(...filterProblems(filter, values));
+    // Hidden until what it requires has a value, and dropped on Apply meanwhile: nothing to correct.
+    if (requirementMet(filter, values)) {
+      problems.push(...filterProblems(filter, values));
+    }
   }
   return problems;
 }
@@ -487,12 +630,52 @@ function filterProblems(filter: ModelSearchFilter, values: PanelValues): PanelPr
       return listLengthProblems(filter.parameter, values[filter.parameter] ?? []);
     case "range":
       return rangeProblems(filter, values);
+    case "number":
+      return numberProblems(filter, values[filter.parameter]?.[0] ?? "");
+    case "one_of":
+      return oneOfProblems(filter, values[filter.parameter]?.[0] ?? "");
     case "yes_no":
     case "option":
       return [];
     default:
       return unknownFilterKind(filter);
   }
+}
+
+/**
+ * A whole number from minimum (to maximum, when there is one), as the API takes it. Numbers past
+ * Number.MAX_SAFE_INTEGER are refused: the API's integers stop at 2^63 − 1, and above 2^53 two
+ * different numbers can read as the same one, so a range could look ordered when it is not.
+ */
+function wholeNumberProblem(text: string, minimum: number, maximum?: number): string | null {
+  if (!DIGITS_ONLY.test(text)) {
+    return "Enter a whole number.";
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value)) {
+    return "Enter a smaller number.";
+  }
+  if (value < minimum || (maximum !== undefined && value > maximum)) {
+    return maximum === undefined ? `Enter ${minimum} or more.` : `Enter a number from ${minimum} to ${maximum}.`;
+  }
+  return null;
+}
+
+function numberProblems(filter: NumberFilter, raw: string): PanelProblem[] {
+  const text = raw.trim();
+  if (text === "") {
+    return [];
+  }
+  const message = wholeNumberProblem(text, filter.minimum, filter.maximum);
+  return message === null ? [] : [{ parameter: filter.parameter, message }];
+}
+
+function oneOfProblems(filter: OneOfFilter, raw: string): PanelProblem[] {
+  const text = raw.trim();
+  if (text === "" || filter.choices.some((choice) => choice.value === text)) {
+    return [];
+  }
+  return [{ parameter: filter.parameter, message: `Choose one of the listed ways, not "${text}".` }];
 }
 
 function listLengthProblems(parameter: ModelSearchParameter, list: string[]): PanelProblem[] {
@@ -522,6 +705,14 @@ function rangeProblems(filter: RangeFilter, values: PanelValues): PanelProblem[]
     const text = (values[parameter]?.[0] ?? "").trim();
     if (text === "") {
       return null;
+    }
+    if (filter.wholeFrom !== undefined) {
+      const message = wholeNumberProblem(text, filter.wholeFrom);
+      if (message !== null) {
+        problems.push({ parameter, message });
+        return null;
+      }
+      return Number(text);
     }
     if (!DECIMAL_NUMBER.test(text)) {
       problems.push({ parameter, message: "Enter a number." });

@@ -82,6 +82,25 @@ export function backendEnvironment(): Record<string, string> {
  * waiting archives, then exits, so a test runs it when it needs an archive.
  */
 export function archiveWorkerEnvironment(): Record<string, string> {
+  return {
+    ...databaseAndBucketEnvironment(),
+    DYNAMIC_PDB_ARCHIVE_WORKER_EXIT_WHEN_IDLE: "true",
+    DYNAMIC_PDB_ARCHIVE_WORKER_POLL_INTERVAL: "1s",
+  };
+}
+
+/**
+ * The coordinate-index job (backend/bin/coordinate-index-job, built by
+ * `make browser-stack`) against the same database and S3 stand-in as the
+ * backend. One run reads every model file waiting for its chains, then exits,
+ * so a test runs it once its files are stored.
+ */
+export function coordinateIndexJobEnvironment(): Record<string, string> {
+  return databaseAndBucketEnvironment();
+}
+
+/** The backend's database and S3 settings, for a job that reads what the backend stored. */
+function databaseAndBucketEnvironment(): Record<string, string> {
   const backend = backendEnvironment();
   return {
     DYNAMIC_PDB_ENV: backend.DYNAMIC_PDB_ENV,
@@ -96,8 +115,6 @@ export function archiveWorkerEnvironment(): Record<string, string> {
     DYNAMIC_PDB_CDN_S3_ACCESS_KEY_ID: backend.DYNAMIC_PDB_CDN_S3_ACCESS_KEY_ID,
     DYNAMIC_PDB_CDN_S3_SECRET_ACCESS_KEY: backend.DYNAMIC_PDB_CDN_S3_SECRET_ACCESS_KEY,
     AWS_EC2_METADATA_DISABLED: "true",
-    DYNAMIC_PDB_ARCHIVE_WORKER_EXIT_WHEN_IDLE: "true",
-    DYNAMIC_PDB_ARCHIVE_WORKER_POLL_INTERVAL: "1s",
   };
 }
 

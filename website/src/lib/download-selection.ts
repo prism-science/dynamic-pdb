@@ -404,6 +404,18 @@ function filterPhrase(filter: ModelSearchFilter, criteria: ModelSearchCriteria):
       const [value] = valuesOf(filter.parameter);
       return value === "true" ? filter.label : null;
     }
+    case "number": {
+      const [value] = valuesOf(filter.parameter);
+      return value === undefined ? null : filter.label.replace("…", value);
+    }
+    case "one_of": {
+      const [value] = valuesOf(filter.parameter);
+      if (value === undefined) {
+        return null;
+      }
+      const choice = filter.choices.find((item) => item.value === value);
+      return `${filter.label}: ${choice?.label ?? value}`;
+    }
     default:
       return unknownValue("model search filter kind", (filter as { kind: never }).kind);
   }
