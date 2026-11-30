@@ -87,8 +87,8 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.ResidueFill)
 }
 
-func Test_should_count_conformers_locally_only_when_the_repository_configs_are_read(t *testing.T) {
-	for env, want := range map[string]bool{"local": true, "dev": false, "production": false} {
+func Test_should_count_conformers_in_every_environment_when_the_repository_configs_are_read(t *testing.T) {
+	for _, env := range []string{"local", "dev", "production"} {
 		t.Run(env, func(t *testing.T) {
 			// given
 			t.Chdir("../..")
@@ -98,7 +98,7 @@ func Test_should_count_conformers_locally_only_when_the_repository_configs_are_r
 
 			// then
 			require.NoError(t, err)
-			assert.Equal(t, want, cfg.CoordinateIndex.ResidueCounts)
+			assert.True(t, cfg.CoordinateIndex.ResidueCounts)
 			assert.False(t, cfg.CoordinateIndex.ResidueFill, "the conformer fill is turned on in deploy/values.yaml only")
 		})
 	}
