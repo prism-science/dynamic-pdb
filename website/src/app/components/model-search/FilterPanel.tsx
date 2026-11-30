@@ -2,22 +2,27 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useState, useTransition, type FormEvent } from "react";
+import { useId, useState, useTransition, type FormEvent, type ReactNode } from "react";
 
 import {
   activeFilterCount,
   browseSearchHref,
   criteriaFromPanel,
+  FILTER_BLOCKS,
   FILTER_GROUPS,
   MODEL_SEARCH_FILTERS,
   optionApplies,
   panelProblems,
   panelValuesFromCriteria,
+  requirementMet,
   withDraftValues,
   type ChoiceListFilter,
+  type FilterBlockId,
   type ModelSearchCriteria,
   type ModelSearchFilter,
   type ModelSearchParameter,
+  type NumberFilter,
+  type OneOfFilter,
   type OptionFilter,
   type PanelProblem,
   type PanelValues,
@@ -79,6 +84,14 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
   }
 
   function renderFilter(filter: ModelSearchFilter) {
+    if (!requirementMet(filter, values)) {
+      // Shown in the filter's place until what it requires has a value; Apply drops its value meanwhile.
+      return (
+        <p key={filter.id} className={styles.fieldHelp} data-requires-hint={filter.id}>
+          {filter.requires?.hint}
+        </p>
+      );
+    }
     switch (filter.kind) {
       case "text_list":
         return (
@@ -131,9 +144,54 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
             onChange={(checked) => setParameter(filter.parameter, checked ? ["true"] : [])}
           />
         );
+      case "number":
+        return (
+          <NumberField
+            key={filter.id}
+            filter={filter}
+            value={values[filter.parameter]?.[0] ?? ""}
+            problem={problemFor(filter.parameter)}
+            onChange={(value) => setParameter(filter.parameter, value === "" ? [] : [value])}
+          />
+        );
+      case "one_of":
+        return (
+          <OneOfField
+            key={filter.id}
+            filter={filter}
+            value={values[filter.parameter]?.[0] ?? ""}
+            problem={problemFor(filter.parameter)}
+            onChange={(value) => setParameter(filter.parameter, [value])}
+          />
+        );
       default:
         throw new Error(`unknown model search filter kind: ${(filter as { kind?: unknown }).kind}`);
     }
+  }
+
+  /** A group's filters, those of one block together under the block's label. */
+  function renderGroupFilters(filters: readonly ModelSearchFilter[]): ReactNode[] {
+    const nodes: ReactNode[] = [];
+    let index = 0;
+    while (index < filters.length) {
+      const block = filters[index].block;
+      if (block === undefined) {
+        nodes.push(renderFilter(filters[index]));
+        index += 1;
+        continue;
+      }
+      const members: ModelSearchFilter[] = [];
+      while (index < filters.length && filters[index].block === block) {
+        members.push(filters[index]);
+        index += 1;
+      }
+      nodes.push(
+        <FilterBlock key={`block-${block}`} block={block}>
+          {members.map(renderFilter)}
+        </FilterBlock>,
+      );
+    }
+    return nodes;
   }
 
   return (
@@ -175,7 +233,7 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
                 ) : null}
               </summary>
               <div className={styles.groupBody} data-group={group.id}>
-                {MODEL_SEARCH_FILTERS.filter((filter) => filter.group === group.id).map(renderFilter)}
+                {renderGroupFilters(MODEL_SEARCH_FILTERS.filter((filter) => filter.group === group.id))}
               </div>
             </details>
           );
@@ -288,7 +346,7 @@ function RangeField({
             <input
               className={styles.input}
               type="text"
-              inputMode="decimal"
+              inputMode={filter.wholeFrom !== undefined ? "numeric" : "decimal"}
               autoComplete="off"
               aria-label={`${filter.label} ${end.name}`}
               placeholder={end.placeholder}
@@ -387,5 +445,113 @@ function OptionField({
         {applies ? filter.help : filter.needsValueHint}
       </p>
     </div>
+  );
+}
+
+/** Filters that work together, under one label and one line of help. */
+function FilterBlock({ block, children }: { block: FilterBlockId; children: ReactNode }) {
+  const helpId = useId();
+  const text = FILTER_BLOCKS[block];
+  return (
+    <fieldset className={styles.block} aria-describedby={helpId} data-filter-block={block}>
+      <legend className={styles.blockLabel}>{text.label}</legend>
+      <p className={styles.fieldHelp} id={helpId}>
+        {text.help}
+      </p>
+      {children}
+    </fieldset>
+  );
+}
+
+/** One whole number, its label read around the box: "At least [5] protein chains". */
+function NumberField({
+  filter,
+  value,
+  problem,
+  onChange,
+}: {
+  filter: NumberFilter;
+  value: string;
+  problem: string | null;
+  onChange: (value: string) => void;
+}) {
+  const inputId = useId();
+  const helpId = useId();
+  const [before, after = ""] = filter.label.split("…");
+  return (
+    <div className={styles.field}>
+      <label className={styles.numberLabel} htmlFor={inputId}>
+        <span>{before.trim()}</span>
+        <input
+          id={inputId}
+          className={[styles.input, styles.numberInput].filter(Boolean).join(" ")}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          placeholder={filter.placeholder}
+          value={value}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={filter.help ? helpId : undefined}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <span>{after.trim()}</span>
+      </label>
+      {filter.help ? (
+        <p className={styles.fieldHelp} id={helpId}>
+          {filter.help}
+        </p>
+      ) : null}
+      {problem ? (
+        <p className={styles.fieldProblem} role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** One value from a short list; the API's default is ticked when the URL says nothing. */
+function OneOfField({
+  filter,
+  value,
+  problem,
+  onChange,
+}: {
+  filter: OneOfFilter;
+  value: string;
+  problem: string | null;
+  onChange: (value: string) => void;
+}) {
+  const name = useId();
+  const helpId = useId();
+  const current = value === "" ? filter.defaultValue : value;
+  return (
+    <fieldset className={styles.field} aria-describedby={filter.help ? helpId : undefined}>
+      <legend className={styles.fieldLabel}>{filter.label}</legend>
+      {filter.help ? (
+        <p className={styles.fieldHelp} id={helpId}>
+          {filter.help}
+        </p>
+      ) : null}
+      <div className={styles.choices}>
+        {filter.choices.map((choice) => (
+          <label key={choice.value} className={styles.choice}>
+            <input
+              type="radio"
+              name={name}
+              value={choice.value}
+              checked={current === choice.value}
+              onChange={() => onChange(choice.value)}
+            />
+            <span>{choice.label}</span>
+          </label>
+        ))}
+      </div>
+      {problem ? (
+        <p className={styles.fieldProblem} role="alert">
+          {problem}
+        </p>
+      ) : null}
+    </fieldset>
   );
 }

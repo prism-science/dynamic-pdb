@@ -115,6 +115,38 @@
   border: 0;
 }
 
+/* Filters that work together (the protein chains), framed under one label. */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.blockLabel {
+  padding: 0 4px;
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* "At least [5] protein chains": the label reads around a narrow box. */
+.numberLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.input.numberInput {
+  width: 5.5em;
+}
+
 .fieldLabel {
   padding: 0;
   color: var(--text-secondary);

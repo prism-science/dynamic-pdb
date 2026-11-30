@@ -319,3 +319,132 @@ test("should offer the PDB ID filter as a list of model PDB IDs with the API's l
     ["pdb_id"],
   );
 });
+
+// ---------------------------------------------------------------------------
+// The protein chain filters (patch 43a, shipped with the chain filters' switch-on).
+// ---------------------------------------------------------------------------
+
+const { requirementMet, FILTER_BLOCKS } = require("../src/lib/model-search.ts");
+const { wholeSearchLabel } = require("../src/lib/download-selection.ts");
+
+const CHAIN_PARAMETERS = ["protein_chains_min", "protein_chain_length_min", "protein_chain_length_max", "protein_chain_mode"];
+
+test("should offer the four protein chain filters in the Model group's chain block", () => {
+  for (const parameter of CHAIN_PARAMETERS) {
+    assert.ok(MODEL_SEARCH_PARAMETERS.includes(parameter), parameter);
+    assert.ok(!MODEL_SEARCH_PARAMETERS_NOT_OFFERED.includes(parameter), parameter);
+  }
+  const chainFilters = MODEL_SEARCH_FILTERS.filter((filter) => filter.block === "protein_chains");
+  assert.deepEqual(chainFilters.map((filter) => filter.id), ["protein_chains_min", "protein_chain_length", "protein_chain_mode"]);
+  assert.ok(chainFilters.every((filter) => filter.group === "model"));
+  assert.equal(FILTER_BLOCKS.protein_chains.label, "Protein chains");
+});
+
+test("should restore a shared chain search from its URL, as the API runs it", () => {
+  // the researchers' example 2's chain part, with the every mode
+  const query = "protein_chain_mode=every&protein_chains_min=5&protein_chain_length_min=301";
+
+  const criteria = readModelSearch(new URLSearchParams(query));
+  const again = criteriaFromPanel(panelValuesFromCriteria(criteria));
+
+  assert.deepEqual(criteria, [
+    ["protein_chains_min", "5"],
+    ["protein_chain_length_min", "301"],
+    ["protein_chain_mode", "every"],
+  ]);
+  assert.deepEqual(again, criteria);
+  assert.equal(modelSearchQuery(again), "protein_chains_min=5&protein_chain_length_min=301&protein_chain_mode=every");
+});
+
+test("should leave the default way of counting out of the URL, and the way alone when no length is set", () => {
+  // the default says nothing
+  assert.deepEqual(
+    criteriaFromPanel({ protein_chains_min: ["5"], protein_chain_length_min: ["301"], protein_chain_mode: ["at_least"] }),
+    [
+      ["protein_chains_min", "5"],
+      ["protein_chain_length_min", "301"],
+    ],
+  );
+  // every needs a length bound (the API answers 400 without one), so Apply drops it
+  assert.deepEqual(criteriaFromPanel({ protein_chains_min: ["2"], protein_chain_mode: ["every"] }), [["protein_chains_min", "2"]]);
+  assert.deepEqual(criteriaFromPanel({ protein_chain_length_max: ["500"], protein_chain_mode: ["every"] }), [
+    ["protein_chain_length_max", "500"],
+    ["protein_chain_mode", "every"],
+  ]);
+  const mode = MODEL_SEARCH_FILTERS.find((filter) => filter.id === "protein_chain_mode");
+  assert.equal(requirementMet(mode, {}), false);
+  assert.equal(requirementMet(mode, { protein_chain_length_min: ["  "] }), false);
+  assert.equal(requirementMet(mode, { protein_chain_length_min: ["301"] }), true);
+});
+
+test("should catch at the field what the API refuses for the chain filters", () => {
+  const problems = (values) => panelProblems(values).map((problem) => [problem.parameter, problem.message]);
+
+  assert.deepEqual(problems({ protein_chains_min: ["0"] }), [["protein_chains_min", "Enter 1 or more."]]);
+  assert.deepEqual(problems({ protein_chains_min: ["2.5"] }), [["protein_chains_min", "Enter a whole number."]]);
+  assert.deepEqual(problems({ protein_chain_length_min: ["1e3"] }), [["protein_chain_length_min", "Enter a whole number."]]);
+  // past what JavaScript holds exactly: the API would overflow, or two ends would read as equal
+  assert.deepEqual(problems({ protein_chains_min: ["999999999999999999999999999999"] }), [
+    ["protein_chains_min", "Enter a smaller number."],
+  ]);
+  assert.deepEqual(problems({ protein_chain_length_min: ["9007199254740993"], protein_chain_length_max: ["9007199254740992"] }), [
+    ["protein_chain_length_min", "Enter a smaller number."],
+    ["protein_chain_length_max", "Enter a smaller number."],
+  ]);
+  assert.deepEqual(problems({ protein_chain_length_max: ["9007199254740991"] }), []);
+  assert.deepEqual(problems({ protein_chain_length_min: ["400"], protein_chain_length_max: ["300"] }), [
+    ["protein_chain_length_min", "The minimum is above the maximum."],
+  ]);
+  assert.deepEqual(problems({ protein_chain_length_min: ["301"], protein_chain_mode: ["sometimes"] }), [
+    ["protein_chain_mode", 'Choose one of the listed ways, not "sometimes".'],
+  ]);
+  assert.deepEqual(problems({ protein_chains_min: ["5"], protein_chain_length_min: ["301"], protein_chain_mode: ["every"] }), []);
+});
+
+test("should keep what a shared URL's chain mode means, and leave out a mode that needs a length", () => {
+  const applied = (query) => criteriaFromPanel(panelValuesFromCriteria(readModelSearch(new URLSearchParams(query))));
+
+  // the API reads at_least on its own as at least one protein chain, so the panel shows it that way
+  assert.deepEqual(panelValuesFromCriteria(readModelSearch(new URLSearchParams("protein_chain_mode=at_least"))), {
+    protein_chains_min: ["1"],
+  });
+  assert.deepEqual(applied("protein_chain_mode=at_least"), [["protein_chains_min", "1"]]);
+  // with a count but no length, both modes count every protein chain: nothing is lost
+  assert.deepEqual(applied("protein_chains_min=3&protein_chain_mode=at_least"), [["protein_chains_min", "3"]]);
+  assert.deepEqual(applied("protein_chains_min=3&protein_chain_mode=every"), [["protein_chains_min", "3"]]);
+  // with a length the mode is shown and kept
+  assert.deepEqual(applied("protein_chain_length_min=301&protein_chain_mode=every"), [
+    ["protein_chain_length_min", "301"],
+    ["protein_chain_mode", "every"],
+  ]);
+  // a mode the API refuses without a length is hidden, not checked, and dropped on Apply
+  const hidden = panelValuesFromCriteria(readModelSearch(new URLSearchParams("protein_chain_mode=sometimes")));
+  assert.deepEqual(panelProblems(hidden), []);
+  assert.deepEqual(criteriaFromPanel(hidden), []);
+});
+
+test("should name a whole search with chain filters in the download panel", () => {
+  const label = wholeSearchLabel(
+    readModelSearch(new URLSearchParams("protein_chains_min=5&protein_chain_length_min=301&protein_chain_mode=every")),
+  );
+  assert.equal(label, "At least 5 protein chains · Chain length ≥ 301 residues · Count: Every protein chain in the range");
+});
+
+test("should show the chain block, and the way of counting only once a length is set", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const FilterPanel = require("../src/app/components/model-search/FilterPanel.tsx").default;
+  const render = (query) =>
+    renderToStaticMarkup(React.createElement(FilterPanel, { criteria: readModelSearch(new URLSearchParams(query)) }));
+
+  const withoutLength = render("protein_chains_min=5");
+  assert.match(withoutLength, /data-filter-block="protein_chains"/);
+  assert.match(withoutLength, /<legend[^>]*>Protein chains<\/legend>/);
+  assert.match(withoutLength, /At least<\/span><input[^>]*value="5"/);
+  assert.match(withoutLength, /data-requires-hint="protein_chain_mode"[^>]*>Add a chain length to choose how chains are counted\./);
+  assert.doesNotMatch(withoutLength, /Every protein chain in the range/);
+
+  const withLength = render("protein_chain_length_min=301&protein_chain_mode=every");
+  assert.match(withLength, /<input type="radio"[^>]*checked=""[^>]*value="every"/);
+  assert.match(render("protein_chain_length_min=301"), /<input type="radio"[^>]*checked=""[^>]*value="at_least"/);
+});
