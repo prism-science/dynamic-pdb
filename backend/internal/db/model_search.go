@@ -171,7 +171,9 @@ func modelSearchConditions(search ModelSearch, shape searchShape, args map[strin
 		func(search ModelSearch, args map[string]any) ([]string, error) {
 			return proteinChainSearchConditions(search, shape, args)
 		},
-		residueSearchConditions,
+		func(search ModelSearch, args map[string]any) ([]string, error) {
+			return residueSearchConditions(search, shape, args)
+		},
 		metricSearchConditions,
 		reviewFlagSearchConditions,
 	}
@@ -560,8 +562,9 @@ func proteinChainCondition(shape searchShape, chainsOfFile, enoughChains string)
 // subquery. Ensembles never match (researchers' item 1): the job stores no counts for a file with
 // more than one model or the file of an Ensemble, and a revision that is an Ensemble or has
 // member_count is left out here too, since a review decision can make a model an Ensemble after its
-// file was counted. A file the job has not read with counts has none, so it never matches.
-func residueSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+// file was counted. A file the job has not read with counts has none, so it never matches. See
+// residueCondition for the two ways the condition is written.
+func residueSearchConditions(search ModelSearch, shape searchShape, args map[string]any) ([]string, error) {
 	filter := search.Residues
 	if filter == nil {
 		return nil, nil
@@ -583,15 +586,54 @@ func residueSearchConditions(search ModelSearch, args map[string]any) ([]string,
 	args["search_residue_types"] = pq.StringArray(types)
 	args["search_residue_conformers_min"] = filter.MinConformers
 	args["search_residues_min"] = filter.MinResidues
-	return []string{residueCondition, notEnsembleCondition}, nil
+	condition, err := residueCondition(shape)
+	if err != nil {
+		return nil, err
+	}
+	return []string{condition, notEnsembleCondition}, nil
 }
 
-const residueCondition = `model_revisions.primary_artifact_id in (select search_residues.artifact_id
+// residueCountsOfFile are the count rows a residue search adds up: the given types with enough
+// conformers.
+const residueCountsOfFile = `search_residues.residue_type = any(cast(:search_residue_types as text[]))
+		  and search_residues.conformer_count >= :search_residue_conformers_min`
+
+// residueCondition matches a model whose coordinate file has enough residues of the searched types
+// with enough conformers, written for shape:
+//   - searchAsSet finds the matching files once (the covering index on (residue_type,
+//     conformer_count, artifact_id) serves it) and looks their models up by primary_artifact_id.
+//     As an array rather than an "in" subquery: the planner cannot estimate how many files pass
+//     the having clause, and for an "in" it read the metadata of every Deposited (or every
+//     active) model revision to test the model type and the Ensemble rule. On a copy of
+//     production's catalog with synthetic counts (30 Nov), the capped count of
+//     model_type=Deposited&residue_type=LYS&residue_conformers_min=2 took 3.6 s that way and
+//     0.85 s this way; a search with 1,860 matches took 1.2 s for its count and 1.2 s for its
+//     page, and 0.03 s each this way.
+//   - searchWalked checks each model it passes through the counts' primary key (artifact_id,
+//     residue_type, conformer_count), so a page of a search with many matches stops after its
+//     rows. Joined as a set, the planner instead read every model revision to order them: a page
+//     of example 1 took 2.2 s that way (I12, 23 Nov); on the same copy, pages take 3 to 9 ms this
+//     way.
+func residueCondition(shape searchShape) (string, error) {
+	switch shape {
+	case searchAsSet:
+		return `model_revisions.primary_artifact_id = any(array(select search_residues.artifact_id
 		from coordinate_index_residue_counts search_residues
-		where search_residues.residue_type = any(cast(:search_residue_types as text[]))
-		  and search_residues.conformer_count >= :search_residue_conformers_min
+		where ` + residueCountsOfFile + `
 		group by search_residues.artifact_id
-		having sum(search_residues.residues) >= :search_residues_min)`
+		having sum(search_residues.residues) >= :search_residues_min))`, nil
+	case searchWalked:
+		// An aggregate over no rows still gives one row, with a null sum, so a file with no
+		// matching counts fails the having clause as it fails the grouped one.
+		return `exists (select 1
+		from coordinate_index_residue_counts search_residues
+		where search_residues.artifact_id = model_revisions.primary_artifact_id
+		  and ` + residueCountsOfFile + `
+		having sum(search_residues.residues) >= :search_residues_min)`, nil
+	default:
+		return "", fmt.Errorf("unknown search shape %d", shape)
+	}
+}
 
 // notEnsembleCondition leaves out a revision that is an Ensemble or has member_count, which
 // validation allows only on Ensembles.
