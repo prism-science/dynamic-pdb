@@ -289,12 +289,32 @@ func runModelSearchCases(t *testing.T, fixture *modelSearchTestDB, cases []model
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// when
-			got := fixture.search(t, tc.search)
+			walked, collected, count := fixture.searchEveryWay(t, tc.search)
 
 			// then
-			assert.Equal(t, nonNilStrings(tc.want), got)
+			assert.Equal(t, nonNilStrings(tc.want), walked, "walking the models in list order")
+			assert.Equal(t, nonNilStrings(tc.want), collected, "collecting the matches first")
+			assert.Equal(t, len(tc.want), count, "the capped count")
 		})
 	}
+}
+
+// searchEveryWay runs search the three ways the API does: walking the models in list order until
+// a page is full (a search with many matches), collecting every match first (a search with few),
+// and the capped count. Conditions are written for each way, so each must find the same models.
+func (f *modelSearchTestDB) searchEveryWay(t *testing.T, search db.ModelSearch) ([]string, []string, int) {
+	t.Helper()
+	filters := activeSearchFilters(search)
+	walked, err := f.database.Models.List(context.Background(), filters)
+	require.NoError(t, err)
+	filters.SearchMatchesFew = true
+	collected, err := f.database.Models.List(context.Background(), filters)
+	require.NoError(t, err)
+	filters.SearchMatchesFew = false
+	count, exact, err := f.database.Models.CountCapped(context.Background(), filters, 10000)
+	require.NoError(t, err)
+	require.True(t, exact)
+	return modelIDsOf(walked), modelIDsOf(collected), count
 }
 
 func nonNilStrings(values []string) []string {

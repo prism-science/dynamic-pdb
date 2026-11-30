@@ -320,7 +320,7 @@ func freezeParts(freeze SelectionFreeze) (selectionFreezeParts, error) {
 	}
 	for index, search := range freeze.Searches {
 		searchArgs := map[string]any{}
-		conditions, err := modelSearchConditions(search, searchArgs)
+		conditions, err := modelSearchConditions(search, searchAsSet, searchArgs)
 		if err != nil {
 			return nil, fmt.Errorf("build conditions of search %d: %w", index, err)
 		}
