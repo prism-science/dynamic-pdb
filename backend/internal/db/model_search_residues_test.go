@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"dynamic-pdb/backend/internal/db"
@@ -123,4 +124,32 @@ func Test_should_refuse_a_residue_filter_when_its_values_are_out_of_range(t *tes
 			require.ErrorIs(t, err, db.ErrInvalidModelSearch)
 		})
 	}
+}
+
+// A saved selection finds a residue search's matching files the way a count does (the set form of
+// residueCondition), so it freezes exactly the models the search lists.
+func Test_should_freeze_what_a_residue_search_lists_when_a_selection_is_saved_from_it(t *testing.T) {
+	// given
+	fixture := newModelSearchTestDB(t)
+	xray := fixture.entry(t, map[string]any{"method": "X-ray crystallography"})
+	fourConformers := fixture.model(t, xray, map[string]any{"model_type": "Deposited"})
+	fixture.indexResidues(t, fourConformers, residueCount{"LYS", 1, 30}, residueCount{"LYS", 4, 1})
+	twoLysines := fixture.model(t, xray, map[string]any{"model_type": "Multiconformer"})
+	fixture.indexResidues(t, twoLysines, residueCount{"LYS", 5, 1}, residueCount{"LYS", 4, 1})
+	oneOfTwo := fixture.model(t, xray, map[string]any{"model_type": "Multiconformer"})
+	fixture.indexResidues(t, oneOfTwo, residueCount{"LYS", 4, 1}, residueCount{"ARG", 4, 3})
+	ensemble := fixture.model(t, xray, map[string]any{"model_type": "Ensemble"})
+	fixture.indexResidues(t, ensemble, residueCount{"LYS", 6, 40})
+	fixture.exec(t, `insert into coordinate_index_sets (artifact_id) values ($1)`,
+		fixture.model(t, xray, map[string]any{"model_type": "Deposited"}).coordinateFile)
+	search := residueSearch([]string{"LYS"}, 4, 2)
+	listed := fixture.search(t, search)
+
+	// when
+	selection, err := fixture.database.Selections.Freeze(context.Background(), freezeRequest(nil, []db.ModelSearch{search}, nil))
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, []string{twoLysines.id}, listed)
+	assert.Equal(t, listed, frozenModelIDs(fixture.frozenModels(t, selection.ID)))
 }

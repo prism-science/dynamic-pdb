@@ -146,3 +146,42 @@ func TestModelTypeConditionShapes(t *testing.T) {
 		})
 	}
 }
+
+// A residue search's page with many matches walks the models in list order and checks each one
+// through the counts' primary key; counts and the pages of searches with few matches find the
+// matching files once, as an array (see residueCondition).
+func TestResidueConditionShapes(t *testing.T) {
+	// given
+	probe := normalizedSQL(`exists (select 1 from coordinate_index_residue_counts search_residues
+		where search_residues.artifact_id = model_revisions.primary_artifact_id`)
+	set := normalizedSQL(`model_revisions.primary_artifact_id = any(array(select search_residues.artifact_id
+		from coordinate_index_residue_counts search_residues`)
+	limit := 51
+	search := ModelSearch{Residues: &ResidueFilter{Types: []string{"LYS"}, MinConformers: 4, MinResidues: 1}}
+	walked := ModelRevisionFilters{Search: &search, Limit: &limit}
+	collected := ModelRevisionFilters{Search: &search, Limit: &limit, SearchMatchesFew: true}
+
+	// when
+	walkedQuery, _, walkedErr := modelRevisionListQuery(walked)
+	collectedQuery, _, collectedErr := modelRevisionListQuery(collected)
+	countWhere, _, countErr := modelRevisionFromWhere(walked, searchAsSet)
+
+	// then
+	require.NoError(t, walkedErr)
+	require.NoError(t, collectedErr)
+	require.NoError(t, countErr)
+	assert.Contains(t, normalizedSQL(walkedQuery), probe)
+	assert.NotContains(t, normalizedSQL(walkedQuery), set)
+	assert.Contains(t, normalizedSQL(collectedQuery), set)
+	assert.NotContains(t, normalizedSQL(collectedQuery), probe)
+	assert.Contains(t, normalizedSQL(countWhere), set)
+	assert.NotContains(t, normalizedSQL(countWhere), probe)
+}
+
+func TestResidueConditionRefusesAnUnknownShape(t *testing.T) {
+	// when
+	_, err := residueCondition(searchShape(0))
+
+	// then
+	require.EqualError(t, err, "unknown search shape 0")
+}
