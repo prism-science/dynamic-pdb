@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The addresses below follow the production path: AWS load balancer (VPC 10.7.0.0/16) →
+// The addresses below follow the production path: AWS load balancer (VPC 10.9.0.0/16) →
 // kube-proxy, which rewrites the source to a node address (pod network 10.42.0.0/16) →
 // ingress pod → server.
 const (
@@ -23,7 +23,7 @@ const (
 
 var clusterProxies = []netip.Prefix{
 	netip.MustParsePrefix("10.42.0.0/16"),
-	netip.MustParsePrefix("10.7.0.0/16"),
+	netip.MustParsePrefix("10.9.0.0/16"),
 }
 
 func newRateLimitedHandler(requests, internalRequests int) http.Handler {
@@ -174,7 +174,7 @@ func Test_should_use_address_added_by_load_balancer_when_request_comes_through_i
 
 func Test_should_ignore_addresses_client_sent_itself_when_request_comes_through_ingress(t *testing.T) {
 	// given
-	request := newRequest("/", ingressPodPeer, "203.0.113.9, 10.42.0.9", "198.51.100.1, 10.7.1.20, "+nodeAddress)
+	request := newRequest("/", ingressPodPeer, "203.0.113.9, 10.42.0.9", "198.51.100.1, 10.9.1.20, "+nodeAddress)
 
 	// when
 	identified := identifyCaller(request, clusterProxies)

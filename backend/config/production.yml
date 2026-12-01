@@ -6,7 +6,7 @@ server:
     # traffic to) and the AWS VPC (load balancer).
     trusted_proxies:
       - 10.42.0.0/16
-      - 10.7.0.0/16
+      - 10.9.0.0/16
 auth:
   allowed_orgs:
     - Astera-org
