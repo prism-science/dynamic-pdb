@@ -589,14 +589,17 @@ abort multipart uploads. The `expire-downloads` lifecycle rule in astera-k3s del
 existing `abort-incomplete-multipart` rule removes uploads a crashed pod left. Nothing else in
 the bucket is touched.
 
-**Switch-on** is its own PR, after the lifecycle rule exists and selections are on:
-`downloads::enabled: true` in the backend config and `archiveWorker.enabled: true` here.
+**Switch-on.** Downloads are on for dev (`downloads::enabled: true` in `backend/config/dev.yml`)
+and off for production until its own PR, after two days on dev. Each environment needs the
+`expire-downloads` rule on its bucket and selections on first. `archiveWorker.enabled: true` here
+runs the worker in both namespaces, because dev and production share this file; on production it
+finds no work, as the API answers 404 `DOWNLOADS_OFF` and nothing is queued.
 
-To stop it at once, before a chart change reaches the cluster:
-
-```sh
-kubectl -n dynamicpdb scale deploy dynamic-pdb-archive-worker --replicas=0
-```
+**Stopping it.** The chart sets the Deployment's `replicas` and ArgoCD self-heals the application,
+so a manual `kubectl scale --replicas=0` is put back at the next self-heal. To stop the worker,
+merge `archiveWorker.enabled: false`, with `downloads::enabled: false` for the environment so the
+API stops queueing jobs. Queued jobs wait in `download_jobs`; archives already built stay in the
+bucket until the lifecycle rule removes them.
 
 To read a job (read-only, through the tunnel):
 

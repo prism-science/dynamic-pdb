@@ -242,10 +242,12 @@ coordinateIndexJob:
 # selection's files from the data bucket, checks each against its recorded SHA-256 and writes one
 # zip plus manifest.tsv under downloads/ (expired by the bucket's lifecycle rule). It first plans
 # each job and records its preview (L1). One job at a time in each of its two lanes (planning,
-# building) per pod. Off until its switch-on PR, together with downloads.enabled in the backend
-# config.
+# building) per pod. On since the dev switch-on (downloads.enabled in backend/config/dev.yml).
+# Dev and production share this file, so it runs in both namespaces; on production it finds no
+# work while downloads.enabled is false there (the API answers 404 DOWNLOADS_OFF, nothing is
+# queued).
 archiveWorker:
-  enabled: false
+  enabled: true
   replicaCount: 1
   terminationGracePeriodSeconds: 60
   # One file of at most 1 GiB is staged at a time, plus the manifest (about 400 bytes a row).
