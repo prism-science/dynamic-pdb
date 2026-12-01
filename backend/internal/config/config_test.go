@@ -531,7 +531,7 @@ func assertClusterTrustedProxies(t *testing.T, rateLimit config.RateLimitConfig)
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Prefix{
 		netip.MustParsePrefix("10.42.0.0/16"),
-		netip.MustParsePrefix("10.7.0.0/16"),
+		netip.MustParsePrefix("10.9.0.0/16"),
 	}, prefixes)
 }
 
