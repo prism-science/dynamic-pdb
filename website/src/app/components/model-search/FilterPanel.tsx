@@ -60,6 +60,8 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
   const [expanded, setExpanded] = useState(false);
   const [searching, startSearch] = useTransition();
   const activeCount = activeFilterCount(criteria);
+  // A value still being typed counts for what other filters require: Apply adds it.
+  const valuesWithDrafts = withDraftValues(values, drafts);
 
   function setParameter(parameter: ModelSearchParameter, list: string[]) {
     setValues((current) => ({ ...current, [parameter]: list }));
@@ -84,7 +86,7 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
   }
 
   function renderFilter(filter: ModelSearchFilter) {
-    if (!requirementMet(filter, values)) {
+    if (!requirementMet(filter, valuesWithDrafts)) {
       // Shown in the filter's place until what it requires has a value; Apply drops its value meanwhile.
       return (
         <p key={filter.id} className={styles.fieldHelp} data-requires-hint={filter.id}>
@@ -187,11 +189,26 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
       }
       nodes.push(
         <FilterBlock key={`block-${block}`} block={block}>
-          {members.map(renderFilter)}
+          {renderBlockMembers(members)}
         </FilterBlock>,
       );
     }
     return nodes;
+  }
+
+  /** A block's filters; those waiting on the same requirement show its hint once. */
+  function renderBlockMembers(members: readonly ModelSearchFilter[]): ReactNode[] {
+    const hintsShown = new Set<string>();
+    return members.flatMap((filter) => {
+      const hint = requirementMet(filter, valuesWithDrafts) ? undefined : filter.requires?.hint;
+      if (hint !== undefined) {
+        if (hintsShown.has(hint)) {
+          return [];
+        }
+        hintsShown.add(hint);
+      }
+      return [renderFilter(filter)];
+    });
   }
 
   return (

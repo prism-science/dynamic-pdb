@@ -39,15 +39,12 @@ export type ModelSearchParameter = Exclude<
 >;
 
 /**
- * GET /v1/models filters the panel does not offer yet. The residue filters have
- * a server switch of their own and answer 400 until it is on; their panel
- * controls come with that switch-on. The related dataset filters are on, but
- * their panel controls are not built yet.
+ * GET /v1/models filters the panel does not offer yet: the related dataset
+ * filters, which are on, but whose panel controls are not built yet. A filter
+ * with a server switch of its own answers 400 until it is on, so it waits here
+ * until its switch-on PR adds its controls.
  */
 export const MODEL_SEARCH_PARAMETERS_NOT_OFFERED = [
-  "residue_type",
-  "residue_conformers_min",
-  "residues_min",
   "has_related_datasets",
   "related_dataset_relation",
 ] as const satisfies readonly ModelSearchParameter[];
@@ -65,9 +62,9 @@ export type FilterChoice = { value: string; label: string };
 
 /**
  * Filters that work together and show as one block inside their group, under
- * the block's label: the protein chain filters.
+ * the block's label: the protein chain filters, the residue filters.
  */
-export type FilterBlockId = "protein_chains";
+export type FilterBlockId = "protein_chains" | "residues";
 
 export const FILTER_BLOCKS: Readonly<Record<FilterBlockId, { label: string; help: string }>> = {
   protein_chains: {
@@ -75,6 +72,13 @@ export const FILTER_BLOCKS: Readonly<Record<FilterBlockId, { label: string; help
     help:
       "Chains of the coordinate file's first model; each copy of a chain counts. Lengths are deposited " +
       "sequence lengths, residues without coordinates included. A file not read yet never matches.",
+  },
+  residues: {
+    label: "Residues",
+    help:
+      "Residues of the coordinate file's first model. A conformer is an alternate position with at least " +
+      "0.1 occupancy on a heavy atom; a residue without one has 1. Two residue types at one position count " +
+      "separately. Ensembles never match, nor does a file not read yet.",
   },
 };
 
@@ -108,6 +112,8 @@ export type TextListFilter = FilterBase & {
   placeholder: string;
   /** Offered while typing; any other value is allowed too. */
   suggestions?: readonly string[];
+  /** Written upper case on Apply, as the IDs read (LYS); for values the API reads ignoring case. */
+  upperCase?: true;
 };
 
 /** Values from one of the API's vocabularies, as checkboxes. */
@@ -205,6 +211,12 @@ const DATA_LEVEL_LABELS: Record<Schemas["ArtifactLevel"], string> = {
 const CHAIN_MODE_LABELS: Record<Schemas["ProteinChainMode"], string> = {
   at_least: "At least that many in the range (others any length)",
   every: "Every protein chain in the range",
+};
+
+// The API answers 400 for a conformer or residue count without a residue type.
+const RESIDUE_TYPE_REQUIRED: FilterRequirement = {
+  anyOf: ["residue_type"],
+  hint: "Add a residue type to count its conformers and residues.",
 };
 
 const METRIC_LABELS = new Map<string, string>(
@@ -383,6 +395,42 @@ export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
       hint: "Add a chain length to choose how chains are counted.",
     },
   },
+  {
+    kind: "text_list",
+    id: "residue_type",
+    parameter: "residue_type",
+    group: "model",
+    block: "residues",
+    label: "Residue type",
+    help: "Chemical component ID; with several, a residue of any of them counts.",
+    placeholder: "LYS",
+    upperCase: true,
+  },
+  {
+    kind: "number",
+    id: "residue_conformers_min",
+    parameter: "residue_conformers_min",
+    group: "model",
+    block: "residues",
+    label: "With at least … conformers",
+    help: "From 1 to 16. Empty: any residue of the type.",
+    minimum: 1,
+    maximum: 16,
+    placeholder: "4",
+    requires: RESIDUE_TYPE_REQUIRED,
+  },
+  {
+    kind: "number",
+    id: "residues_min",
+    parameter: "residues_min",
+    group: "model",
+    block: "residues",
+    label: "At least … such residues",
+    help: "In the same model. Empty: one.",
+    minimum: 1,
+    placeholder: "1",
+    requires: RESIDUE_TYPE_REQUIRED,
+  },
   ...metricKeyValues.map(metricRange),
   {
     kind: "choice_list",
@@ -551,9 +599,14 @@ export function criteriaFromPanel(
       .filter((filter): filter is OneOfFilter => filter.kind === "one_of")
       .map((filter) => [filter.parameter, filter.defaultValue]),
   );
+  const upperCased = new Set(
+    filters
+      .filter((filter): filter is TextListFilter => filter.kind === "text_list" && filter.upperCase === true)
+      .map((filter) => filter.parameter),
+  );
   const criteria = filters.flatMap(filterParameters).flatMap((parameter) =>
     (values[parameter] ?? [])
-      .map((value) => value.trim())
+      .map((value) => (upperCased.has(parameter) ? value.trim().toUpperCase() : value.trim()))
       // The API's own default says nothing, so the URL leaves it out.
       .filter((value) => value !== "" && value !== defaults.get(parameter))
       .map((value): ModelSearchCriterion => [parameter, value]),

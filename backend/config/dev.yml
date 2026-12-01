@@ -88,10 +88,10 @@ model_search:
   # after the coordinate-index job's fill read every model file. Rollback: false here, or
   # DYNAMIC_PDB_MODEL_SEARCH_CHAIN_FILTERS_ENABLED=false; a chain parameter then gets 400.
   chain_filters_enabled: true
-  # The residue filters (S4) stay off until the conformer fill (S3) is done: before that they would
-  # miss every model whose file is not counted yet. Their own switch-on PR turns them on, with the
-  # website's residue controls. Off, a residue parameter gets 400.
-  residue_filters_enabled: false
+  # The residue filters (S4): on since their switch-on PR, with the website's residue controls,
+  # after the conformer fill (S3) counted every model file. Rollback: false here, in a PR (ArgoCD's
+  # self-heal undoes an env var set on the Deployment by hand); a residue parameter then gets 400.
+  residue_filters_enabled: true
   # has_related_datasets and related_dataset_relation: on on dev first, before production.
   # Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_RELATED_DATASET_FILTERS_ENABLED=false.
   related_dataset_filters_enabled: true

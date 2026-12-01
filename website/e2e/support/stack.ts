@@ -49,8 +49,11 @@ export function backendEnvironment(): Record<string, string> {
     DYNAMIC_PDB_ENV: "local",
     DYNAMIC_PDB_SERVER_ADDR: `127.0.0.1:${stack.backendPort}`,
     DYNAMIC_PDB_SERVER_PUBLIC_BASE_URL: stack.backendURL,
-    // Every request comes from 127.0.0.1, so the per-IP limit would throttle the suite.
+    // Every request comes from 127.0.0.1, the tests' and the website server's alike, so the
+    // per-IP limits would throttle the suite: the server's, and model search's own (30 searches
+    // in 10 s), which back-to-back search specs can exceed.
     DYNAMIC_PDB_SERVER_RATE_LIMIT_REQUESTS: "1000000",
+    DYNAMIC_PDB_MODEL_SEARCH_RATE_LIMIT_REQUESTS: "1000000",
     DYNAMIC_PDB_DB_HOST: "127.0.0.1",
     DYNAMIC_PDB_DB_PORT: stack.dbPort,
     DYNAMIC_PDB_DB_NAME: stack.dbName,

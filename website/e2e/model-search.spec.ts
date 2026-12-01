@@ -518,3 +518,135 @@ test("should find models by their protein chains with the panel, and count chain
     await shared.close();
   }
 });
+
+/**
+ * An mmCIF file of one protein chain A: an alanine, `lysines` lysines, an
+ * alanine. Each lysine has `conformers` alternate positions (A, B, …) of equal
+ * occupancy on its CA, so each counts as that many conformers.
+ */
+function mmcifWithLysines(lysines: number, conformers: number): string {
+  const sequence = ["ALA", ...Array<string>(lysines).fill("LYS"), "ALA"];
+  const lines = ["data_TEST", "_entity_poly.entity_id 1", "_entity_poly.type 'polypeptide(L)'", "#"];
+  lines.push("loop_", "_entity_poly_seq.entity_id", "_entity_poly_seq.num", "_entity_poly_seq.mon_id");
+  sequence.forEach((compound, index) => lines.push(`1 ${index + 1} ${compound}`));
+  lines.push(
+    "#",
+    "loop_",
+    "_atom_site.group_PDB",
+    "_atom_site.type_symbol",
+    "_atom_site.label_atom_id",
+    "_atom_site.label_alt_id",
+    "_atom_site.label_comp_id",
+    "_atom_site.label_asym_id",
+    "_atom_site.label_entity_id",
+    "_atom_site.label_seq_id",
+    "_atom_site.auth_seq_id",
+    "_atom_site.auth_asym_id",
+    "_atom_site.occupancy",
+    "_atom_site.pdbx_PDB_model_num",
+  );
+  const occupancy = (1 / conformers).toFixed(2);
+  sequence.forEach((compound, index) => {
+    const position = index + 1;
+    lines.push(`ATOM N N . ${compound} A 1 ${position} ${position} A 1.00 1`);
+    if (compound !== "LYS" || conformers === 1) {
+      lines.push(`ATOM C CA . ${compound} A 1 ${position} ${position} A 1.00 1`);
+      return;
+    }
+    for (let letter = 0; letter < conformers; letter++) {
+      const altId = String.fromCharCode("A".charCodeAt(0) + letter);
+      lines.push(`ATOM C CA ${altId} ${compound} A 1 ${position} ${position} A ${occupancy} 1`);
+    }
+  });
+  lines.push("#", "");
+  return lines.join("\n");
+}
+
+// The researchers' example: "a lysine with more than three conformations" is
+// residue_type=LYS&residue_conformers_min=4.
+test("should find models by their residues' conformers with the panel, never an ensemble, as the API does", async ({
+  page,
+  browser,
+  request,
+  submitterApi,
+  reviewerApi,
+  runTag,
+}) => {
+  // given one entry with three models, whose mmCIF files the coordinate-index job has read
+  const resolution = uniqueResolution();
+  const entryId = await createActiveEntry(submitterApi, reviewerApi, `43b residues ${runTag}`, {
+    resolution: Number(resolution),
+  });
+  const seeds = {
+    fourConformerLysine: { modelType: "Multiconformer", file: mmcifWithLysines(1, 4) },
+    twoTwoConformerLysines: { modelType: "Multiconformer", file: mmcifWithLysines(2, 2) },
+    ensemble: { modelType: "Ensemble", file: mmcifWithLysines(1, 4) },
+  } as const;
+  const models: Record<keyof typeof seeds, string> = { fourConformerLysine: "", twoTwoConformerLysines: "", ensemble: "" };
+  for (const [name, seed] of Object.entries(seeds) as [keyof typeof seeds, (typeof seeds)[keyof typeof seeds]][]) {
+    const created = await createActiveModelWithFile(submitterApi, reviewerApi, entryId, {
+      title: `43b ${name} ${runTag}`,
+      modelType: seed.modelType,
+      rFree: 0.2,
+      uploadedMmcif: seed.file,
+    });
+    await storeFile(created.modelFile.uri, seed.file);
+    models[name] = created.modelId;
+  }
+  await runCoordinateIndexJob();
+  const resolutionQuery = `resolution_min=${resolution}&resolution_max=${resolution}`;
+  // (the job read all three files, the ensemble's too: each has its protein chain)
+  const read = await apiSearch(request, `${resolutionQuery}&protein_chains_min=1`);
+  expect(read.ids.sort()).toEqual(Object.values(models).sort());
+  await page.goto(`/browse?${resolutionQuery}`);
+  await expect(page.getByText("3 models match these filters", { exact: true })).toBeVisible();
+  const panel = page.getByRole("search", { name: "Filter models" });
+  // The Model group, which holds the block, is open from the start.
+  const residues = panel.getByRole("group", { name: "Residues" });
+  const conformersAtLeast = residues.getByRole("textbox", { name: /^With at least/ });
+  const residuesAtLeast = residues.getByRole("textbox", { name: /^At least/ });
+
+  // then before a residue type, the counts wait for one
+  await expect(residues.getByText("Add a residue type to count its conformers and residues.", { exact: true })).toBeVisible();
+  await expect(conformersAtLeast).toHaveCount(0);
+
+  // when the reader types a residue type, lower case and not yet added, and asks for four conformers
+  await residues.getByRole("textbox", { name: "Residue type" }).fill("lys");
+  await conformersAtLeast.fill("4");
+  await panel.getByRole("button", { name: "Apply filters" }).click();
+
+  // then the URL holds the API's parameters, the type upper case, and only the
+  // multiconformer model's lysine matches: the ensemble's never does
+  await expect(page).toHaveURL(`/browse?${resolutionQuery}&residue_type=LYS&residue_conformers_min=4`);
+  await expect(page.getByText("1 model matches these filters", { exact: true })).toBeVisible();
+  expect(await resultModelIds(page)).toEqual([models.fourConformerLysine]);
+  const four = await apiSearch(request, searchQuery(page));
+  expect(four).toEqual({ ids: [models.fourConformerLysine], total: { count: 1, exact: true } });
+
+  // when two lysines with two conformers or more are asked for
+  await conformersAtLeast.fill("2");
+  await residuesAtLeast.fill("2");
+  await panel.getByRole("button", { name: "Apply filters" }).click();
+
+  // then only the model with two such lysines matches
+  await expect(page).toHaveURL(`/browse?${resolutionQuery}&residue_type=LYS&residue_conformers_min=2&residues_min=2`);
+  await expect(page.getByText("1 model matches these filters", { exact: true })).toBeVisible();
+  expect(await resultModelIds(page)).toEqual([models.twoTwoConformerLysines]);
+  const query = searchQuery(page);
+  const two = await apiSearch(request, query);
+  expect(two).toEqual({ ids: [models.twoTwoConformerLysines], total: { count: 1, exact: true } });
+
+  // and a new visitor with the same URL sees the same search
+  const shared = await browser.newPage();
+  try {
+    await shared.goto(`/browse?${query}`);
+    const sharedResidues = shared.getByRole("search", { name: "Filter models" }).getByRole("group", { name: "Residues" });
+    await expect(sharedResidues.getByText("LYS", { exact: true })).toBeVisible();
+    await expect(sharedResidues.getByRole("textbox", { name: /^With at least/ })).toHaveValue("2");
+    await expect(sharedResidues.getByRole("textbox", { name: /^At least/ })).toHaveValue("2");
+    await expect(shared.getByText("1 model matches these filters", { exact: true })).toBeVisible();
+    expect(await resultModelIds(shared)).toEqual(two.ids);
+  } finally {
+    await shared.close();
+  }
+});

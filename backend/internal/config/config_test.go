@@ -717,18 +717,18 @@ func Test_should_leave_residue_filters_off_unless_config_or_env_var_sets_them(t 
 	assert.True(t, withEnv.ModelSearch.ResidueFiltersEnabled)
 }
 
-func Test_should_turn_residue_filters_on_only_in_local_config(t *testing.T) {
+func Test_should_turn_residue_filters_on_in_every_environment_config(t *testing.T) {
 	// given
 	t.Chdir(filepath.Join("..", ".."))
 	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
 	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
-	expected := map[string]bool{"local": true, "dev": false, "production": false}
+	expected := map[string]bool{"local": true, "dev": true, "production": true}
 
 	for name, enabled := range expected {
 		// when
 		cfg, err := config.ReadFromFile(name)
 
-		// then: dev and production turn them on in their own switch-on PR, after the conformer fill.
+		// then: on everywhere since the switch-on PR, after the conformer fill counted every model file.
 		require.NoError(t, err, name)
 		assert.Equal(t, enabled, cfg.ModelSearch.ResidueFiltersEnabled, name)
 	}
