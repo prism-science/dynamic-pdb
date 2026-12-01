@@ -116,8 +116,11 @@ downloads:
   # defaults (10 GB per archive, kept 7 days).
   enabled: false
   # Prism's accounts: archives list the files they added as CC0 1.0, and files other accounts added
-  # as "Reuse terms not yet confirmed by the depositor" (researchers' Q7, 17 Nov). The account that
-  # uploaded Prism's Multiconformer and Ensemble sets (10 Nov snapshot). PDB archive files and the
-  # PDB sync's own uploads are CC0 either way.
+  # as "Reuse terms not yet confirmed by the depositor" (researchers' Q7, 17 Nov). Selections give
+  # each file's reuse terms by the same list. These are the three GitHub accounts Prism named on
+  # 30 Nov, every account with a deposit on production that day. PDB archive files and the PDB
+  # sync's own uploads are CC0 either way.
   cc0_depositors:
-    - 5b8670ac-41c9-4e1d-a436-da6daa2a8c22
+    - 5b8670ac-41c9-4e1d-a436-da6daa2a8c22 # Denis Zaitsev: Prism's Multiconformer and Ensemble sets
+    - 62f467d0-bf25-433b-a84e-d7a3227f9c89 # aburnim
+    - 181d687d-fd3f-4fe2-bbd7-59e1012d3078 # levon-h-ast

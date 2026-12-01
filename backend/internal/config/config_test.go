@@ -933,15 +933,19 @@ func Test_should_refuse_the_config_when_a_cc0_depositor_is_not_an_account_id(t *
 	require.ErrorContains(t, err, `cc0_depositors: "prism" is not an account ID`)
 }
 
-func Test_should_list_prisms_account_as_cc0_depositor_only_in_production_config(t *testing.T) {
+func Test_should_list_prisms_accounts_as_cc0_depositors_only_in_production_config(t *testing.T) {
 	// given
 	t.Chdir(filepath.Join("..", ".."))
 	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
 	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
 	expected := map[string][]string{
-		"local":      {},
-		"dev":        {},
-		"production": {"5b8670ac-41c9-4e1d-a436-da6daa2a8c22"},
+		"local": {},
+		"dev":   {},
+		"production": {
+			"5b8670ac-41c9-4e1d-a436-da6daa2a8c22", // Denis Zaitsev
+			"62f467d0-bf25-433b-a84e-d7a3227f9c89", // aburnim
+			"181d687d-fd3f-4fe2-bbd7-59e1012d3078", // levon-h-ast
+		},
 	}
 
 	for name, depositors := range expected {
