@@ -465,8 +465,8 @@ file's totals on its set (`residues`, `multi_conformer_residues`).
   their type.
 
 They are on in every environment: `coordinate_index.residue_counts: true` in
-`backend/config/<env>.yml`, and on dev and prod `coordinateIndexJob.residueFill: true` until its
-fill is done. Off, a read stores chains only and keeps any counts an earlier read stored.
+`backend/config/<env>.yml`. Their fill is done, and `coordinateIndexJob.residueFill` is off again.
+Off, a read stores chains only and keeps any counts an earlier read stored.
 
 Rollout, once the job runs (`coordinateIndexJob.enabled`) and its own fill is done:
 
@@ -475,13 +475,13 @@ Rollout, once the job runs (`coordinateIndexJob.enabled`) and its own fill is do
    counts back to pending as a fill row (222,236 on prod, 8 on dev, pages of 2,000), and reads
    them after uploads. Failed sets are left as they are. A set queued again keeps its chains, so
    the chain filter never loses a model meanwhile. Uncapped (`maxFilesPerRun: 0`), a run reads
-   about 960 files: about 20 to 24 hours. From 30 Nov runs overlap while it lasts
-   (`concurrencyPolicy: Allow`, `claimFor: 8m`, `activeDeadlineSeconds: 1140`): about twice as
-   fast. Two runs never take the same file (`ClaimDue` is `for update skip locked` and moves the
+   about 960 files: about 20 to 24 hours. From 30 Nov runs overlapped while it lasted
+   (`concurrencyPolicy: Allow`, `claimFor: 8m`, `activeDeadlineSeconds: 1140`; the fill-off PR put
+   `Forbid`, `4m` and `900` back): about twice as fast. Two runs never take the same file (`ClaimDue` is `for update skip locked` and moves the
    file's `next_attempt_at` past its lease). To stop at once, suspend the CronJob (as in
    "Coordinate index job"); a set already queued stays pending until it is read or put back.
-2. Fill-off PR: `residueFill: false` once a run logs `residue_fill_sets_requeued=0` and none are
-   pending:
+2. Fill-off PR (done): `residueFill: false` once a run logs `residue_fill_sets_requeued=0` and
+   none are pending. Left on, each run pages through every set for nothing (112 pages on prod):
 
    ```sql
    select conformers, residues_version, status, count(*) from coordinate_index_sets group by 1, 2, 3 order by 1, 2, 3;
