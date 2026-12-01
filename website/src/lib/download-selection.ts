@@ -631,9 +631,16 @@ export const REUSE_LICENSE_URL = "https://creativecommons.org/publicdomain/zero/
 /** A file the archive cannot vouch for as it was when the selection was saved (researchers' Q10). */
 export const NOT_VERIFIED_AT_SAVE = "not verified against the bytes at save time";
 
+/**
+ * Where an archive on its way stands. checking: the worker adds its files up
+ * for the preview, before the reader asked for the zip. waiting: the zip is
+ * asked for and waits for the worker. writing: the worker writes the zip.
+ */
+export type ArchiveStage = "checking" | "waiting" | "writing";
+
 /** Where an archive stands, as the panel shows it. */
 export type DownloadView =
-  | { kind: "in_progress"; step: string; preview: PreviewSummary | null }
+  | { kind: "in_progress"; stage: ArchiveStage; step: string; preview: PreviewSummary | null }
   /** Planned and waiting for the reader: the preview, then "Build the archive". */
   | { kind: "preview"; preview: PreviewSummary }
   | {
@@ -668,19 +675,19 @@ export function downloadView(attributes: DownloadAttributes): DownloadView {
   const preview = attributes.preview ? previewSummary(attributes.preview, attributes.max_archive_bytes) : null;
   switch (attributes.status) {
     case "queued":
-      return { kind: "in_progress", step: "Waiting for its turn", preview };
+      return { kind: "in_progress", stage: askedStage(attributes), step: "Waiting for its turn", preview };
     case "planning":
-      return { kind: "in_progress", step: "Adding up the files", preview };
+      return { kind: "in_progress", stage: askedStage(attributes), step: "Adding up the files", preview };
     case "planned":
       if (attributes.prepare_requested) {
-        return { kind: "in_progress", step: "Waiting to be built", preview };
+        return { kind: "in_progress", stage: "waiting", step: "Waiting to be built", preview };
       }
       if (preview === null) {
         throw new Error("a planned archive came without its preview");
       }
       return { kind: "preview", preview };
     case "preparing":
-      return { kind: "in_progress", step: "Writing the zip", preview };
+      return { kind: "in_progress", stage: "writing", step: "Writing the zip", preview };
     case "ready":
       if (!attributes.archive_url) {
         throw new Error("a ready archive came without archive_url");
@@ -720,6 +727,79 @@ export function downloadView(attributes: DownloadAttributes): DownloadView {
     default:
       return unknownValue("download status", attributes.status);
   }
+}
+
+export const ARCHIVE_OF_EARLIER_EMPTY = "Nothing is selected now. This archive is of a selection you made earlier.";
+export const ARCHIVE_OF_EARLIER_CHANGED =
+  "Your selection has changed since. This archive is of the earlier one; check the archive again for the selection above.";
+
+/**
+ * Why the followed archive is not of the selection the drawer shows above it,
+ * or null when it is: the working selection is still the one saved for it.
+ */
+export function archiveSelectionNote(selection: WorkingSelection): string | null {
+  const download = selection.download;
+  if (download === null) {
+    return null;
+  }
+  if (isEmptySelection(selection)) {
+    return ARCHIVE_OF_EARLIER_EMPTY;
+  }
+  return reusableSelectionId(selection) === download.selectionId ? null : ARCHIVE_OF_EARLIER_CHANGED;
+}
+
+/** Before the zip is written: waiting when it is asked for, checking while only its preview is. */
+function askedStage(attributes: DownloadAttributes): ArchiveStage {
+  return attributes.prepare_requested ? "waiting" : "checking";
+}
+
+/**
+ * What the panel says about an archive on its way, in the place of the button
+ * that started it: a title, the step it is at, and, once the zip is asked
+ * for, the three steps of the build.
+ */
+export type ArchiveProgress = {
+  title: string;
+  /** The step in words, without its trailing ellipsis. */
+  step: string;
+  /** The build's steps; null while the archive is only checked. */
+  track: ArchiveTrackStep[] | null;
+};
+
+export type ArchiveTrackStep = { label: string; state: "done" | "current" | "next" };
+
+/** The steps of a build, as the panel's track names them. */
+export const BUILD_STEPS = ["Waiting its turn", "Writing the zip", "Ready to download"] as const;
+
+/** Where to find the archive after closing the panel (the bar of search and entry pages). */
+export const FOLLOW_ARCHIVE_HELP =
+  "You can close this panel and keep browsing: the bar at the bottom of search and entry pages follows the archive, and its button opens this panel again.";
+
+/** While the website asks the API to build the archive, before its answer. */
+export const ASKING_TO_BUILD: ArchiveProgress = {
+  title: "Building the archive",
+  step: "Asking for the archive",
+  track: buildTrack(0),
+};
+
+export function archiveProgress(view: Extract<DownloadView, { kind: "in_progress" }>): ArchiveProgress {
+  switch (view.stage) {
+    case "checking":
+      return { title: "Checking the archive", step: view.step, track: null };
+    case "waiting":
+      return { title: "Building the archive", step: view.step, track: buildTrack(0) };
+    case "writing":
+      return { title: "Building the archive", step: view.step, track: buildTrack(1) };
+    default:
+      return unknownValue("archive stage", view.stage);
+  }
+}
+
+function buildTrack(current: number): ArchiveTrackStep[] {
+  return BUILD_STEPS.map((label, index) => ({
+    label,
+    state: index < current ? "done" : index === current ? "current" : "next",
+  }));
 }
 
 export type DownloadPreview = Schemas["DownloadPreview"];

@@ -90,7 +90,15 @@ export default async function Browse({ searchParams }: BrowseProps) {
               selectable={bulkDownload}
             />
           ) : (
-            <Entries token={session?.token} query={query} />
+            <>
+              {/* Entries carry no checkboxes; models found by a filter, and entry pages, do. */}
+              {bulkDownload ? (
+                <p className={styles.downloadHint} data-download-hint="">
+                  To download models, pick a filter to list them, or open an entry.
+                </p>
+              ) : null}
+              <Entries token={session?.token} query={query} />
+            </>
           )}
         </section>
       </div>

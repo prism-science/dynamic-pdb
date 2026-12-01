@@ -5,6 +5,12 @@ const test = require("node:test");
 
 const {
   addWholeSearch,
+  ARCHIVE_OF_EARLIER_CHANGED,
+  ARCHIVE_OF_EARLIER_EMPTY,
+  archiveProgress,
+  archiveSelectionNote,
+  ASKING_TO_BUILD,
+  BUILD_STEPS,
   clearedSelection,
   countLines,
   downloadInProgress,
@@ -200,6 +206,31 @@ test("should reuse a saved selection only while the working selection is unchang
   assert.equal(reusableSelectionId(removePicked(saved, "m2")), null);
   assert.equal(reusableSelectionId(withAddDepositedModels(saved, true)), null);
   assert.equal(reusableSelectionId(emptySelection()), null);
+});
+
+test("should say when the followed archive is not of the selection the drawer shows", () => {
+  // given a saved selection and its archive
+  const picked = changed(setModelChecked(emptySelection(), model("m1"), true, null));
+  const saved = withFrozen(picked, {
+    id: "sel-1",
+    fingerprint: selectionFingerprint(picked),
+    modelCount: 1,
+    entryCount: 1,
+    createdAt: "2026-11-13T10:00:00Z",
+  });
+  const following = withDownload(saved, { id: "dl-1", selectionId: "sel-1", fileChoice: "all_files", retryIds: [] });
+
+  // then the note says nothing while the selection is the archive's, and why it is not otherwise
+  assert.equal(archiveSelectionNote(saved), null, "no archive, no note");
+  assert.equal(archiveSelectionNote(following), null);
+  assert.equal(archiveSelectionNote(changed(setModelChecked(following, model("m2"), true, null))), ARCHIVE_OF_EARLIER_CHANGED);
+  assert.equal(archiveSelectionNote(withAddDepositedModels(following, true)), ARCHIVE_OF_EARLIER_CHANGED);
+  assert.equal(archiveSelectionNote(clearedSelection(following)), ARCHIVE_OF_EARLIER_EMPTY);
+  assert.equal(
+    archiveSelectionNote(withDownload(saved, { id: "dl-2", selectionId: "sel-0", fileChoice: "all_files", retryIds: [] })),
+    ARCHIVE_OF_EARLIER_CHANGED,
+    "an archive of another saved selection",
+  );
 });
 
 test("should say how many models the selection holds and when that is an estimate", () => {
@@ -423,6 +454,43 @@ test("should show every archive status the API sends", () => {
   assert.equal(downloadView(attributes("failed")).kind, "failed");
   assert.equal(downloadView(attributes("expired")).kind, "expired");
   assert.equal(downloadInProgress(downloadView(attributes("ready", ready))), false);
+});
+
+test("should say where an archive on its way stands: checked for its preview, or built in three steps", () => {
+  // when
+  const stages = [
+    ["queued", false],
+    ["planning", false],
+    ["queued", true],
+    ["planning", true],
+    ["planned", true],
+    ["preparing", true],
+  ].map(([status, prepareRequested]) => {
+    const view = downloadView(attributes(status, { prepare_requested: prepareRequested }));
+    const progress = archiveProgress(view);
+    return [status, prepareRequested, view.stage, progress.title, progress.step, progress.track?.map((step) => step.state) ?? null];
+  });
+
+  // then only the preview is checked until the zip is asked for, and the track shows the build
+  assert.deepEqual(stages, [
+    ["queued", false, "checking", "Checking the archive", "Waiting for its turn", null],
+    ["planning", false, "checking", "Checking the archive", "Adding up the files", null],
+    ["queued", true, "waiting", "Building the archive", "Waiting for its turn", ["current", "next", "next"]],
+    ["planning", true, "waiting", "Building the archive", "Adding up the files", ["current", "next", "next"]],
+    ["planned", true, "waiting", "Building the archive", "Waiting to be built", ["current", "next", "next"]],
+    ["preparing", true, "writing", "Building the archive", "Writing the zip", ["done", "current", "next"]],
+  ]);
+  assert.deepEqual(
+    archiveProgress(downloadView(attributes("preparing"))).track.map((step) => step.label),
+    [...BUILD_STEPS],
+  );
+  // and right after Build, before the API answers, the panel already says the build is asked for
+  assert.equal(ASKING_TO_BUILD.title, "Building the archive");
+  assert.deepEqual(ASKING_TO_BUILD.track.map((step) => step.state), ["current", "next", "next"]);
+  assert.throws(
+    () => archiveProgress({ kind: "in_progress", stage: "zipping", step: "Zipping", preview: null }),
+    /unknown archive stage: zipping/,
+  );
 });
 
 test("should refuse an archive status it does not know, and a ready archive without its URL", () => {

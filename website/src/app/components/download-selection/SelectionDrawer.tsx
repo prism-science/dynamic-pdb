@@ -46,6 +46,8 @@ export default function SelectionDrawer() {
     }
     if (open && !element.open) {
       element.showModal();
+      // Opened while an archive is on its way or has ended: show it rather than the top of the selection.
+      element.querySelector("[data-archive-progress], [data-archive-outcome]")?.scrollIntoView({ block: "nearest" });
     } else if (!open && element.open) {
       element.close();
     }
@@ -162,7 +164,8 @@ function DrawerBody() {
           <div className={styles.startRow}>
             <button
               type="button"
-              className={styles.primaryButton}
+              // Once an archive is followed, its Build or Download is the next step, not another check.
+              className={selection.download === null ? styles.primaryButton : styles.secondaryButton}
               disabled={!context.ready || pending !== null || fileChoice === null}
               onClick={() => {
                 if (fileChoice !== null) {
@@ -199,6 +202,11 @@ function SelectionReview() {
   }
   const { selection } = context;
   const frozen = reusableSelectionId(selection) !== null ? selection.frozen : null;
+  // The files of this selection's archive, when one is followed, so the script asks for the same.
+  const scriptFileChoice =
+    frozen !== null && selection.download !== null && selection.download.selectionId === frozen.id
+      ? selection.download.fileChoice
+      : null;
   const shownModels = showAll ? selection.picked : selection.picked.slice(0, MODELS_SHOWN);
 
   return (
@@ -211,7 +219,7 @@ function SelectionReview() {
       {frozen !== null ? (
         <p className={styles.help} data-selection-id={frozen.id}>
           Selection ID <code className={styles.selectionId}>{frozen.id}</code> &middot;{" "}
-          <Link href={scriptPageHref(frozen.id)}>Use the script</Link> for any size
+          <Link href={scriptPageHref(frozen.id, scriptFileChoice)}>Use the script</Link> for any size
         </p>
       ) : null}
       {frozen !== null ? <SelectionFileChecks key={frozen.id} selectionId={frozen.id} picked={selection.picked} /> : null}

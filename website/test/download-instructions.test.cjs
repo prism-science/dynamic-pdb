@@ -11,6 +11,7 @@ const {
   ARCHIVE_DAYS,
   ARCHIVE_REQUESTS_PER_MINUTE,
   downloadLimits,
+  fileChoiceFromQuery,
   MAX_ARCHIVE_BYTES,
   PRODUCTION_API_BASE_URL,
   SCRIPT_PATH,
@@ -19,7 +20,7 @@ const {
   selectionFromQuery,
   siteOriginFor,
 } = require("../src/lib/download-instructions.ts");
-const { REUSE_TERMS } = require("../src/lib/download-selection.ts");
+const { FILE_CHOICES, REUSE_TERMS } = require("../src/lib/download-selection.ts");
 const { resetBulkDownloadAvailability } = require("../src/lib/api/downloads.ts");
 const Download = require("../src/app/download/page.tsx").default;
 
@@ -36,9 +37,25 @@ test("should read the selection ID from ?selection= and nothing else", () => {
   assert.equal(selectionFromQuery(`${selectionId}' && rm -rf ~`), null, "nothing but an ID reaches a command");
 });
 
-test("should link the script section for the selection, or without one", () => {
+test("should link the script section for the selection and its files, or without one", () => {
   assert.equal(scriptPageHref(selectionId), `/download?selection=${selectionId}#script`);
+  assert.equal(
+    scriptPageHref(selectionId, "modified_coordinates"),
+    `/download?selection=${selectionId}&files=modified_coordinates#script`,
+  );
   assert.equal(scriptPageHref(null), "/download#script");
+  assert.equal(scriptPageHref(null, "original_mmcif"), "/download#script", "files mean nothing without a selection");
+});
+
+test("should take only a file choice the API knows from ?files=", () => {
+  for (const choice of FILE_CHOICES) {
+    assert.equal(fileChoiceFromQuery(choice), choice);
+    assert.equal(fileChoiceFromQuery([` ${choice} `, "all_files"]), choice);
+  }
+  assert.equal(fileChoiceFromQuery(undefined), null);
+  assert.equal(fileChoiceFromQuery(""), null);
+  assert.equal(fileChoiceFromQuery("ALL_FILES"), null);
+  assert.equal(fileChoiceFromQuery("all_files; rm -rf ~"), null, "nothing but a known choice reaches a command");
 });
 
 test("should find the website's address only when the API is served under it at /api", () => {
@@ -183,6 +200,18 @@ test("should show the instructions, the limits, the CC0 text exactly and the scr
   for (const line of downloadLimits()) {
     assert.ok(html.includes(line.replaceAll("'", "&#x27;")), line);
   }
+});
+
+test("should write the examples for the files the reader chose, and the default for a choice it does not know", async () => {
+  const chosen = await renderPage({ on: true, query: { selection: selectionId, files: "modified_coordinates" } });
+  const unknown = await renderPage({ on: true, query: { selection: selectionId, files: "everything" } });
+
+  assert.match(chosen, /with the files you chose: Modified coordinate files \(<code[^>]*>modified_coordinates<\/code>\)\./);
+  assert.match(chosen, new RegExp(`--selection ${selectionId} \\\\\n  --files modified_coordinates`));
+  assert.match(chosen, /&quot;file_choice&quot;: &quot;modified_coordinates&quot;/);
+  assert.doesNotMatch(unknown, /with the files you chose/);
+  assert.match(unknown, /--files all_files/);
+  assert.doesNotMatch(unknown, /everything/);
 });
 
 test("should show placeholders when ?selection= is missing or not an ID", async () => {

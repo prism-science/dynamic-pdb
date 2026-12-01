@@ -242,6 +242,27 @@
 
 /* Kept in the page (and the accessibility tree) while empty, so the status
    region exists before its first update; it takes no room. */
+.barArchiveButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.barArchiveButton:hover {
+  text-decoration: underline;
+}
+
+.barArchiveButton:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 .barArchiveEmpty {
   width: 0;
   height: 0;
@@ -487,9 +508,126 @@
   margin: 0;
 }
 
-.progress {
+/* The followed archive, set apart from the selection being built above it. */
+.archiveSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 20px;
+  border-top: 3px solid var(--border-strong);
+}
+
+.archiveSection > .linkButton {
+  align-self: flex-start;
+}
+
+.archiveSectionTitle {
   margin: 0;
-  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+/* The archive on its way, where the button that started it was. */
+.archiveProgress {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.archiveProgressText {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.archiveProgressText p {
+  margin: 0;
+}
+
+.archiveProgressTitle {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: archiveSpin 800ms linear infinite;
+}
+
+.spinnerSmall {
+  width: 10px;
+  height: 10px;
+  margin-top: 0;
+}
+
+@keyframes archiveSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Slower, not still: the spinner is what says the archive is on its way. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2400ms;
+  }
+}
+
+/* The build's steps: done, current, next. */
+.track {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.trackStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.trackStep::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentcolor;
+  border-radius: 50%;
+}
+
+.trackStep:not(:last-child)::after {
+  content: "→";
+  margin-left: 2px;
+  color: var(--text-muted);
+}
+
+.trackStep[data-step-state="done"] {
+  color: var(--success-fg);
+}
+
+.trackStep[data-step-state="done"]::before {
+  background: currentcolor;
+}
+
+.trackStep[data-step-state="current"] {
+  color: var(--accent);
+  font-weight: 650;
 }
 
 .ready {
@@ -500,6 +638,52 @@
 
 .ready p {
   margin: 0;
+}
+
+.readyHead {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.readyHead p {
+  margin: 0;
+}
+
+/* Scrolled to below the drawer's sticky head, never under it. */
+.drawer [data-archive-progress],
+.drawer [data-archive-outcome] {
+  scroll-margin-top: 72px;
+  scroll-margin-bottom: 16px;
+}
+
+/* A ready archive that has just replaced the build's progress: one flash, so the eye finds it. */
+.readyHead[data-highlight] {
+  border-radius: var(--radius);
+  animation: readyFlash 2400ms ease-out 1;
+}
+
+@keyframes readyFlash {
+  from {
+    background: var(--success-bg);
+    box-shadow: 0 0 0 6px var(--success-bg);
+  }
+  to {
+    background: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .readyHead[data-highlight] {
+    animation: none;
+  }
+}
+
+.readyTitle {
+  color: var(--success-fg);
+  font-size: 15px;
+  font-weight: 650;
 }
 
 .downloadLink {

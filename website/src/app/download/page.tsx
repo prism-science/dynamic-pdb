@@ -5,6 +5,7 @@ import { getApiBaseUrl } from "@/lib/api/baseUrl";
 import { bulkDownloadAvailable } from "@/lib/api/downloads";
 import {
   downloadLimits,
+  fileChoiceFromQuery,
   scriptExamples,
   SCRIPT_FILE_NAME,
   SCRIPT_PATH,
@@ -32,7 +33,8 @@ type Props = { searchParams?: Promise<Record<string, SearchParamValue>> };
 /**
  * How to download many models at once (B4): the panel, its limits, the reuse
  * terms, and the script for any size. Opened from the panel with
- * ?selection=<id>, the examples are written out for that selection.
+ * ?selection=<id> (and &files=<file choice>), the examples are written out
+ * for that selection and those files.
  *
  * While the server has bulk download off, the page says so in two sentences:
  * there is no bulk download yet, and how to get data until there is. It
@@ -69,7 +71,8 @@ export default async function Download({ searchParams }: Props) {
 
   const params = (await searchParams) ?? {};
   const selectionId = selectionFromQuery(params.selection);
-  const examples = scriptExamples({ selectionId, apiBaseUrl: getApiBaseUrl() });
+  const fileChoice = fileChoiceFromQuery(params.files);
+  const examples = scriptExamples({ selectionId, apiBaseUrl: getApiBaseUrl(), fileChoice: fileChoice ?? undefined });
 
   return (
     <>
@@ -156,7 +159,14 @@ export default async function Download({ searchParams }: Props) {
                 </>
               ) : (
                 <>
-                  The examples are for selection <code className={styles.code}>{selectionId}</code>.
+                  The examples are for selection <code className={styles.code}>{selectionId}</code>
+                  {fileChoice !== null ? (
+                    <>
+                      , with the files you chose: {fileChoiceText(fileChoice).label} (
+                      <code className={styles.code}>{fileChoice}</code>)
+                    </>
+                  ) : null}
+                  .
                 </>
               )}
             </p>

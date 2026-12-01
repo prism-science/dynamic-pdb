@@ -11,6 +11,7 @@ import {
   withRetry,
   type ArchiveActionResult,
   type DownloadProblem,
+  type DownloadSnapshot,
   type FileChoice,
   type SelectionChange,
   type StartDownloadInput,
@@ -41,7 +42,14 @@ export type SelectionStoreState = {
    * each, even when the server returns an archive already followed.
    */
   startRound: number;
+  /**
+   * The server's answer to the operation that began this round: the archive as
+   * it stands right after it, so the panel shows it before its first poll.
+   */
+  answered: AnsweredArchive | null;
 };
+
+export type AnsweredArchive = { round: number; download: DownloadSnapshot };
 
 /**
  * start: save and plan the preview. prepare: build the planned archive. retry:
@@ -97,6 +105,7 @@ export const INITIAL_SELECTION_STORE_STATE: SelectionStoreState = Object.freeze(
   pending: null,
   problem: null,
   startRound: 0,
+  answered: null,
 });
 
 export const UNREADABLE_SELECTION_NOTICE =
@@ -146,7 +155,7 @@ export function createSelectionStore(dependencies: {
     }
     switch (result.status) {
       case "done":
-        commit(next(result), { pending: null, startRound: state.startRound + 1 });
+        commit(next(result), nextRound(result.download));
         return;
       case "failed":
         set({ pending: null, problem: { operation, archiveId, problem: result.problem } });
@@ -155,6 +164,12 @@ export function createSelectionStore(dependencies: {
         set({ pending: null });
         throw new Error(`unknown ${operation} result: ${String((result as { status: never }).status)}`);
     }
+  };
+
+  /** After a successful operation: nothing pending, and the archives followed afresh from its answer. */
+  const nextRound = (download: DownloadSnapshot): Partial<SelectionStoreState> => {
+    const round = state.startRound + 1;
+    return { pending: null, startRound: round, answered: { round, download } };
   };
 
   const readStored = () => {
@@ -223,7 +238,7 @@ export function createSelectionStore(dependencies: {
               // The server returns the archive already asked for; its retries stay.
               retryIds: followed !== null && followed.id === result.download.id ? followed.retryIds : [],
             }),
-            { pending: null, startRound: state.startRound + 1 },
+            nextRound(result.download),
           );
           return;
         }
