@@ -911,6 +911,24 @@ func Test_should_turn_downloads_on_with_selections_when_config_sets_both(t *test
 	assert.Equal(t, int64(2_000_000_000), cfg.Downloads.MaxArchiveBytes)
 }
 
+// Downloads go on for dev first; production follows in its own PR after two days on dev.
+func Test_should_turn_downloads_on_only_in_local_and_dev_config(t *testing.T) {
+	// given
+	t.Chdir(filepath.Join("..", ".."))
+	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
+	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
+	expected := map[string]bool{"local": true, "dev": true, "production": false}
+
+	for name, enabled := range expected {
+		// when
+		cfg, err := config.ReadFromFile(name)
+
+		// then
+		require.NoError(t, err, name)
+		assert.Equal(t, enabled, cfg.Downloads.Enabled, name)
+	}
+}
+
 func Test_should_reject_config_when_a_downloads_limit_is_not_positive(t *testing.T) {
 	// given
 	t.Chdir(writeConfig(t, "test", sampleYAML+"downloads:\n  max_unfinished: 0\n"))
