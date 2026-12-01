@@ -27,7 +27,8 @@
   min-width: 0;
 }
 
-.textQueryNote {
+.textQueryNote,
+.downloadHint {
   margin: 0 0 16px;
   padding: 10px 14px;
   border: 1px solid var(--border-strong);

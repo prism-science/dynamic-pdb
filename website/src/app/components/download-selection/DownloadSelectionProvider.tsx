@@ -17,6 +17,7 @@ import {
   downloadView,
   type DownloadAttributes,
   type DownloadProblem,
+  type DownloadSnapshot,
   type DownloadView,
   type FileChoice,
   type SelectionChange,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/download-selection";
 import {
   INITIAL_SELECTION_STORE_STATE,
+  type AnsweredArchive,
   type OperationProblem,
   type PendingOperation,
 } from "@/lib/download-selection-store";
@@ -96,7 +98,7 @@ export default function DownloadSelectionProvider({ children }: { children: Reac
     () => (download === null ? [] : [download.id, ...download.retryIds]),
     [download],
   );
-  const followed = useArchiveStatuses(archiveIds, state.startRound);
+  const followed = useArchiveStatuses(archiveIds, state.startRound, state.answered);
 
   useEffect(() => {
     loadSelectionStore();
@@ -153,24 +155,39 @@ export default function DownloadSelectionProvider({ children }: { children: Reac
 /**
  * Follows each archive through the website's route, one poller each (see
  * createArchivePoller), until it is ready, blocked, failed or expired. A new
- * operation (startRound) or a recheck follows them all afresh.
+ * operation (startRound) or a recheck follows them all afresh: from the render
+ * that begins it, never with what the last round left (a "Build the archive"
+ * button already pressed). The archive the operation answered with starts from
+ * that answer, so it never blinks back to "Checking" before the first poll.
  */
 function useArchiveStatuses(
   archiveIds: string[],
   startRound: number,
+  answered: AnsweredArchive | null,
 ): { states: Record<string, ArchiveState>; recheck: () => void } {
-  const [states, setStates] = useState<Record<string, ArchiveState>>({});
   const [attempt, setAttempt] = useState(0);
+  // A recheck asks for news newer than the operation's answer, so it starts from "Checking".
+  const [recheckedRound, setRecheckedRound] = useState<number | null>(null);
   const key = archiveIds.join(",");
+  const seed = answered !== null && answered.round === startRound && recheckedRound !== startRound ? answered.download : null;
+  const round = `${startRound}/${attempt}/${key}`;
+  const [tracked, setTracked] = useState<{ round: string; states: Record<string, ArchiveState> }>({
+    round: "",
+    states: {},
+  });
+  const states = tracked.round === round ? tracked.states : startingStates(key, seed);
 
   useEffect(() => {
     const ids = key === "" ? [] : key.split(",");
-    setStates(Object.fromEntries(ids.map((id) => [id, { kind: "loading" } as ArchiveState])));
+    setTracked({ round, states: startingStates(key, seed) });
     const pollers = ids.map((id) =>
       createArchivePoller<ArchiveState>({
         read: (signal) => readArchiveStatus(id, signal),
         keepPolling: (outcome) => outcome.kind === "view" && downloadInProgress(outcome.view),
-        onOutcome: (outcome) => setStates((current) => ({ ...current, [id]: outcome })),
+        onOutcome: (outcome) =>
+          setTracked((current) =>
+            current.round === round ? { round, states: { ...current.states, [id]: outcome } } : current,
+          ),
         isHidden: () => document.hidden,
         setTimer: (callback, ms) => setTimeout(callback, ms),
         clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -191,9 +208,12 @@ function useArchiveStatuses(
       }
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [key, attempt, startRound]);
+  }, [round, key, seed]);
 
-  const recheck = useCallback(() => setAttempt((value) => value + 1), []);
+  const recheck = useCallback(() => {
+    setRecheckedRound(startRound);
+    setAttempt((value) => value + 1);
+  }, [startRound]);
   return { states, recheck };
 }
 
@@ -218,8 +238,23 @@ async function readArchiveStatus(downloadId: string, signal: AbortSignal): Promi
   if ("problem" in body) {
     return { kind: "problem", problem: body.problem };
   }
+  return archiveState(body.download.attributes);
+}
+
+/** How a round of following begins: from the operation's answer for its archive, "loading" for the others. */
+function startingStates(key: string, seed: DownloadSnapshot | null): Record<string, ArchiveState> {
+  const ids = key === "" ? [] : key.split(",");
+  return Object.fromEntries(
+    ids.map((id): [string, ArchiveState] => [
+      id,
+      seed !== null && seed.id === id ? archiveState(seed.attributes) : { kind: "loading" },
+    ]),
+  );
+}
+
+function archiveState(attributes: DownloadAttributes): ArchiveState {
   try {
-    return { kind: "view", view: downloadView(body.download.attributes) };
+    return { kind: "view", view: downloadView(attributes) };
   } catch (error) {
     return { kind: "unknown", message: error instanceof Error ? error.message : String(error) };
   }

@@ -266,6 +266,29 @@ test("should build the followed archive and follow it afresh", async () => {
   assert.deepEqual(run.actions.map((item) => [item.kind, item.downloadId]), [["prepare", "dl-1"]]);
   assert.equal(run.store.getSnapshot().pending, null);
   assert.equal(run.store.getSnapshot().startRound, round + 1);
+  // and the panel starts the new round from the server's answer, not from "Checking"
+  assert.deepEqual(run.store.getSnapshot().answered, { round: round + 1, download: done("dl-1").download });
+});
+
+test("should keep the answer of the last successful operation only, with the round it began", async () => {
+  // given
+  const run = harness();
+  assert.equal(run.store.getSnapshot().answered, null);
+  run.store.apply(pick("m1"));
+  const starting = run.store.startDownload("all_files");
+  run.starts[0].resolve(started("dl-1"));
+  await starting;
+  const afterStart = run.store.getSnapshot();
+
+  // when building it fails
+  const preparing = run.store.prepareDownload("dl-1");
+  run.actions[0].resolve({ status: "failed", problem: { code: "busy", detail: null, retryAfterSeconds: 30 } });
+  await preparing;
+
+  // then the start's answer stays, with the start's round
+  assert.deepEqual(afterStart.answered, { round: afterStart.startRound, download: started("dl-1").download });
+  assert.equal(run.store.getSnapshot().answered, afterStart.answered);
+  assert.equal(run.store.getSnapshot().startRound, afterStart.startRound);
 });
 
 test("should list a retry under the archive it retries, once, and keep it across a new start of the same archive", async () => {

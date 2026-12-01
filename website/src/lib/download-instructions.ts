@@ -1,13 +1,14 @@
 /**
  * What the /download page says about bulk download (B4): its limits, and the
- * script and curl examples, filled in for one saved selection when the page
- * is opened from the download panel (?selection=<id>).
+ * script and curl examples, filled in for one saved selection and its file
+ * choice when the page is opened from the download panel
+ * (?selection=<id>&files=<file choice>).
  *
  * The limits are the backend's defaults (backend/internal/config/config.go);
  * a unit test reads them there, so the page cannot drift from the server.
  */
 
-import { formatDecimalBytes, type FileChoice } from "@/lib/download-selection";
+import { FILE_CHOICES, formatDecimalBytes, type FileChoice } from "@/lib/download-selection";
 
 /** Where the website serves the script (website/public/download/). */
 export const SCRIPT_FILE_NAME = "dynamic-pdb-download.py";
@@ -40,9 +41,29 @@ export function selectionFromQuery(value: string | string[] | undefined): string
   return SELECTION_ID.test(trimmed) ? trimmed.toLowerCase() : null;
 }
 
-/** The /download page's script section, for one saved selection when there is one. */
-export function scriptPageHref(selectionId: string | null): string {
-  return selectionId === null ? "/download#script" : `/download?selection=${encodeURIComponent(selectionId)}#script`;
+/** The file choice of ?files=, or null when it is missing or not one the API knows. */
+export function fileChoiceFromQuery(value: string | string[] | undefined): FileChoice | null {
+  const first = Array.isArray(value) ? value[0] : value;
+  if (first === undefined) {
+    return null;
+  }
+  const trimmed = first.trim();
+  return FILE_CHOICES.find((choice) => choice === trimmed) ?? null;
+}
+
+/**
+ * The /download page's script section, for one saved selection when there is
+ * one, and the files the reader chose for it, so the examples ask for those.
+ */
+export function scriptPageHref(selectionId: string | null, fileChoice: FileChoice | null = null): string {
+  if (selectionId === null) {
+    return "/download#script";
+  }
+  const query = new URLSearchParams({ selection: selectionId });
+  if (fileChoice !== null) {
+    query.set("files", fileChoice);
+  }
+  return `/download?${query.toString()}#script`;
 }
 
 /**
