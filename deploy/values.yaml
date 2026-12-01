@@ -186,8 +186,8 @@ modelCompoundsJob:
 # Reads every model file in our bucket (and the checksum job's copy of each archive model file)
 # and stores its chains: author chain, entity, deposited length, modeled residues and whether it
 # is a protein (S2), one file at a time, outside the API pods. The model search's chain filters
-# read them. On; its fill is done (fill, below). The conformer counts (S3) are on, with their own
-# fill (residueFill, below). See the README, "Coordinate index job" and "Conformer counts".
+# read them. On; its fill is done (fill, below). The conformer counts (S3) are on; their fill is
+# done too (residueFill, below). See the README, "Coordinate index job" and "Conformer counts".
 coordinateIndexJob:
   # To stop: false here; until that deploys, suspend the CronJob (README, "Coordinate index job").
   # On again since #217: it was off from 2026-11-25 while S3 denied its reads, because
@@ -196,21 +196,19 @@ coordinateIndexJob:
   # Every 5 minutes, as the model-compounds job.
   schedule: "*/5 * * * *"
   timeZone: Etc/UTC
-  # Allow while the residue fill runs: each run claims for claimFor (8 minutes), so about two runs
-  # overlap and the fill reads about twice as fast (about 23,600 files an hour instead of 11,800).
-  # Two runs never take the same file: a claim is FOR UPDATE SKIP LOCKED and moves the file's
-  # next_attempt_at past its lease. Every other step of a run is safe to run twice at once.
-  # Forbid, 4m and 900 again with the residue fill off (step 24). To slow down at once, suspend the
-  # CronJob (README, "Coordinate index job").
-  concurrencyPolicy: Allow
+  # One run at a time. While the residue fill lasted, runs overlapped (Allow, claimFor 8m,
+  # activeDeadlineSeconds 1140) and read about twice as fast; two runs never take the same file (a
+  # claim is FOR UPDATE SKIP LOCKED and moves the file's next_attempt_at past its lease), so a
+  # later fill may do the same.
+  concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   backoffLimit: 0
   # How long a run keeps claiming files (the job's coordinate_index.claim_for, 4m by default).
-  claimFor: 8m
+  claimFor: 4m
   # The job claims files for claimFor and gives each at most fileTimeout; this ends a run that
-  # hangs after both: 8 + 10 minutes, plus one, so no run is stopped in the middle of a file.
-  activeDeadlineSeconds: 1140
+  # hangs after both.
+  activeDeadlineSeconds: 900
   # Caps the files one run reads; 0 means no cap. None for the fills: a run then reads for its 4
   # claim minutes, about 960 files (the chain fill from 2026-11-27: 11,500 to 13,700 files an
   # hour), so a fill of the 222,236 prod files takes about a day.
@@ -224,10 +222,10 @@ coordinateIndexJob:
   # Sends every done file whose conformer counts are missing or from an older reader back to
   # pending as a fill row, so it is read again with counts (S3). Needs
   # coordinate_index.residue_counts on in backend/config/<env>.yml. Waits while fill rows are
-  # pending. Off again once a run logs residue_fill_sets_requeued=0 and none are pending. On: its
-  # first run queues every prod set (222,236; 8 on dev), read in about 20 to 24 hours. To stop at
-  # once, suspend the CronJob (README, "Conformer counts").
-  residueFill: true
+  # pending. Off again once a run logs residue_fill_sets_requeued=0 and none are pending: off since
+  # its fill of every set (222,236 on prod, 8 on dev) is done. Left on with nothing to queue, each
+  # run would page through every set for nothing.
+  residueFill: false
   # The largest statement stores the chains of one file (2,000 per insert).
   statementTimeout: 30s
   # The largest file (538 MB, 100 members) streamed with a 40 MB peak in the S3 spike; the limit
