@@ -576,7 +576,7 @@ keeps the lease.
 **Reuse terms** (researchers' Q7). Each manifest row's `license` is:
 - `CC0 1.0` for PDB archive files, and for files that the PDB sync's system account or one of
   Prism's accounts added (`downloads::cc0_depositors` in `backend/config/<env>.yml`: production
-  lists `5b8670ac-…`, dev none yet);
+  lists Prism's three accounts, dev none yet);
 - "Reuse terms not yet confirmed by the depositor" for files other accounts added;
 - "See the repository's terms" for files another repository holds.
 

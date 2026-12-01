@@ -29,8 +29,11 @@ func Test_should_share_the_downloads_limits_with_the_server_when_a_profile_is_re
 			assert.Equal(t, 3, cfg.Worker.FileReadAttempts)
 			assert.Equal(t, 5, cfg.Worker.MaxConsecutiveReadFailures)
 			if profile == "production" {
-				assert.Equal(t, []uuid.UUID{uuid.MustParse("5b8670ac-41c9-4e1d-a436-da6daa2a8c22")}, cfg.Worker.CC0Depositors,
-					"the worker reads Prism's accounts from the downloads section")
+				assert.Equal(t, []uuid.UUID{
+					uuid.MustParse("5b8670ac-41c9-4e1d-a436-da6daa2a8c22"),
+					uuid.MustParse("62f467d0-bf25-433b-a84e-d7a3227f9c89"),
+					uuid.MustParse("181d687d-fd3f-4fe2-bbd7-59e1012d3078"),
+				}, cfg.Worker.CC0Depositors, "the worker reads Prism's accounts from the downloads section")
 			} else {
 				assert.Empty(t, cfg.Worker.CC0Depositors, profile)
 			}
