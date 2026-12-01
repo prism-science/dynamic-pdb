@@ -448,3 +448,92 @@ test("should show the chain block, and the way of counting only once a length is
   assert.match(withLength, /<input type="radio"[^>]*checked=""[^>]*value="every"/);
   assert.match(render("protein_chain_length_min=301"), /<input type="radio"[^>]*checked=""[^>]*value="at_least"/);
 });
+
+// ---------------------------------------------------------------------------
+// Patch 43b: the residue filters (S4), in their own block of the Model group.
+// ---------------------------------------------------------------------------
+
+const RESIDUE_PARAMETERS = ["residue_type", "residue_conformers_min", "residues_min"];
+
+test("should offer the three residue filters in the Model group's residue block", () => {
+  for (const parameter of RESIDUE_PARAMETERS) {
+    assert.ok(MODEL_SEARCH_PARAMETERS.includes(parameter), parameter);
+    assert.ok(!MODEL_SEARCH_PARAMETERS_NOT_OFFERED.includes(parameter), parameter);
+  }
+  const residueFilters = MODEL_SEARCH_FILTERS.filter((filter) => filter.block === "residues");
+  assert.deepEqual(residueFilters.map((filter) => filter.id), RESIDUE_PARAMETERS);
+  assert.ok(residueFilters.every((filter) => filter.group === "model"));
+  assert.equal(FILTER_BLOCKS.residues.label, "Residues");
+});
+
+test("should restore a shared residue search from its URL, as the API runs it", () => {
+  // the researchers' example: "a lysine with more than three conformations"
+  const query = "residue_type=LYS&residue_conformers_min=4&residues_min=2";
+
+  const criteria = readModelSearch(new URLSearchParams(query));
+  const again = criteriaFromPanel(panelValuesFromCriteria(criteria));
+
+  assert.deepEqual(criteria, [
+    ["residue_type", "LYS"],
+    ["residue_conformers_min", "4"],
+    ["residues_min", "2"],
+  ]);
+  assert.deepEqual(again, criteria);
+  assert.equal(modelSearchQuery(again), query);
+});
+
+test("should write residue types upper case, and drop the counts without a residue type", () => {
+  assert.deepEqual(criteriaFromPanel({ residue_type: [" lys ", "Arg"], residue_conformers_min: ["4"] }), [
+    ["residue_type", "LYS"],
+    ["residue_type", "ARG"],
+    ["residue_conformers_min", "4"],
+  ]);
+  // the API answers 400 for a count without a type, so Apply drops it and checks nothing
+  const counts = { residue_conformers_min: ["99"], residues_min: ["0"] };
+  assert.deepEqual(criteriaFromPanel(counts), []);
+  assert.deepEqual(panelProblems(counts), []);
+  // a residue type still being typed counts: Apply adds it
+  const typed = withDraftValues({ residue_conformers_min: ["4"] }, { residue_type: "lys" });
+  const conformers = MODEL_SEARCH_FILTERS.find((filter) => filter.id === "residue_conformers_min");
+  assert.equal(requirementMet(conformers, typed), true);
+  assert.deepEqual(criteriaFromPanel(typed), [
+    ["residue_type", "LYS"],
+    ["residue_conformers_min", "4"],
+  ]);
+});
+
+test("should catch at the field what the API refuses for the residue filters", () => {
+  const problems = (values) => panelProblems(values).map((problem) => [problem.parameter, problem.message]);
+  const withType = (counts) => problems({ residue_type: ["LYS"], ...counts });
+
+  assert.deepEqual(withType({ residue_conformers_min: ["0"] }), [["residue_conformers_min", "Enter a number from 1 to 16."]]);
+  assert.deepEqual(withType({ residue_conformers_min: ["17"] }), [["residue_conformers_min", "Enter a number from 1 to 16."]]);
+  assert.deepEqual(withType({ residues_min: ["0"] }), [["residues_min", "Enter 1 or more."]]);
+  assert.deepEqual(withType({ residues_min: ["two"] }), [["residues_min", "Enter a whole number."]]);
+  assert.deepEqual(withType({ residue_conformers_min: ["16"], residues_min: ["3"] }), []);
+});
+
+test("should name a whole search with residue filters in the download panel", () => {
+  const label = wholeSearchLabel(readModelSearch(new URLSearchParams("residue_type=LYS&residue_conformers_min=4&residues_min=2")));
+  assert.equal(label, "Residue type: LYS · With at least 4 conformers · At least 2 such residues");
+});
+
+test("should show the residue block, and its counts only once a residue type is set", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const FilterPanel = require("../src/app/components/model-search/FilterPanel.tsx").default;
+  const render = (query) =>
+    renderToStaticMarkup(React.createElement(FilterPanel, { criteria: readModelSearch(new URLSearchParams(query)) }));
+
+  const withoutType = render("");
+  assert.match(withoutType, /data-filter-block="residues"/);
+  assert.match(withoutType, /<legend[^>]*>Residues<\/legend>/);
+  // both counts wait on the residue type: one hint, no fields
+  assert.equal(withoutType.match(/Add a residue type to count its conformers and residues\./g)?.length, 1);
+  assert.doesNotMatch(withoutType, /With at least<\/span>/);
+
+  const withType = render("residue_type=LYS&residue_conformers_min=4");
+  assert.doesNotMatch(withType, /Add a residue type to count its conformers and residues\./);
+  assert.match(withType, /With at least<\/span><input[^>]*value="4"/);
+  assert.match(withType, /At least<\/span><input[^>]*placeholder="1"/);
+});
