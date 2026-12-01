@@ -4,7 +4,7 @@ Public records and their available files can be accessed without an account. Use
 | --- | --- |
 | Inspect a protein and download associated files | Entry and model pages |
 | Retrieve metadata and file references for scripts or agents | API |
-| Download an entire collection in one operation | Bulk download is not currently implemented |
+| Download the files of many models at once | [Download](/download): one archive, or a script for any size |
 
 ## Download individual files
 
@@ -62,7 +62,9 @@ Use an output extension that matches the file format.
 
 ## Retrieve larger collections
 
-Bulk download is not currently implemented. Scripts can enumerate records through the API and download available files individually.
+To download the files of many models at once, tick them in [search results](/browse) or on entry pages and open the download panel. It shows what the archive will hold, then builds one zip with a `manifest.tsv` that lists every file with its status, SHA-256 and reuse terms. An archive holds at most 10 GB of files and is kept for 7 days. For more, the script on the [Download](/download) page downloads a saved selection file by file, with no size limit.
+
+Scripts can also enumerate records through the API and download available files individually.
 
 List endpoints return at most 100 records per request; set `limit=100` to get the most per page.
 

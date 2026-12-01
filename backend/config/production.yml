@@ -110,11 +110,11 @@ selections:
   # DYNAMIC_PDB_SELECTIONS_ENABLED=false (downloads off first). The limits keep their defaults.
   enabled: true
 downloads:
-  # Bulk-download archives (/v1/downloads, B2) stay off until their own switch-on PR, after the
-  # lifecycle rule on downloads/ and the selections switch-on. Rollback after that: false here, or
+  # Bulk-download archives (/v1/downloads, B2) are on, as on dev, with the archive worker
+  # (archiveWorker.enabled in deploy/values.yaml). Rollback: false here, or
   # DYNAMIC_PDB_DOWNLOADS_ENABLED=false, and archiveWorker.enabled: false. Limits keep their
   # defaults (10 GB per archive, kept 7 days).
-  enabled: false
+  enabled: true
   # Prism's accounts: archives list the files they added as CC0 1.0, and files other accounts added
   # as "Reuse terms not yet confirmed by the depositor" (researchers' Q7, 17 Nov). Selections give
   # each file's reuse terms by the same list. These are the three GitHub accounts Prism named on
