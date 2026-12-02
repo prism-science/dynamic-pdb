@@ -637,7 +637,7 @@ a.identityThumb:focus-visible {
 .changeNotice {
   position: fixed;
   right: 24px;
-  bottom: 24px;
+  bottom: calc(24px + var(--selection-bar-space, 0px));
   z-index: 10;
   max-width: min(360px, calc(100vw - 48px));
   margin: 0;

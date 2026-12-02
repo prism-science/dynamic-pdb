@@ -6,20 +6,20 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   archiveProgress,
   archiveSelectionNote,
-  ASKING_TO_BUILD,
+  askingProgress,
   countLines,
+  earlierArchiveAction,
   fileChoiceText,
   FOLLOW_ARCHIVE_HELP,
   formatDecimalBytes,
   problemMessage,
   reasonCodeText,
-  REUSE_LICENSE_URL,
-  REUSE_TERMS,
   withDownload,
   type ArchiveProgress,
   type ArchiveStage,
   type DownloadProblem,
   type DownloadView,
+  type FileChoice,
   type PreviewSummary,
 } from "@/lib/download-selection";
 import type { DownloadFailure } from "@/lib/api/downloads";
@@ -29,43 +29,83 @@ import type { OperationProblem } from "@/lib/download-selection-store";
 import { useDownloadSelection, type FollowedArchive } from "./DownloadSelectionProvider";
 import styles from "./download-selection.module.css";
 
-/** Where "Make the selection smaller" takes the reader: the top of the review. */
+/** Where "Select fewer" takes the reader: the selection's summary line. */
 export const SELECTION_REVIEW_ID = "download-selection-review";
 
 /**
- * The archive the panel follows, and the retries of its failed files under it
- * (L2 UI decision 4A), each with what can be done next: build it after its
- * preview, download it, see why files were left out, fetch failed files again.
- * Set apart from the selection above by a divider and its own heading, with
- * its files and saved selection, and a note when the selection above is no
- * longer the one it was made of.
+ * The followed archive and the retries of its failed files (L2 UI decision
+ * 4A), in the place of "Get the archive": on its way, ready, too large, failed
+ * or expired, each with the one thing to do next. What it holds, checksums and
+ * the like are in the panel's Details (ArchiveDetails). onMakeSmaller opens the
+ * selection's lists; null where nothing is selected.
  */
-export default function FollowedArchives() {
+export function ArchiveCards({ onMakeSmaller }: { onMakeSmaller: (() => void) | null }) {
+  const context = useDownloadSelection();
+  if (context === null || context.selection.download === null) {
+    return null;
+  }
+  return (
+    <div className={styles.archiveCards} aria-live="polite" data-archive-cards="">
+      {context.archives.map((archive) => (
+        <ArchiveCard key={archive.id} archive={archive} onMakeSmaller={onMakeSmaller} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Nothing is selected, and an archive is followed: the archive is all the
+ * panel shows, with what it was made of.
+ */
+export function LoneArchive() {
   const context = useDownloadSelection();
   const headingId = useId();
   if (context === null || context.selection.download === null) {
     return null;
   }
   const download = context.selection.download;
-  const note = archiveSelectionNote(context.selection);
   return (
-    <section className={styles.archiveSection} aria-labelledby={headingId} aria-live="polite" data-archive-section="">
-      <h3 id={headingId} className={styles.archiveSectionTitle}>
-        Archive you asked for
+    <section className={styles.loneArchive} aria-labelledby={headingId} data-archive-section="">
+      <h3 id={headingId} className={styles.sectionTitle}>
+        Your archive: {fileChoiceText(download.fileChoice).label}
       </h3>
-      <p className={styles.help} data-archive-of="">
-        Files: {fileChoiceText(download.fileChoice).label} · selection{" "}
-        <code className={styles.selectionId} title={download.selectionId}>
-          {download.selectionId.slice(0, 8)}…
-        </code>
+      <p className={styles.help} data-archive-earlier-selection="">
+        {archiveSelectionNote(context.selection, null)}
       </p>
-      {note !== null ? (
-        <p className={styles.hint} role="note" data-archive-earlier-selection="">
-          {note}
-        </p>
-      ) : null}
+      <ArchiveCards onMakeSmaller={null} />
+    </section>
+  );
+}
+
+/**
+ * An archive of an earlier selection, or of this selection with other files:
+ * one row of its own under "Get the archive", which it never replaces. It and
+ * the retries of its failed files can still be downloaded, its Details stay in
+ * the panel's Details, and it can be forgotten.
+ */
+export function EarlierArchive({ fileChoice }: { fileChoice: FileChoice | null }) {
+  const context = useDownloadSelection();
+  const headingId = useId();
+  if (context === null || context.selection.download === null) {
+    return null;
+  }
+  const download = context.selection.download;
+  return (
+    <section
+      className={styles.earlierArchive}
+      aria-labelledby={headingId}
+      aria-live="polite"
+      data-archive-section=""
+      data-earlier-archive=""
+    >
+      <h3 id={headingId} className={styles.earlierTitle}>
+        Earlier archive: {fileChoiceText(download.fileChoice).label}
+      </h3>
+      <p className={styles.help} data-archive-earlier-selection="">
+        {archiveSelectionNote(context.selection, fileChoice)}
+      </p>
       {context.archives.map((archive) => (
-        <ArchiveCard key={archive.id} archive={archive} />
+        <EarlierArchiveLine key={archive.id} archive={archive} />
       ))}
       <p className={styles.actions}>
         <button
@@ -73,14 +113,152 @@ export default function FollowedArchives() {
           className={styles.linkButton}
           onClick={() => context.update((current) => withDownload(current, null))}
         >
-          Forget this archive
+          Forget it
         </button>
       </p>
     </section>
   );
 }
 
-function ArchiveCard({ archive }: { archive: FollowedArchive }) {
+/**
+ * One archive of an earlier row (the first, or a retry of its failed files):
+ * where it stands, its download once ready, and what it still offers, as
+ * secondary actions that never take the main one.
+ */
+function EarlierArchiveLine({ archive }: { archive: FollowedArchive }) {
+  const context = useDownloadSelection();
+  if (context === null) {
+    return null;
+  }
+  const state = archive.state;
+  return (
+    <div className={styles.earlierLine} data-earlier-archive-id={archive.id}>
+      <p className={styles.actions}>
+        {archive.isRetry ? <span>Retry of the files that could not be read:</span> : null}
+        {(() => {
+          switch (state.kind) {
+            case "none":
+            case "loading":
+              return <span className={styles.muted}>Checking it…</span>;
+            case "problem":
+            case "unknown":
+              return (
+                <>
+                  <span className={styles.muted}>It could not be checked.</span>
+                  <button type="button" className={styles.linkButton} onClick={context.recheckArchives}>
+                    Check again
+                  </button>
+                </>
+              );
+            case "view":
+              return <EarlierViewActions view={state.view} archiveId={archive.id} />;
+            default:
+              throw new Error(`unknown archive state: ${String((state as { kind: never }).kind)}`);
+          }
+        })()}
+      </p>
+      <OperationProblemNotice problem={context.problem} archiveId={archive.id} />
+    </div>
+  );
+}
+
+function EarlierViewActions({ view, archiveId }: { view: DownloadView; archiveId: string }) {
+  const context = useDownloadSelection();
+  if (context === null || context.selection.download === null) {
+    return null;
+  }
+  const { selectionId, fileChoice } = context.selection.download;
+  const busy = context.pending !== null;
+  const status = (() => {
+    switch (view.kind) {
+      case "in_progress":
+        return <span className={styles.muted}>{view.step}…</span>;
+      case "ready":
+        return (
+          <a className={styles.linkButton} href={view.archiveUrl} download>
+            Download it{view.archiveBytes !== null ? ` (${formatDecimalBytes(view.archiveBytes)})` : ""}
+          </a>
+        );
+      case "preview":
+        return <span className={styles.muted}>Planned, not built.</span>;
+      case "blocked":
+        return <span className={styles.muted}>Too large for one zip.</span>;
+      case "failed":
+      case "expired":
+        return <span className={styles.muted}>{view.message}</span>;
+      default:
+        throw new Error(`unknown archive view: ${String((view as { kind: never }).kind)}`);
+    }
+  })();
+  const action = earlierArchiveAction(view);
+  const secondary = (() => {
+    switch (action.kind) {
+      case "none":
+        return null;
+      case "retry":
+        return (
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={busy}
+            onClick={() => context.retryFailedFiles(archiveId)}
+          >
+            Retry the {action.files.toLocaleString("en-US")} {action.files === 1 ? "file" : "files"} that could not be read
+          </button>
+        );
+      case "build":
+        return (
+          <button type="button" className={styles.linkButton} disabled={busy} onClick={() => context.prepareDownload(archiveId)}>
+            Build it
+          </button>
+        );
+      case "script":
+        return (
+          <Link className={styles.linkButton} href={scriptPageHref(selectionId, fileChoice)}>
+            Use the script
+          </Link>
+        );
+      case "renew":
+        return (
+          <button type="button" className={styles.linkButton} disabled={busy} onClick={() => context.renewDownload(archiveId)}>
+            Get it again
+          </button>
+        );
+      case "retry_again":
+        return (
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={busy}
+            onClick={() => context.retryFailedFiles(action.retryOf)}
+          >
+            Retry the failed files again
+          </button>
+        );
+      default:
+        throw new Error(`unknown earlier archive action: ${String((action as { kind: never }).kind)}`);
+    }
+  })();
+  return (
+    <>
+      {status}
+      {secondary}
+    </>
+  );
+}
+
+/** "Get the archive" was clicked: its place says so at once, until the server answers. */
+export function StartingProgress({ savingSelection }: { savingSelection: boolean }) {
+  return <ArchiveProgressStatus progress={askingProgress(savingSelection)} stage="asking" preview={null} />;
+}
+
+function ArchiveCard({
+  archive,
+  onMakeSmaller,
+}: {
+  archive: FollowedArchive;
+  onMakeSmaller: (() => void) | null;
+}) {
   const context = useDownloadSelection();
   const card = useRef<HTMLDivElement>(null);
   const state = archive.state;
@@ -88,6 +266,7 @@ function ArchiveCard({ archive }: { archive: FollowedArchive }) {
   const previousKind = useRef(shownKind);
   // Set once the reader saw the archive on its way here and it ended: a ready archive is then highlighted.
   const [endedHere, setEndedHere] = useState(false);
+
   useEffect(() => {
     // The archive was on its way and has just ended: bring how it ended into view.
     if (previousKind.current === "in_progress" && shownKind !== "in_progress") {
@@ -96,6 +275,7 @@ function ArchiveCard({ archive }: { archive: FollowedArchive }) {
     }
     previousKind.current = shownKind;
   }, [shownKind]);
+
   if (context === null) {
     return null;
   }
@@ -129,7 +309,14 @@ function ArchiveCard({ archive }: { archive: FollowedArchive }) {
               </p>
             );
           case "view":
-            return <ArchiveView view={state.view} archiveId={archive.id} endedHere={endedHere} />;
+            return (
+              <ArchiveView
+                view={state.view}
+                archiveId={archive.id}
+                endedHere={endedHere}
+                onMakeSmaller={onMakeSmaller}
+              />
+            );
           default:
             throw new Error(`unknown archive state: ${String((state as { kind: never }).kind)}`);
         }
@@ -143,11 +330,13 @@ function ArchiveView({
   view,
   archiveId,
   endedHere,
+  onMakeSmaller,
 }: {
   view: DownloadView;
   archiveId: string;
   /** The reader watched this archive's build end here. */
   endedHere: boolean;
+  onMakeSmaller: (() => void) | null;
 }) {
   const context = useDownloadSelection();
   if (context === null) {
@@ -155,50 +344,46 @@ function ArchiveView({
   }
   switch (view.kind) {
     case "in_progress":
-      // The preview first, as before the build, so the progress takes the place of the button.
-      return (
-        <>
-          {view.preview !== null ? <PreviewDetails preview={view.preview} /> : null}
-          <ArchiveProgressStatus progress={archiveProgress(view)} stage={view.stage} preview={view.preview} />
-        </>
-      );
+      return <ArchiveProgressStatus progress={archiveProgress(view)} stage={view.stage} preview={view.preview} />;
     case "preview":
-      return (
-        <>
-          <PreviewDetails preview={view.preview} />
-          {view.preview.overLimit ? (
-            <LimitNotice preview={view.preview} message={null} maxArchiveBytes={view.preview.maxArchiveBytes} />
-          ) : context.pending === "prepare" ? (
-            <ArchiveProgressStatus progress={ASKING_TO_BUILD} stage="asking" preview={view.preview} />
-          ) : (
-            <p className={styles.actions}>
-              <button
-                type="button"
-                className={styles.primaryButton}
-                disabled={context.pending !== null}
-                onClick={() => context.prepareDownload(archiveId)}
-              >
-                Build the archive
-              </button>
-              <span className={styles.muted}>Nothing is read until you build it.</span>
-            </p>
-          )}
-        </>
+      // Only an archive asked for before one click built it: planned, and waiting for its Build.
+      return view.preview.overLimit ? (
+        <LimitNotice preview={view.preview} message={null} maxArchiveBytes={view.preview.maxArchiveBytes} onMakeSmaller={onMakeSmaller} />
+      ) : context.pending === "prepare" ? (
+        <ArchiveProgressStatus progress={askingProgress(false)} stage="asking" preview={view.preview} />
+      ) : (
+        <div className={styles.archiveOutcome} data-archive-outcome="">
+          <p>
+            {view.preview.headline} · to download: {view.preview.included}
+          </p>
+          <p className={styles.actions}>
+            <button
+              type="button"
+              className={styles.primaryButton}
+              disabled={context.pending !== null}
+              onClick={() => context.prepareDownload(archiveId)}
+            >
+              Build the archive
+            </button>
+          </p>
+        </div>
       );
     case "ready":
       return <ReadyArchive view={view} archiveId={archiveId} highlight={endedHere} />;
     case "blocked":
       return (
-        <>
-          {view.preview !== null ? <PreviewDetails preview={view.preview} /> : null}
-          <LimitNotice preview={view.preview} message={view.message} maxArchiveBytes={view.maxArchiveBytes} />
-        </>
+        <LimitNotice
+          preview={view.preview}
+          message={view.message}
+          maxArchiveBytes={view.maxArchiveBytes}
+          onMakeSmaller={onMakeSmaller}
+        />
       );
     case "failed":
     case "expired":
       return (
-        <>
-          <p className={styles.problem} role="alert" data-archive-outcome="">
+        <div className={styles.archiveOutcome} data-archive-outcome="">
+          <p className={styles.problem} role="alert">
             {view.message}
           </p>
           <p className={styles.actions}>
@@ -215,15 +400,15 @@ function ArchiveView({
             ) : (
               <button
                 type="button"
-                className={styles.secondaryButton}
+                className={styles.primaryButton}
                 disabled={context.pending !== null}
                 onClick={() => context.renewDownload(archiveId)}
               >
-                {context.pending === "renew" ? "Asking for the archive…" : "Check the archive again"}
+                {context.pending === "renew" ? "Asking for the archive…" : "Get the archive again"}
               </button>
             )}
           </p>
-        </>
+        </div>
       );
     default:
       throw new Error(`unknown archive view: ${String((view as { kind: never }).kind)}`);
@@ -232,8 +417,8 @@ function ArchiveView({
 
 /**
  * The archive on its way, where the button that started it was: a spinner, the
- * step, the build's track once the zip is asked for, what it will hold, and
- * where to find it after closing the panel. Brought into view when it appears.
+ * step, the build's track, what it will hold, and where to find it after
+ * closing the panel. Brought into view when it appears.
  */
 function ArchiveProgressStatus({
   progress,
@@ -241,7 +426,7 @@ function ArchiveProgressStatus({
   preview,
 }: {
   progress: ArchiveProgress;
-  /** asking: the website is asking the API to build it. */
+  /** asking: the website is asking the API for the archive. */
   stage: ArchiveStage | "asking";
   preview: PreviewSummary | null;
 }) {
@@ -280,7 +465,185 @@ function ArchiveProgressStatus({
   );
 }
 
-/** L1's preview: what the archive will hold, before anything is read. */
+/** Over the size limit: never built, nothing read; the script or a smaller selection gets the files (researcher item 9). */
+function LimitNotice({
+  preview,
+  message,
+  maxArchiveBytes,
+  onMakeSmaller,
+}: {
+  preview: PreviewSummary | null;
+  message: string | null;
+  maxArchiveBytes: number;
+  onMakeSmaller: (() => void) | null;
+}) {
+  const context = useDownloadSelection();
+  const selectionId = context?.selection.download?.selectionId ?? null;
+  const fileChoice = context?.selection.download?.fileChoice ?? null;
+  const limit = `${formatDecimalBytes(maxArchiveBytes)} (${maxArchiveBytes.toLocaleString("en-US")} bytes, before compression)`;
+  const known = preview !== null && preview.includedBytes !== null;
+  const size = known
+    ? `This archive would hold ${formatDecimalBytes(preview.includedBytes as number)}; one zip holds at most ${limit}.`
+    : `One zip holds at most ${limit}.`;
+  // Spaced like the panel's other outcomes; its two ways out share one row (labels short enough for a 320 px screen).
+  return (
+    <div
+      className={`${styles.problem} ${styles.archiveOutcome} ${styles.limitNotice}`}
+      role="alert"
+      data-limit-notice=""
+      data-archive-outcome=""
+    >
+      <p className={styles.problemTitle}>Too large for one zip</p>
+      <p>
+        {size} Nothing was read. The script has no size limit.
+      </p>
+      {/* The API's message says the same in its own words; it adds the size only without a preview. */}
+      {message !== null && !known ? <p>{message}</p> : null}
+      <p className={styles.actions}>
+        <Link className={styles.primaryButton} href={scriptPageHref(selectionId, fileChoice)}>
+          Use the script
+        </Link>
+        {onMakeSmaller !== null ? (
+          <button type="button" className={styles.secondaryButton} onClick={onMakeSmaller}>
+            Select fewer
+          </button>
+        ) : null}
+      </p>
+    </div>
+  );
+}
+
+function ReadyArchive({
+  view,
+  archiveId,
+  highlight,
+}: {
+  view: Extract<DownloadView, { kind: "ready" }>;
+  archiveId: string;
+  /** Flash it once: it has just replaced the build's progress. */
+  highlight: boolean;
+}) {
+  const context = useDownloadSelection();
+  if (context === null) {
+    return null;
+  }
+  const failed = view.counts === null ? 0 : view.counts.unavailable;
+  return (
+    <div className={styles.readyHead} data-archive-outcome="" data-highlight={highlight ? "" : undefined}>
+      <p className={styles.readyTitle}>Archive ready</p>
+      {view.retryOf !== null ? (
+        <p className={styles.help}>This archive holds only the files the first one could not read.</p>
+      ) : null}
+      <p className={styles.actions}>
+        <a className={styles.downloadLink} href={view.archiveUrl} download>
+          Download zip{view.archiveBytes !== null ? ` (${formatDecimalBytes(view.archiveBytes)})` : ""}
+        </a>
+        {view.expiresAt !== null ? (
+          <span className={styles.muted}>The link works until {formatDate(view.expiresAt)}.</span>
+        ) : null}
+      </p>
+      {failed > 0 ? (
+        <p className={styles.hint} data-unavailable-files="">
+          {failed.toLocaleString("en-US")} {failed === 1 ? "file" : "files"} could not be read; Details lists{" "}
+          {failed === 1 ? "it" : "them"} and why.
+        </p>
+      ) : null}
+      {view.retryableFiles > 0 ? (
+        <p className={styles.actions}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={context.pending !== null}
+            onClick={() => context.retryFailedFiles(archiveId)}
+          >
+            {context.pending === "retry"
+              ? "Asking for them…"
+              : `Retry the ${view.retryableFiles.toLocaleString("en-US")} ${view.retryableFiles === 1 ? "file" : "files"} that could not be read`}
+          </button>
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The details of a followed archive, folded in the panel's Details: what it
+ * holds (L1's preview), and once ready how to resume and check the download,
+ * its manifest, its counts and the files it left out.
+ */
+export function ArchiveDetails({ archive }: { archive: FollowedArchive }) {
+  const context = useDownloadSelection();
+  if (context === null || archive.state.kind !== "view") {
+    return null;
+  }
+  const view = archive.state.view;
+  const title = archive.isRetry ? <p className={styles.sectionTitle}>Retry of the files that could not be read</p> : null;
+  switch (view.kind) {
+    case "in_progress":
+    case "blocked":
+      return view.preview === null ? null : (
+        <>
+          {title}
+          <PreviewDetails preview={view.preview} />
+        </>
+      );
+    case "preview":
+      return (
+        <>
+          {title}
+          <PreviewDetails preview={view.preview} />
+        </>
+      );
+    case "ready":
+      return (
+        <div className={styles.ready} data-archive-details={archive.id}>
+          {title}
+          {view.preview !== null ? <PreviewDetails preview={view.preview} /> : null}
+          <div className={styles.transferHelp} data-transfer-help="">
+            <p>
+              Download stopped? Download again: the link
+              {view.expiresAt !== null ? ` works until ${formatDate(view.expiresAt)}` : " keeps working"}, and your
+              browser resumes where it can.{" "}
+              <button type="button" className={styles.linkButton} onClick={context.recheckArchives}>
+                Check the link
+              </button>
+            </p>
+            {view.archiveSha256 !== null ? (
+              <p>
+                To check the file, its SHA-256 is <code className={styles.mono}>{view.archiveSha256}</code>; compare it
+                with <code className={styles.mono}>shasum -a 256 &lt;file&gt;.zip</code>.
+              </p>
+            ) : null}
+          </div>
+          {view.manifestUrl !== null ? (
+            <p>
+              <a href={view.manifestUrl} target="_blank" rel="noreferrer">
+                manifest.tsv
+              </a>{" "}
+              <span className={styles.muted}>(one row per file, also inside the zip)</span>
+            </p>
+          ) : null}
+          {view.counts !== null ? (
+            <ul className={styles.counts} aria-label="Files">
+              {countLines(view.counts).map((line) => (
+                <li key={line.key} data-count={line.key}>
+                  <strong>{line.count.toLocaleString("en-US")}</strong> {line.text}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {view.counts !== null && view.counts.unavailable > 0 ? <FailuresList archiveId={archive.id} /> : null}
+        </div>
+      );
+    case "failed":
+    case "expired":
+      return null;
+    default:
+      throw new Error(`unknown archive view: ${String((view as { kind: never }).kind)}`);
+  }
+}
+
+/** L1's preview: what the archive holds, as the worker added it up before reading any file. */
 function PreviewDetails({ preview }: { preview: PreviewSummary }) {
   return (
     <div className={styles.preview} data-preview="">
@@ -292,7 +655,7 @@ function PreviewDetails({ preview }: { preview: PreviewSummary }) {
           </li>
         ))}
         <li data-preview-size="included">To download: {preview.included}</li>
-        <li data-preview-size="linked">Linked in manifest.tsv, not in the zip: {preview.linked}</li>
+        <li data-preview-size="linked">Listed in manifest.tsv with their source, not in the zip: {preview.linked}</li>
         <li data-preview-terms="">Reuse terms: {preview.reuseTerms}</li>
         {preview.notVerifiedAtSave !== null ? <li data-preview-at-save="">{preview.notVerifiedAtSave}</li> : null}
         {preview.modelsWithoutFiles > 0 ? (
@@ -321,136 +684,6 @@ function PreviewDetails({ preview }: { preview: PreviewSummary }) {
           </ul>
         </>
       ) : null}
-    </div>
-  );
-}
-
-/** Over 10 GB: never built; a smaller selection or the script gets the files (researcher item 9). */
-function LimitNotice({
-  preview,
-  message,
-  maxArchiveBytes,
-}: {
-  preview: PreviewSummary | null;
-  message: string | null;
-  maxArchiveBytes: number;
-}) {
-  const context = useDownloadSelection();
-  const selectionId = context?.selection.download?.selectionId ?? null;
-  const fileChoice = context?.selection.download?.fileChoice ?? null;
-  const limit = `${formatDecimalBytes(maxArchiveBytes)} (${maxArchiveBytes.toLocaleString("en-US")} bytes, before compression)`;
-  const known = preview !== null && preview.includedBytes !== null;
-  const size = known
-    ? `This archive would hold ${formatDecimalBytes(preview.includedBytes as number)}; one archive holds at most ${limit}.`
-    : `One archive holds at most ${limit}.`;
-  return (
-    <div className={styles.problem} role="alert" data-limit-notice="" data-archive-outcome="">
-      <p className={styles.problemTitle}>Too large for one archive</p>
-      <p>{size}</p>
-      {/* The API's message says the same in its own words; it adds the size only without a preview. */}
-      {message !== null && !known ? <p>{message}</p> : null}
-      <p className={styles.actions}>
-        <button
-          type="button"
-          className={styles.secondaryButton}
-          onClick={() => {
-            const review = document.getElementById(SELECTION_REVIEW_ID);
-            review?.scrollIntoView({ block: "start" });
-            review?.focus();
-          }}
-        >
-          Make the selection smaller
-        </button>
-        <Link className={styles.linkButton} href={scriptPageHref(selectionId, fileChoice)}>
-          Use the script
-        </Link>
-      </p>
-    </div>
-  );
-}
-
-function ReadyArchive({
-  view,
-  archiveId,
-  highlight,
-}: {
-  view: Extract<DownloadView, { kind: "ready" }>;
-  archiveId: string;
-  /** Flash its head once: it has just replaced the build's progress. */
-  highlight: boolean;
-}) {
-  const context = useDownloadSelection();
-  if (context === null) {
-    return null;
-  }
-  const failed = view.counts === null ? 0 : view.counts.unavailable;
-  return (
-    <div className={styles.ready}>
-      {/* The part brought into view when the build ends: short enough to fit any panel, with the next action. */}
-      <div className={styles.readyHead} data-archive-outcome="" data-highlight={highlight ? "" : undefined}>
-        <p className={styles.readyTitle}>Archive ready</p>
-        {view.retryOf !== null ? (
-          <p className={styles.help}>This archive holds only the files the first one could not read.</p>
-        ) : null}
-        <p>
-          <a className={styles.downloadLink} href={view.archiveUrl} download>
-            Download zip{view.archiveBytes !== null ? ` (${formatDecimalBytes(view.archiveBytes)})` : ""}
-          </a>
-        </p>
-      </div>
-      <div className={styles.transferHelp} data-transfer-help="">
-        <p>
-          Download stopped? Download again: the link{view.expiresAt !== null ? ` works until ${formatDate(view.expiresAt)}` : " keeps working"},
-          and your browser resumes where it can.{" "}
-          <button type="button" className={styles.linkButton} onClick={context.recheckArchives}>
-            Check the link
-          </button>
-        </p>
-        {view.archiveSha256 !== null ? (
-          <p>
-            To check the file, its SHA-256 is <code className={styles.mono}>{view.archiveSha256}</code>; compare it
-            with <code className={styles.mono}>shasum -a 256 &lt;file&gt;.zip</code>.
-          </p>
-        ) : null}
-      </div>
-      {view.manifestUrl !== null ? (
-        <p>
-          <a href={view.manifestUrl} target="_blank" rel="noreferrer">
-            manifest.tsv
-          </a>{" "}
-          <span className={styles.muted}>(one row per file, also inside the zip)</span>
-        </p>
-      ) : null}
-      {view.counts !== null ? (
-        <ul className={styles.counts} aria-label="Files">
-          {countLines(view.counts).map((line) => (
-            <li key={line.key} data-count={line.key}>
-              <strong>{line.count.toLocaleString("en-US")}</strong> {line.text}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {failed > 0 ? <FailuresList archiveId={archiveId} /> : null}
-      {view.retryableFiles > 0 ? (
-        <p className={styles.actions}>
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            disabled={context.pending !== null}
-            onClick={() => context.retryFailedFiles(archiveId)}
-          >
-            {context.pending === "retry"
-              ? "Asking for them…"
-              : `Retry the ${view.retryableFiles.toLocaleString("en-US")} ${view.retryableFiles === 1 ? "file" : "files"} that could not be read`}
-          </button>
-        </p>
-      ) : null}
-      <p className={styles.terms} data-reuse-terms="">
-        {REUSE_TERMS}{" "}
-        <a href={REUSE_LICENSE_URL} target="_blank" rel="noreferrer">
-          About CC0 1.0
-        </a>
-      </p>
     </div>
   );
 }

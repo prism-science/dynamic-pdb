@@ -41,7 +41,8 @@
   /* Fixed, not content-sized: a box that grows downwards at the same time as it
      grows sideways reads as being dragged into the corner. Only the width
      changes on opening, so the panel travels right and nothing else moves. */
-  height: calc(100vh - var(--header-height) - var(--scope-head-height));
+  /* Ends above the download bar, when the page shows one. */
+  height: calc(100vh - var(--header-height) - var(--scope-head-height) - var(--selection-bar-space, 0px));
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;

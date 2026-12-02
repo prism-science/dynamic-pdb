@@ -17,8 +17,11 @@ const {
   saveSelection,
 } = require("../src/lib/api/downloads.ts");
 const {
+  entryModelsAction,
   prepareArchiveAction,
+  renewArchiveAction,
   retryArchiveAction,
+  saveSelectionAction,
   startDownloadAction,
 } = require("../src/app/components/download-selection/actions.ts");
 const { GET: getArchiveStatus } = require("../src/app/download/archives/[downloadId]/route.ts");
@@ -245,7 +248,7 @@ test("should hide bulk download without a clear answer and ask again after 10 se
   resetBulkDownloadAvailability();
 });
 
-test("should save the selection as the signed-in reader, then ask for its archive", async () => {
+test("should save the selection as the signed-in reader, then ask for its archive, built at once", async () => {
   __setCookieValues({ [authTokenCookieName]: "reviewer-token" });
   await withBackend(
     (request) =>
@@ -261,7 +264,121 @@ test("should save the selection as the signed-in reader, then ask for its archiv
       assert.equal(result.saved.id, selectionId);
       assert.equal(result.download.id, downloadId);
       assert.equal(requests[0].headers.Authorization, "Bearer reviewer-token");
-      assert.deepEqual(requests[1].body, { selection_id: selectionId, file_choice: "all_files", prepare: false });
+      // One click: the archive is planned, checked against the size limit and built in one request.
+      assert.deepEqual(requests[1].body, { selection_id: selectionId, file_choice: "all_files", prepare: true });
+    },
+  );
+});
+
+test("should save the selection only, for the script, as the signed-in reader", async () => {
+  __setCookieValues({ [authTokenCookieName]: "reviewer-token" });
+  await withBackend(
+    () => jsonResponse(selectionDocument(), 201),
+    async (requests) => {
+      // when
+      const result = await saveSelectionAction({ selection: body });
+
+      // then
+      assert.deepEqual(result, {
+        status: "saved",
+        saved: { id: selectionId, modelCount: 3, entryCount: 2, createdAt: "2026-11-13T10:00:00Z" },
+      });
+      assert.deepEqual(
+        requests.map((request) => request.url),
+        ["https://backend.example/v1/selections"],
+      );
+      assert.equal(requests[0].headers.Authorization, "Bearer reviewer-token");
+      assert.deepEqual(requests[0].body, body);
+    },
+  );
+});
+
+test("should report why a selection could not be saved, and refuse one that is not the panel's", async () => {
+  await withBackend(
+    () => errorResponse(422, "SELECTION_TOO_LARGE", "narrow the searches"),
+    async () => {
+      // when
+      const result = await saveSelectionAction({ selection: body });
+
+      // then
+      assert.deepEqual(result, {
+        status: "failed",
+        problem: { code: "too_large", detail: "narrow the searches", retryAfterSeconds: null },
+      });
+    },
+  );
+  await withBackend(
+    () => assert.fail("no backend call expected"),
+    async (requests) => {
+      for (const input of [null, {}, { selection: { ...body, model_ids: "m1" } }]) {
+        const result = await saveSelectionAction(input);
+        assert.equal(result.status, "failed", JSON.stringify(input));
+        assert.equal(result.problem.code, "invalid");
+      }
+      assert.equal(requests.length, 0);
+    },
+  );
+});
+
+test("should ask again for an expired archive, built at once", async () => {
+  await withBackend(
+    () => jsonResponse(downloadDocument(), 202),
+    async (requests) => {
+      // when
+      const result = await renewArchiveAction(selectionId, "all_files");
+
+      // then
+      assert.equal(result.status, "done");
+      assert.deepEqual(requests[0].body, { selection_id: selectionId, file_choice: "all_files", prepare: true });
+    },
+  );
+});
+
+test("should list an entry's models for its card's Select menu, with its Deposited model marked", async () => {
+  await withBackend(
+    () =>
+      jsonResponse({
+        data: [
+          { type: "models", id: "m-dep", attributes: { id: "m-dep", title: "Deposited model", metadata: { model_type: "Deposited" } } },
+          { type: "models", id: "m-qfit", attributes: { id: "m-qfit", title: " ", metadata: { model_type: "Multiconformer" } } },
+        ],
+        meta: {},
+      }),
+    async (requests) => {
+      // when
+      const result = await entryModelsAction("dpdb_abc123");
+
+      // then
+      assert.deepEqual(result, {
+        status: "done",
+        models: [
+          { id: "m-dep", title: "Deposited model", deposited: true },
+          { id: "m-qfit", title: "Model", deposited: false },
+        ],
+      });
+      assert.equal(requests[0].url, "https://backend.example/v1/entries/dpdb_abc123/models?limit=100");
+      assert.equal(requests[0].headers.Authorization, undefined);
+    },
+  );
+});
+
+test("should explain why an entry's models could not be read, and refuse a value that is not an entry ID", async () => {
+  await withBackend(
+    () => errorResponse(404, "NOT_FOUND", "no such entry"),
+    async () => {
+      const result = await entryModelsAction("dpdb_gone");
+      assert.equal(result.status, "failed");
+      assert.equal(typeof result.detail, "string");
+    },
+  );
+  await withBackend(
+    () => assert.fail("no backend call expected"),
+    async (requests) => {
+      for (const input of [null, 7, "", "../v1/selections", "dpdb abc"]) {
+        const result = await entryModelsAction(input);
+        assert.deepEqual(result, { status: "failed", detail: "Not an entry ID." }, JSON.stringify(input));
+      }
+      assert.equal(requests.length, 0);
     },
   );
 });

@@ -91,13 +91,13 @@ export default async function Browse({ searchParams }: BrowseProps) {
             />
           ) : (
             <>
-              {/* Entries carry no checkboxes; models found by a filter, and entry pages, do. */}
+              {/* Each entry card selects its models; a filter lists models to select many at once. */}
               {bulkDownload ? (
                 <p className={styles.downloadHint} data-download-hint="">
-                  To download models, pick a filter to list them, or open an entry.
+                  To download models, use Select on an entry, or pick a filter to select many at once.
                 </p>
               ) : null}
-              <Entries token={session?.token} query={query} />
+              <Entries token={session?.token} query={query} selectable={bulkDownload} />
             </>
           )}
         </section>
@@ -108,7 +108,7 @@ export default async function Browse({ searchParams }: BrowseProps) {
   return bulkDownload ? <DownloadSelectionProvider>{page}</DownloadSelectionProvider> : page;
 }
 
-async function Entries({ token, query }: { token?: string; query: string }) {
+async function Entries({ token, query, selectable }: { token?: string; query: string; selectable: boolean }) {
   const firstPage = await loadEntries(token, query);
   return (
     <>
@@ -117,6 +117,7 @@ async function Entries({ token, query }: { token?: string; query: string }) {
         nextCursor={firstPage.nextCursor}
         canCreate={false}
         query={query}
+        selectable={selectable}
       />
       <SearchTracker query={query} results={firstPage.items.length} />
     </>

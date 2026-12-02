@@ -1,27 +1,42 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { scriptPageHref } from "@/lib/download-instructions";
+import { MAX_ARCHIVE_BYTES, scriptPageHref } from "@/lib/download-instructions";
 import {
+  archivePlace,
   clearedSelection,
   FILE_CHOICES,
   fileChoiceText,
+  formatDecimalBytes,
   isEmptySelection,
   removeLeftOut,
   removePicked,
   removeWholeSearch,
+  REUSE_LICENSE_URL,
+  REUSE_TERMS,
   reusableSelectionId,
   selectionSize,
   selectionSizeText,
   withAddDepositedModels,
+  withDownload,
+  type ArchivePlace,
   type FileChoice,
   type SelectedModel,
 } from "@/lib/download-selection";
 
 import { useDownloadSelection } from "./DownloadSelectionProvider";
-import FollowedArchives, { ProblemNotice, SELECTION_REVIEW_ID } from "./FollowedArchives";
+import {
+  ArchiveCards,
+  ArchiveDetails,
+  EarlierArchive,
+  LoneArchive,
+  ProblemNotice,
+  SELECTION_REVIEW_ID,
+  StartingProgress,
+} from "./FollowedArchives";
 import SelectionFileChecks from "./SelectionFileChecks";
 import styles from "./download-selection.module.css";
 
@@ -29,9 +44,9 @@ import styles from "./download-selection.module.css";
 const MODELS_SHOWN = 50;
 
 /**
- * The drawer of the download panel: review the selection, pick the files,
- * check what the archive will hold, build it and follow it until it can be
- * downloaded. A modal dialog, so focus stays inside and Escape closes it.
+ * The drawer of the download panel: what is selected, which files, one click
+ * for the archive, and the archive until it can be downloaded. A modal dialog,
+ * so focus stays inside and Escape closes it.
  */
 export default function SelectionDrawer() {
   const context = useDownloadSelection();
@@ -81,17 +96,40 @@ export default function SelectionDrawer() {
   );
 }
 
+/**
+ * The panel on one screen (design option B): what is selected in one line,
+ * with its lists folded behind "Show models"; the Deposited option; the files;
+ * and one main action, "Get the archive", whose place the archive then takes
+ * (on its way, ready, too large, failed). What it holds, checksums, reuse terms
+ * and IDs fold under Details. An archive of an earlier selection, or of other
+ * files, keeps a row of its own and never takes the main action.
+ */
 function DrawerBody() {
   const context = useDownloadSelection();
-  const [fileChoice, setFileChoice] = useState<FileChoice | null>(null);
+  // The followed archive's files, when it is this selection's: its place is then the archive's.
+  const [fileChoice, setFileChoice] = useState<FileChoice | null>(() =>
+    context !== null && context.selection.download !== null && archivePlace(context.selection, null) === "current"
+      ? context.selection.download.fileChoice
+      : null,
+  );
+  const [showModels, setShowModels] = useState(false);
+  const listId = useId();
   const fileChoiceName = useId();
   if (context === null) {
     return null;
   }
   const { selection, pending, problem } = context;
   const empty = isEmptySelection(selection);
-  const reusableId = reusableSelectionId(selection);
-  const startProblem = problem !== null && problem.operation === "start" ? problem.problem : null;
+  const place = archivePlace(selection, fileChoice);
+  const startProblem =
+    problem !== null && (problem.operation === "start" || problem.operation === "save") ? problem.problem : null;
+  // "Select fewer" (over the size limit): the lists open, and the summary line above them takes the focus.
+  const makeSmaller = () => {
+    setShowModels(true);
+    const summary = document.getElementById(SELECTION_REVIEW_ID);
+    summary?.scrollIntoView({ block: "start" });
+    summary?.focus();
+  };
 
   return (
     <div className={styles.drawerBody}>
@@ -103,127 +141,272 @@ function DrawerBody() {
           </button>
         </p>
       ) : null}
-
       {empty ? (
         <p className={styles.muted}>
-          Nothing selected yet. Tick models in search results or on entry pages, or select all results of a search.
+          Nothing selected yet. Use Select on an entry, tick models in a filtered list, or select all results of a
+          search.
         </p>
       ) : (
-        <SelectionReview />
-      )}
-
-      {!empty ? (
         <>
-          <section className={styles.section} aria-label="Options">
-            <label className={styles.checkLabel}>
-              <input
-                type="checkbox"
-                className={styles.checkbox}
-                checked={selection.addDepositedModels}
-                onChange={(event) => {
-                  const add = event.currentTarget.checked;
-                  context.update((current) => withAddDepositedModels(current, add));
-                }}
-              />
-              <span>Also select each entry&rsquo;s Deposited model</span>
-            </label>
-            <p className={styles.help}>
-              The PDB&rsquo;s original mmCIF belongs to the Deposited model. Computed models (for example qFit or
-              ensembles) do not hold it.
-            </p>
-          </section>
-
-          <fieldset className={styles.section}>
-            <legend className={styles.sectionTitle}>Files</legend>
-            {FILE_CHOICES.map((choice) => {
-              const text = fileChoiceText(choice);
-              return (
-                <label key={choice} className={styles.choice}>
-                  <input
-                    type="radio"
-                    name={fileChoiceName}
-                    value={choice}
-                    checked={fileChoice === choice}
-                    onChange={() => setFileChoice(choice)}
-                  />
-                  <span>
-                    <span className={styles.choiceLabel}>{text.label}</span>
-                    <span className={styles.help}>{text.description}</span>
-                  </span>
-                </label>
-              );
-            })}
-            {fileChoice === "original_mmcif" && !selection.addDepositedModels ? (
-              <p className={styles.hint} role="note">
-                Only Deposited models hold the original mmCIF. Tick &ldquo;Also select each entry&rsquo;s Deposited
-                model&rdquo; to get it for computed models too.
-              </p>
-            ) : null}
-          </fieldset>
-
-          <div className={styles.startRow}>
+          <div className={styles.summaryRow}>
+            <SelectionSummaryLine />
             <button
               type="button"
-              // Once an archive is followed, its Build or Download is the next step, not another check.
-              className={selection.download === null ? styles.primaryButton : styles.secondaryButton}
-              disabled={!context.ready || pending !== null || fileChoice === null}
-              onClick={() => {
-                if (fileChoice !== null) {
-                  context.startDownload(fileChoice);
-                }
-              }}
+              className={styles.linkButton}
+              aria-expanded={showModels}
+              aria-controls={listId}
+              onClick={() => setShowModels((value) => !value)}
             >
-              {pending === "start"
-                ? reusableId === null
-                  ? "Saving the selection…"
-                  : "Asking for the archive…"
-                : "Check the archive"}
+              {showModels ? "Hide models" : "Show models"}
             </button>
-            {fileChoice === null ? (
-              <span className={styles.muted}>Choose the files first.</span>
-            ) : (
-              <span className={styles.muted}>Shows what the archive holds before anything is built.</span>
-            )}
           </div>
+          {showModels ? (
+            <div id={listId} className={styles.selectionLists}>
+              <SelectionLists />
+            </div>
+          ) : null}
+          <label className={styles.checkLabel}>
+            <input
+              type="checkbox"
+              className={styles.checkbox}
+              checked={selection.addDepositedModels}
+              onChange={(event) => {
+                const add = event.currentTarget.checked;
+                context.update((current) => withAddDepositedModels(current, add));
+              }}
+            />
+            <span>
+              Also select each entry&rsquo;s Deposited model{" "}
+              <span className={styles.muted}>(it holds the PDB&rsquo;s original mmCIF)</span>
+            </span>
+          </label>
+          <FileChoices
+            name={fileChoiceName}
+            value={fileChoice}
+            onChange={setFileChoice}
+            addDepositedModels={selection.addDepositedModels}
+          />
+          {place === "current" ? (
+            <ArchiveCards onMakeSmaller={makeSmaller} />
+          ) : pending === "start" ? (
+            <StartingProgress savingSelection={reusableSelectionId(selection) === null} />
+          ) : (
+            <GetArchive fileChoice={fileChoice} />
+          )}
           {startProblem !== null ? <ProblemNotice problem={startProblem} /> : null}
         </>
-      ) : null}
-
-      <FollowedArchives />
+      )}
+      {place === "lone" ? <LoneArchive /> : null}
+      {place === "earlier" ? <EarlierArchive fileChoice={fileChoice} /> : null}
+      <PanelDetails place={place} />
     </div>
   );
 }
 
-function SelectionReview() {
+/** What is selected, in one line: the saved count, or the count the panel can tell before saving. */
+function SelectionSummaryLine() {
+  const context = useDownloadSelection();
+  if (context === null) {
+    return null;
+  }
+  const { selection } = context;
+  const frozen = reusableSelectionId(selection) !== null ? selection.frozen : null;
+  const size = selectionSize(selection);
+  return (
+    <p className={styles.size} id={SELECTION_REVIEW_ID} tabIndex={-1} data-selection-summary="">
+      {frozen !== null
+        ? `${countText(frozen.modelCount, "model")} in ${countText(frozen.entryCount, "entry", "entries")}`
+        : capitalize(selectionSizeText(size))}
+      {frozen === null && (size.approximate || size.atLeast) ? (
+        <span className={styles.muted}> · the exact count comes when it is saved</span>
+      ) : null}
+    </p>
+  );
+}
+
+/** The three file choices as one row of options, with the help of the chosen one only. */
+function FileChoices({
+  name,
+  value,
+  onChange,
+  addDepositedModels,
+}: {
+  name: string;
+  value: FileChoice | null;
+  onChange: (choice: FileChoice) => void;
+  addDepositedModels: boolean;
+}) {
+  return (
+    <fieldset className={styles.fileChoices}>
+      <legend className={styles.sectionTitle}>Files</legend>
+      <div className={styles.segments}>
+        {FILE_CHOICES.map((choice) => (
+          <label key={choice} className={styles.segment}>
+            <input
+              type="radio"
+              name={name}
+              value={choice}
+              checked={value === choice}
+              onChange={() => onChange(choice)}
+            />
+            <span>{fileChoiceText(choice).label}</span>
+          </label>
+        ))}
+      </div>
+      <p className={styles.help} data-file-choice-help="">
+        {value === null ? "Choose which files the archive holds." : fileChoiceText(value).description}
+      </p>
+      {value === "original_mmcif" && !addDepositedModels ? (
+        <p className={styles.hint} role="note">
+          Only Deposited models hold the original mmCIF. Tick &ldquo;Also select each entry&rsquo;s Deposited
+          model&rdquo; to get it for computed models too.
+        </p>
+      ) : null}
+    </fieldset>
+  );
+}
+
+/**
+ * The main action and the way for any size: "Get the archive" saves the
+ * selection if needed and asks for the archive, built at once; "Use the script"
+ * opens the script's instructions for this selection, saving it first if needed.
+ */
+function GetArchive({ fileChoice }: { fileChoice: FileChoice | null }) {
+  const context = useDownloadSelection();
+  const router = useRouter();
+  // A slow save may answer after the reader closed the panel and moved on: then the save is kept, but
+  // nothing takes them to the script.
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  if (context === null) {
+    return null;
+  }
+  const { selection, pending } = context;
+  const savedId = reusableSelectionId(selection);
+  return (
+    <div className={styles.getArchive} data-get-archive="">
+      <p className={styles.actions}>
+        <button
+          type="button"
+          className={styles.primaryButton}
+          disabled={!context.ready || pending !== null || fileChoice === null}
+          onClick={() => {
+            if (fileChoice !== null) {
+              context.startDownload(fileChoice);
+            }
+          }}
+        >
+          Get the archive
+        </button>
+        {savedId !== null ? (
+          <Link className={styles.secondaryButton} href={scriptPageHref(savedId, fileChoice)}>
+            Use the script
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={!context.ready || pending !== null}
+            onClick={async () => {
+              const id = await context.saveSelection();
+              if (id !== null && shown.current) {
+                router.push(scriptPageHref(id, fileChoice));
+              }
+            }}
+          >
+            {pending === "save" ? "Saving the selection…" : "Use the script"}
+          </button>
+        )}
+      </p>
+      <p className={styles.help}>
+        {fileChoice === null
+          ? "Choose the files first."
+          : `One zip holds up to ${formatDecimalBytes(MAX_ARCHIVE_BYTES)}; that is checked before any file is read. The script has no size limit.`}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Details, folded: what the archive holds, its checksums and manifest, the
+ * reuse terms, the saved selection's ID (for the script) with each file's last
+ * check, and forgetting the archive. Shown once there is something to detail.
+ */
+function PanelDetails({ place }: { place: ArchivePlace }) {
+  const context = useDownloadSelection();
+  if (context === null) {
+    return null;
+  }
+  const { selection } = context;
+  const frozen = reusableSelectionId(selection) !== null ? selection.frozen : null;
+  const archives = selection.download !== null ? context.archives : [];
+  if (frozen === null && archives.length === 0) {
+    return null;
+  }
+  const scriptFileChoice =
+    frozen !== null && selection.download !== null && selection.download.selectionId === frozen.id
+      ? selection.download.fileChoice
+      : null;
+  return (
+    <details className={styles.details} data-panel-details="">
+      <summary className={styles.detailsSummary}>Details: what the archive holds, checksums, reuse terms</summary>
+      <div className={styles.detailsBody}>
+        {/* The earlier archive keeps its details here too: its row above has only its downloads. */}
+        {place === "earlier" && archives.length > 0 ? (
+          <p className={styles.sectionTitle} data-earlier-archive-details="">
+            Earlier archive
+          </p>
+        ) : null}
+        {archives.map((archive) => (
+          <ArchiveDetails key={archive.id} archive={archive} />
+        ))}
+        <p className={styles.terms} data-reuse-terms="">
+          {REUSE_TERMS}{" "}
+          <a href={REUSE_LICENSE_URL} target="_blank" rel="noreferrer">
+            About CC0 1.0
+          </a>
+        </p>
+        {frozen !== null ? (
+          <>
+            <p className={styles.help} data-selection-id={frozen.id}>
+              Selection ID <code className={styles.selectionId}>{frozen.id}</code> &middot;{" "}
+              <Link href={scriptPageHref(frozen.id, scriptFileChoice)}>Use the script</Link> for any size
+            </p>
+            <SelectionFileChecks key={frozen.id} selectionId={frozen.id} picked={selection.picked} />
+          </>
+        ) : null}
+        {archives.length > 0 && place !== "earlier" ? (
+          // An earlier archive's row has its own "Forget it".
+          <button
+            type="button"
+            className={styles.linkButton}
+            onClick={() => context.update((current) => withDownload(current, null))}
+          >
+            Forget this archive
+          </button>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+/** The selection's lists, folded behind "Show models": whole searches, models, left out. */
+function SelectionLists() {
   const context = useDownloadSelection();
   const [showAll, setShowAll] = useState(false);
   if (context === null) {
     return null;
   }
   const { selection } = context;
-  const frozen = reusableSelectionId(selection) !== null ? selection.frozen : null;
-  // The files of this selection's archive, when one is followed, so the script asks for the same.
-  const scriptFileChoice =
-    frozen !== null && selection.download !== null && selection.download.selectionId === frozen.id
-      ? selection.download.fileChoice
-      : null;
   const shownModels = showAll ? selection.picked : selection.picked.slice(0, MODELS_SHOWN);
 
   return (
     <>
-      <p className={styles.size} id={SELECTION_REVIEW_ID} tabIndex={-1}>
-        {frozen !== null
-          ? `Saved: ${countText(frozen.modelCount, "model")} in ${countText(frozen.entryCount, "entry", "entries")}.`
-          : `${capitalize(selectionSizeText(selectionSize(selection)))}. The exact count comes when the selection is saved.`}
-      </p>
-      {frozen !== null ? (
-        <p className={styles.help} data-selection-id={frozen.id}>
-          Selection ID <code className={styles.selectionId}>{frozen.id}</code> &middot;{" "}
-          <Link href={scriptPageHref(frozen.id, scriptFileChoice)}>Use the script</Link> for any size
-        </p>
-      ) : null}
-      {frozen !== null ? <SelectionFileChecks key={frozen.id} selectionId={frozen.id} picked={selection.picked} /> : null}
-
       {selection.searches.length > 0 ? (
         <section className={styles.section}>
           <h3 className={styles.sectionTitle}>Whole searches ({selection.searches.length})</h3>

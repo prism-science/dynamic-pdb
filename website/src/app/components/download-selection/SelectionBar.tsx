@@ -1,27 +1,47 @@
 "use client";
 
-import { isEmptySelection, selectionSize, selectionSizeText } from "@/lib/download-selection";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+
+import {
+  archivePlace,
+  isEmptySelection,
+  selectionSize,
+  selectionSizeText,
+  type ArchivePlace,
+} from "@/lib/download-selection";
 
 import { useDownloadSelection, type ArchiveState } from "./DownloadSelectionProvider";
 import SelectionDrawer from "./SelectionDrawer";
 import styles from "./download-selection.module.css";
 
+/** The room the page leaves for the bar, written on <html> while the bar shows. */
+const BAR_SPACE = "--selection-bar-space";
+
+// Layout effects do nothing on the server, and React 18 warns about them there.
+const useLayoutEffectInBrowser = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 /**
- * The bar at the bottom of /browse and entry pages: how much is selected, how
- * the archive is coming along, and the way into the drawer. With nothing
- * selected it is only the way back to a followed archive (or a notice): no
- * count and no "Review and download". Hidden when there is none of these.
+ * The bar at the bottom of the screen on /browse and entry pages: how much is
+ * selected, how the archive is coming along, and the way into the drawer.
+ * With nothing selected it is only the way back to a followed archive (or a
+ * notice): no count and no "Review and download". Hidden when there is none
+ * of these. Fixed to the screen's edge; the page leaves room for it.
  */
 export default function SelectionBar() {
   const context = useDownloadSelection();
-  if (context === null || !context.ready) {
+  const bar = useRef<HTMLDivElement>(null);
+  const selection = context?.selection ?? null;
+  const empty = selection === null || isEmptySelection(selection);
+  const showBar =
+    context !== null && context.ready && (!empty || context.selection.download !== null || context.notice !== null);
+  useBarSpace(bar, showBar);
+
+  if (context === null || !context.ready || selection === null) {
     return null;
   }
-  const { selection } = context;
-  const empty = isEmptySelection(selection);
   const archive = context.archives[0]?.state ?? { kind: "none" };
+  const place = archivePlace(selection, null);
   const openDrawer = () => context.setDrawerOpen(true);
-  const showBar = !empty || selection.download !== null || context.notice !== null;
   if (!showBar && !context.drawerOpen) {
     return null;
   }
@@ -30,35 +50,41 @@ export default function SelectionBar() {
   return (
     <>
       {showBar ? (
-        <div className={styles.bar} role="region" aria-label="Download selection">
-          {empty ? null : (
-            <p className={styles.barCount} aria-live="polite">
-              {`${capitalize(selectionSizeText(selectionSize(selection)))} selected`}
-            </p>
-          )}
-          <ArchiveBadge archive={archive} lone={empty} onOpen={openDrawer} />
-          {context.notice !== null && !context.drawerOpen ? (
-            <p className={styles.barNotice} role="alert">
-              {context.notice}{" "}
-              <button type="button" className={styles.linkButton} onClick={context.dismissNotice}>
-                Dismiss
-              </button>
-            </p>
-          ) : null}
-          {empty ? (
-            selection.download !== null ? (
-              <button type="button" className={styles.primaryButton} aria-label="Open the archive" onClick={openDrawer}>
-                Open
-              </button>
-            ) : null
-          ) : (
-            <button type="button" className={styles.primaryButton} onClick={openDrawer}>
-              {archive.kind === "view" && archive.view.kind === "ready"
-                ? "Download the archive"
-                : "Review and download"}
-            </button>
-          )}
-        </div>
+        <>
+          <div className={styles.barSpace} aria-hidden="true" />
+          <div ref={bar} className={styles.bar} role="region" aria-label="Download selection">
+            <div className={styles.barInner}>
+              {empty ? null : (
+                <p className={styles.barCount} aria-live="polite">
+                  {`${capitalize(selectionSizeText(selectionSize(selection)))} selected`}
+                </p>
+              )}
+              <ArchiveBadge archive={archive} place={place} onOpen={openDrawer} />
+              {context.notice !== null && !context.drawerOpen ? (
+                <p className={styles.barNotice} role="alert">
+                  {context.notice}{" "}
+                  <button type="button" className={styles.linkButton} onClick={context.dismissNotice}>
+                    Dismiss
+                  </button>
+                </p>
+              ) : null}
+              {empty ? (
+                selection.download !== null ? (
+                  <button type="button" className={styles.primaryButton} aria-label="Open the archive" onClick={openDrawer}>
+                    Open
+                  </button>
+                ) : null
+              ) : (
+                <button type="button" className={styles.primaryButton} onClick={openDrawer}>
+                  {/* Only this selection's own archive is downloaded from the bar; an earlier one waits in the panel. */}
+                  {place === "current" && archive.kind === "view" && archive.view.kind === "ready"
+                    ? "Download the archive"
+                    : "Review and download"}
+                </button>
+              )}
+            </div>
+          </div>
+        </>
       ) : null}
       <SelectionDrawer />
     </>
@@ -66,19 +92,51 @@ export default function SelectionBar() {
 }
 
 /**
+ * Writes the bar's height to --selection-bar-space on <html> while it shows,
+ * and again whenever it changes (its line wraps on a narrow screen), so the
+ * page's end, its sticky panels and its notices stay clear of it.
+ */
+function useBarSpace(bar: RefObject<HTMLDivElement | null>, shown: boolean) {
+  useLayoutEffectInBrowser(() => {
+    const root = document.documentElement;
+    const element = bar.current;
+    if (!shown || element === null) {
+      root.style.removeProperty(BAR_SPACE);
+      return;
+    }
+    const write = () => root.style.setProperty(BAR_SPACE, `${Math.ceil(element.getBoundingClientRect().height)}px`);
+    write();
+    const observer = new ResizeObserver(write);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty(BAR_SPACE);
+    };
+  }, [bar, shown]);
+}
+
+/**
  * The archive's state in a few words, with a spinner while it is on its way; a
  * status region, so it is announced while the drawer is closed. Clicking it
- * opens the drawer, which shows the archive. lone: nothing is selected, so the
- * archive is all the bar shows.
+ * opens the drawer, which shows the archive.
  */
-function ArchiveBadge({ archive, lone, onOpen }: { archive: ArchiveState; lone: boolean; onOpen: () => void }) {
-  const text = archiveBadgeText(archive, lone);
+function ArchiveBadge({
+  archive,
+  place,
+  onOpen,
+}: {
+  archive: ArchiveState;
+  place: ArchivePlace;
+  onOpen: () => void;
+}) {
+  const text = archiveBadgeText(archive, place);
   const onItsWay = archive.kind === "loading" || (archive.kind === "view" && archive.view.kind === "in_progress");
   return (
     <p
       className={text === null ? styles.barArchiveEmpty : styles.barArchive}
       role="status"
       data-archive={archive.kind === "view" ? archive.view.kind : archive.kind}
+      data-archive-place={place}
     >
       {text === null ? null : (
         <button type="button" className={styles.barArchiveButton} onClick={onOpen}>
@@ -90,7 +148,7 @@ function ArchiveBadge({ archive, lone, onOpen }: { archive: ArchiveState; lone: 
   );
 }
 
-function archiveBadgeText(archive: ArchiveState, lone: boolean): string | null {
+function archiveBadgeText(archive: ArchiveState, place: ArchivePlace): string | null {
   switch (archive.kind) {
     case "none":
       return null;
@@ -104,9 +162,9 @@ function archiveBadgeText(archive: ArchiveState, lone: boolean): string | null {
         case "in_progress":
           return `Archive: ${archive.view.step.toLowerCase()}…`;
         case "preview":
-          return archive.view.preview.overLimit ? "Archive too large" : "Archive preview ready";
+          return archive.view.preview.overLimit ? "Archive too large" : "Archive: ready to build";
         case "ready":
-          return lone ? "Your archive is ready" : "Archive ready";
+          return readyBadgeText(place);
         case "blocked":
           return "Archive too large";
         case "failed":
@@ -118,6 +176,22 @@ function archiveBadgeText(archive: ArchiveState, lone: boolean): string | null {
       }
     default:
       throw new Error(`unknown archive state: ${String((archive as { kind: never }).kind)}`);
+  }
+}
+
+/** A ready archive: the reader's only one (nothing selected), this selection's, or an earlier selection's. */
+function readyBadgeText(place: ArchivePlace): string {
+  switch (place) {
+    case "lone":
+      return "Your archive is ready";
+    case "current":
+      return "Archive ready";
+    case "earlier":
+      return "Earlier archive ready";
+    case "none":
+      throw new Error("a ready archive with no archive followed");
+    default:
+      throw new Error(`unknown archive place: ${String(place satisfies never)}`);
   }
 }
 
