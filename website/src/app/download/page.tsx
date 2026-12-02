@@ -81,8 +81,8 @@ export default async function Download({ searchParams }: Props) {
 
         <div className={styles.prose}>
           <p className={styles.lead}>
-            Select models, check what the archive will hold, then download it as one zip. For more than one
-            archive holds, the script downloads the same files one by one.
+            Select models, get the archive in one click, then download it as one zip. For more than one archive
+            holds, the script downloads the same files one by one.
           </p>
 
           <section className={styles.section} aria-labelledby="download-how">
@@ -91,8 +91,9 @@ export default async function Download({ searchParams }: Props) {
             </h2>
             <ol className={styles.steps}>
               <li>
-                Tick models in <Link href="/browse">search results</Link> or on entry pages, or select all results
-                of a search. The selection stays as you move between pages and searches.
+                Use Select on an entry in <Link href="/browse">Browse</Link>, tick models in search results or on
+                entry pages, or select all results of a search. The selection stays as you move between pages and
+                searches.
               </li>
               <li>Open the download panel at the bottom of the page and choose the files:</li>
             </ol>
@@ -109,12 +110,13 @@ export default async function Download({ searchParams }: Props) {
             </ul>
             <ol className={styles.steps} start={3}>
               <li>
-                Check the archive: it shows the models, the files and their sizes, and anything left out and why,
-                before anything is built.
+                Get the archive. The files are added up first: an archive over the size limit stops there, before
+                any file is read, and the script gets it instead. Otherwise the zip is written; the panel shows each
+                step, and its Details show the models, the files and their sizes, and anything left out and why.
               </li>
               <li>
-                Build the archive, then download the zip. Its <code className={styles.code}>manifest.tsv</code>{" "}
-                lists every file with its status and SHA-256.
+                Download the zip. Its <code className={styles.code}>manifest.tsv</code> lists every file with its
+                status and SHA-256.
               </li>
             </ol>
           </section>

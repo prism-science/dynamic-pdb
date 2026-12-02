@@ -55,9 +55,11 @@ type DownloadSelectionContextValue = {
   apply: (change: (selection: WorkingSelection) => SelectionChange) => void;
   /** Applies a change that cannot break a limit. */
   update: (change: (selection: WorkingSelection) => WorkingSelection) => void;
-  /** Saves the selection (unless it was saved unchanged) and plans its archive's preview. */
+  /** Saves the selection (unless it was saved unchanged) and asks for its archive, built at once. */
   startDownload: (fileChoice: FileChoice) => void;
-  /** Builds a followed archive whose preview the reader has seen. */
+  /** The saved selection's ID for the script, saving it first if needed; null when that failed. */
+  saveSelection: () => Promise<string | null>;
+  /** Builds a followed archive that was planned without being built. */
   prepareDownload: (archiveId: string) => void;
   /** Asks for a small archive of one followed archive's retryable failed files. */
   retryFailedFiles: (archiveId: string) => void;
@@ -136,6 +138,7 @@ export default function DownloadSelectionProvider({ children }: { children: Reac
       apply: selectionStore.apply,
       update: selectionStore.update,
       startDownload,
+      saveSelection: selectionStore.saveSelection,
       prepareDownload,
       retryFailedFiles,
       renewDownload,

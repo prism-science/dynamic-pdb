@@ -5,6 +5,7 @@ import type { Entry } from "@/lib/api/entries";
 import { formatEntryLabel } from "@/lib/entry-label";
 import { entryCardHref, selectedModelLine } from "@/lib/entry-search-match";
 
+import EntryCardSelect from "./download-selection/EntryCardSelect";
 import EntriesInfiniteScroll from "./EntriesInfiniteScroll";
 import styles from "./EntriesBrowser.module.css";
 
@@ -27,6 +28,7 @@ export default function EntriesBrowser({
   infiniteScroll = true,
   tabs = null,
   emptyLabel,
+  selectable = false,
 }: {
   entries: Entry[];
   /** Cursor of the page after `entries`; null when they are the whole list. */
@@ -36,6 +38,8 @@ export default function EntriesBrowser({
   infiniteScroll?: boolean;
   tabs?: ReactNode;
   emptyLabel?: string;
+  /** Each card offers its models for download ("Select"); only inside the download panel's provider. */
+  selectable?: boolean;
 }) {
   return (
     <div className={styles.wrap}>
@@ -92,6 +96,10 @@ export default function EntriesBrowser({
                     ) : null}
                   </span>
                 </Link>
+                {selectable ? (
+                  // Only what the menu names the entry by: the whole entry would travel to the browser.
+                  <EntryCardSelect entry={{ id: entry.id, title: entry.title, external_refs: entry.external_refs }} />
+                ) : null}
               </li>
             );
           })}
@@ -105,7 +113,7 @@ export default function EntriesBrowser({
       )}
 
       {infiniteScroll ? (
-        <EntriesInfiniteScroll query={query} initialCursor={nextCursor} />
+        <EntriesInfiniteScroll query={query} initialCursor={nextCursor} selectable={selectable} />
       ) : null}
     </div>
   );

@@ -19,7 +19,8 @@
 .filters {
   position: sticky;
   top: calc(var(--header-height, 56px) + 16px);
-  max-height: calc(100vh - var(--header-height, 56px) - 32px);
+  /* Ends above the download bar, so its last controls (Apply filters) are never under it. */
+  max-height: calc(100vh - var(--header-height, 56px) - 32px - var(--selection-bar-space, 0px));
   overflow-y: auto;
 }
 
@@ -62,7 +63,7 @@
 .deletedNotice {
   position: fixed;
   right: 24px;
-  bottom: 24px;
+  bottom: calc(24px + var(--selection-bar-space, 0px));
   z-index: 10;
   max-width: min(360px, calc(100vw - 48px));
   margin: 0;

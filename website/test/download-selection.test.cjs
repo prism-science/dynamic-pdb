@@ -7,14 +7,17 @@ const {
   addWholeSearch,
   ARCHIVE_OF_EARLIER_CHANGED,
   ARCHIVE_OF_EARLIER_EMPTY,
+  archiveOfOtherFilesNote,
+  archivePlace,
   archiveProgress,
   archiveSelectionNote,
-  ASKING_TO_BUILD,
+  askingProgress,
   BUILD_STEPS,
   clearedSelection,
   countLines,
   downloadInProgress,
   downloadView,
+  earlierArchiveAction,
   emptySelection,
   FILE_CHOICES,
   fileChoiceText,
@@ -39,10 +42,12 @@ const {
   selectionSizeText,
   serializeSelection,
   setModelChecked,
+  selectedEntryLabel,
   wholeSearchFromQuery,
   wholeSearchLabel,
   withAddDepositedModels,
   withDownload,
+  withEntryPick,
   withFrozen,
   withRetry,
   previewSummary,
@@ -208,8 +213,8 @@ test("should reuse a saved selection only while the working selection is unchang
   assert.equal(reusableSelectionId(emptySelection()), null);
 });
 
-test("should say when the followed archive is not of the selection the drawer shows", () => {
-  // given a saved selection and its archive
+test("should place the followed archive by the selection and files the panel shows, and say why it is earlier", () => {
+  // given a saved selection and its archive of all files
   const picked = changed(setModelChecked(emptySelection(), model("m1"), true, null));
   const saved = withFrozen(picked, {
     id: "sel-1",
@@ -219,18 +224,118 @@ test("should say when the followed archive is not of the selection the drawer sh
     createdAt: "2026-11-13T10:00:00Z",
   });
   const following = withDownload(saved, { id: "dl-1", selectionId: "sel-1", fileChoice: "all_files", retryIds: [] });
+  const grown = changed(setModelChecked(following, model("m2"), true, null));
+  const ofAnother = withDownload(saved, { id: "dl-2", selectionId: "sel-0", fileChoice: "all_files", retryIds: [] });
 
-  // then the note says nothing while the selection is the archive's, and why it is not otherwise
-  assert.equal(archiveSelectionNote(saved), null, "no archive, no note");
-  assert.equal(archiveSelectionNote(following), null);
-  assert.equal(archiveSelectionNote(changed(setModelChecked(following, model("m2"), true, null))), ARCHIVE_OF_EARLIER_CHANGED);
-  assert.equal(archiveSelectionNote(withAddDepositedModels(following, true)), ARCHIVE_OF_EARLIER_CHANGED);
-  assert.equal(archiveSelectionNote(clearedSelection(following)), ARCHIVE_OF_EARLIER_EMPTY);
-  assert.equal(
-    archiveSelectionNote(withDownload(saved, { id: "dl-2", selectionId: "sel-0", fileChoice: "all_files", retryIds: [] })),
-    ARCHIVE_OF_EARLIER_CHANGED,
-    "an archive of another saved selection",
+  // then it takes the place of "Get the archive" only for this selection and these files (or none chosen yet)
+  assert.deepEqual(
+    [
+      archivePlace(saved, "all_files"),
+      archivePlace(following, null),
+      archivePlace(following, "all_files"),
+      archivePlace(following, "original_mmcif"),
+      archivePlace(grown, "all_files"),
+      archivePlace(withAddDepositedModels(following, true), "all_files"),
+      archivePlace(ofAnother, "all_files"),
+      archivePlace(clearedSelection(following), "all_files"),
+    ],
+    ["none", "current", "current", "earlier", "earlier", "earlier", "earlier", "lone"],
   );
+  // and the note says why an archive in a row of its own is not the one asked for above
+  assert.equal(archiveSelectionNote(saved, null), null, "no archive, no note");
+  assert.equal(archiveSelectionNote(following, "all_files"), null);
+  assert.equal(archiveSelectionNote(following, "original_mmcif"), archiveOfOtherFilesNote("all_files"));
+  assert.equal(archiveOfOtherFilesNote("all_files"), "Made with All available files, not the files chosen above.");
+  assert.equal(archiveSelectionNote(grown, "all_files"), ARCHIVE_OF_EARLIER_CHANGED);
+  assert.equal(archiveSelectionNote(withAddDepositedModels(following, true), null), ARCHIVE_OF_EARLIER_CHANGED);
+  assert.equal(archiveSelectionNote(clearedSelection(following), null), ARCHIVE_OF_EARLIER_EMPTY);
+  assert.equal(archiveSelectionNote(ofAnother, "all_files"), ARCHIVE_OF_EARLIER_CHANGED, "an archive of another saved selection");
+});
+
+test("should pick an entry's models from its card: all, only the Deposited model, or none", () => {
+  // given an entry with a Deposited and a computed model, and a model of another entry picked
+  const entryModel = (id, deposited) => ({ ...model(id), entryId: "e1", entryLabel: "PDB 1ABC (e1)", deposited });
+  const models = [entryModel("dep", true), entryModel("qfit", false)];
+  const start = changed(setModelChecked(emptySelection(), model("other"), true, null));
+  const ids = (selection) => selection.picked.map((item) => item.id).sort();
+
+  // when
+  const all = changed(withEntryPick(start, models, "all"));
+  const deposited = changed(withEntryPick(all, models, "deposited"));
+  const none = changed(withEntryPick(all, models, "none"));
+
+  // then only that entry's models change
+  assert.deepEqual(ids(all), ["dep", "other", "qfit"]);
+  assert.deepEqual(ids(deposited), ["dep", "other"], "only the Deposited model: the entry's others are taken out");
+  assert.deepEqual(ids(none), ["other"]);
+  assert.throws(() => withEntryPick(start, models, "some"), /unknown entry pick: some/);
+  // and the entry is named as the selection lists it
+  assert.equal(selectedEntryLabel({ id: "e1", title: "t", external_refs: { pdb: "1abc" } }), "PDB 1ABC (e1)");
+  assert.equal(selectedEntryLabel({ id: "e2", title: null }), "e2");
+});
+
+test("should refuse an entry pick over the limit of picked models, changing nothing", () => {
+  // given a selection one model short of the limit
+  let selection = emptySelection();
+  selection = { ...selection, picked: Array.from({ length: MAX_PICKED_MODELS - 1 }, (_, index) => model(`m${index}`)) };
+  const models = [true, false].map((deposited, index) => ({ ...model(`e${index}`), deposited }));
+
+  // then
+  assert.deepEqual(withEntryPick(selection, models, "all"), { limit: "picked" });
+});
+
+test("should keep every action of an archive moved to the earlier row, as a secondary one", () => {
+  // given an archive in each state the API can report
+  const ready = (extra) =>
+    downloadView(attributes("ready", { archive_url: "https://files.example/a.zip", retryable_files: 0, ...extra }));
+  const views = {
+    building: downloadView(attributes("preparing")),
+    readyClean: ready({}),
+    readyWithFailures: ready({ retryable_files: 2 }),
+    planned: downloadView(attributes("planned", { prepare_requested: false, preview: preview() })),
+    plannedTooLarge: downloadView(
+      attributes("planned", { prepare_requested: false, preview: { ...preview(), over_limit: true } }),
+    ),
+    blocked: downloadView(attributes("blocked")),
+    failed: downloadView(attributes("failed")),
+    expired: downloadView(attributes("expired")),
+    expiredRetry: downloadView(attributes("expired", { retry_of: "first" })),
+  };
+
+  // then each keeps what it offered in the main place
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(views).map(([name, view]) => [name, earlierArchiveAction(view)])),
+    {
+      building: { kind: "none" },
+      readyClean: { kind: "none" },
+      readyWithFailures: { kind: "retry", files: 2 },
+      planned: { kind: "build" },
+      plannedTooLarge: { kind: "script" },
+      blocked: { kind: "script" },
+      failed: { kind: "renew" },
+      expired: { kind: "renew" },
+      expiredRetry: { kind: "retry_again", retryOf: "first" },
+    },
+  );
+  assert.throws(() => earlierArchiveAction({ kind: "archived" }), /unknown archive view: archived/);
+});
+
+test("should swap an entry's computed model for its Deposited one at the limit of picked models", () => {
+  // given a full selection whose last pick is the entry's computed model, listed after its Deposited one
+  const entryModels = [
+    { ...model("dep"), deposited: true },
+    { ...model("qfit"), deposited: false },
+  ];
+  const others = Array.from({ length: MAX_PICKED_MODELS - 1 }, (_, index) => model(`m${index}`));
+  const full = { ...emptySelection(), picked: [...others, entryModels[1]] };
+
+  // when the reader keeps only the Deposited model
+  const swapped = changed(withEntryPick(full, entryModels, "deposited"));
+
+  // then the computed model went out before the Deposited one came in
+  assert.equal(swapped.picked.length, MAX_PICKED_MODELS);
+  assert.ok(swapped.picked.some((item) => item.id === "dep"));
+  assert.ok(!swapped.picked.some((item) => item.id === "qfit"));
 });
 
 test("should say how many models the selection holds and when that is an estimate", () => {
@@ -433,8 +538,14 @@ test("should show every archive status the API sends", () => {
     counts: ready.counts,
     retryableFiles: 2,
     retryOf: "first",
+    preview: null,
   });
   assert.equal(downloadView(attributes("ready", ready)).retryableFiles, 0);
+  // and a ready archive keeps what it holds, for the panel's Details
+  assert.equal(
+    downloadView(attributes("ready", { ...ready, preview: preview() })).preview.headline,
+    "3 models in 2 entries · 5 files",
+  );
   assert.deepEqual(downloadView(attributes("blocked", { message: "over by 2 GB" })), {
     kind: "blocked",
     message: "over by 2 GB",
@@ -484,9 +595,15 @@ test("should say where an archive on its way stands: checked for its preview, or
     archiveProgress(downloadView(attributes("preparing"))).track.map((step) => step.label),
     [...BUILD_STEPS],
   );
-  // and right after Build, before the API answers, the panel already says the build is asked for
-  assert.equal(ASKING_TO_BUILD.title, "Building the archive");
-  assert.deepEqual(ASKING_TO_BUILD.track.map((step) => step.state), ["current", "next", "next"]);
+  // and right after "Get the archive", before the API answers, the panel already says the build is asked for
+  assert.deepEqual(
+    [askingProgress(true), askingProgress(false)].map((progress) => [progress.title, progress.step]),
+    [
+      ["Building the archive", "Saving the selection"],
+      ["Building the archive", "Asking for the archive"],
+    ],
+  );
+  assert.deepEqual(askingProgress(false).track.map((step) => step.state), ["current", "next", "next"]);
   assert.throws(
     () => archiveProgress({ kind: "in_progress", stage: "zipping", step: "Zipping", preview: null }),
     /unknown archive stage: zipping/,

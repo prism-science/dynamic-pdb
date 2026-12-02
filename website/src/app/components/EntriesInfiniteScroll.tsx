@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatEntryLabel } from "@/lib/entry-label";
 import { entryCardHref, selectedModelLine } from "@/lib/entry-search-match";
 
+import EntryCardSelect from "./download-selection/EntryCardSelect";
 import styles from "./EntriesBrowser.module.css";
 
 const pageSize = 50;
@@ -14,6 +15,7 @@ type Entry = {
   id: string;
   created_by: string;
   title: string | null;
+  external_refs?: Record<string, string> | null;
   thumbnail_image_url: string | null;
   metadata?: Record<string, unknown>;
   created_at: string;
@@ -34,10 +36,13 @@ const dateFormatter = new Intl.DateTimeFormat("en-US", {
 export default function EntriesInfiniteScroll({
   query,
   initialCursor,
+  selectable = false,
 }: {
   query: string;
   /** Cursor of the page after the server-rendered one; null when there is none. */
   initialCursor: string | null;
+  /** Each card offers its models for download, as on the server-rendered page. */
+  selectable?: boolean;
 }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState(initialCursor);
@@ -104,7 +109,7 @@ export default function EntriesInfiniteScroll({
       {entries.length > 0 ? (
         <ul className={styles.grid}>
           {entries.map((entry) => (
-            <EntryCard key={entry.id} entry={entry} />
+            <EntryCard key={entry.id} entry={entry} selectable={selectable} />
           ))}
         </ul>
       ) : null}
@@ -121,8 +126,10 @@ export default function EntriesInfiniteScroll({
 
 function EntryCard({
   entry,
+  selectable,
 }: {
   entry: Entry;
+  selectable: boolean;
 }) {
   const updated = formatDate(entry.updated_at);
   const matchLine = selectedModelLine(entry);
@@ -154,6 +161,7 @@ function EntryCard({
           ) : null}
         </span>
       </Link>
+      {selectable ? <EntryCardSelect entry={entry} /> : null}
     </li>
   );
 }

@@ -26,6 +26,7 @@ function model(id) {
 function harness({ stored = null, writable = true } = {}) {
   let value = stored;
   const starts = [];
+  const saves = [];
   const actions = [];
   const renewals = [];
   const action = (kind) => (downloadId) =>
@@ -45,6 +46,10 @@ function harness({ stored = null, writable = true } = {}) {
       new Promise((resolve, reject) => {
         starts.push({ input, resolve, reject });
       }),
+    save: (input) =>
+      new Promise((resolve, reject) => {
+        saves.push({ input, resolve, reject });
+      }),
     prepare: action("prepare"),
     retry: action("retry"),
     renew: (selectionId, fileChoice) =>
@@ -52,7 +57,7 @@ function harness({ stored = null, writable = true } = {}) {
         renewals.push({ selectionId, fileChoice, resolve, reject });
       }),
   });
-  return { store, starts, actions, renewals, stored: () => value };
+  return { store, starts, saves, actions, renewals, stored: () => value };
 }
 
 const saved = { id: "sel-1", modelCount: 1, entryCount: 1, createdAt: "2026-11-13T10:00:00Z" };
@@ -217,6 +222,58 @@ test("should report an unreachable server when the start itself fails", async ()
   // then
   assert.equal(run.store.getSnapshot().pending, null);
   assert.equal(run.store.getSnapshot().problem.problem.code, "unreachable");
+});
+
+test("should save the selection for the script once, and give the saved ID without saving again", async () => {
+  // given
+  const run = harness();
+  run.store.apply(pick("m1"));
+
+  // when the script asks for the selection's ID
+  const saving = run.store.saveSelection();
+
+  // then the selection is saved, one operation at a time
+  assert.equal(run.store.getSnapshot().pending, "save");
+  assert.deepEqual(run.saves[0].input.selection.model_ids, ["m1"]);
+  assert.equal(await run.store.saveSelection(), null, "a second save waits for the first");
+  run.saves[0].resolve({ status: "saved", saved });
+  assert.equal(await saving, "sel-1");
+  assert.equal(run.store.getSnapshot().pending, null);
+
+  // and the next ask, or a start, reuses it
+  assert.equal(await run.store.saveSelection(), "sel-1");
+  assert.equal(run.saves.length, 1);
+  const starting = run.store.startDownload("all_files");
+  assert.equal(run.starts[0].input.savedSelectionId, "sel-1");
+  run.starts[0].resolve(started());
+  await starting;
+});
+
+test("should report why the selection could not be saved for the script", async () => {
+  // given
+  const run = harness();
+  run.store.apply(pick("m1"));
+
+  // when the server refuses
+  const refused = run.store.saveSelection();
+  run.saves[0].resolve({ status: "failed", problem: { code: "too_large", detail: "narrow it", retryAfterSeconds: null } });
+
+  // then
+  assert.equal(await refused, null);
+  assert.deepEqual(run.store.getSnapshot().problem, {
+    operation: "save",
+    archiveId: null,
+    problem: { code: "too_large", detail: "narrow it", retryAfterSeconds: null },
+  });
+
+  // when the server cannot be reached
+  const unreachable = run.store.saveSelection();
+  run.saves[1].reject(new Error("network down"));
+
+  // then
+  assert.equal(await unreachable, null);
+  assert.equal(run.store.getSnapshot().problem.problem.code, "unreachable");
+  assert.equal(run.store.getSnapshot().pending, null);
 });
 
 test("should tell subscribers about every change until they leave", () => {

@@ -68,6 +68,22 @@ export type StartDownloadResult =
   | { status: "started"; saved: SavedSelection | null; download: DownloadSnapshot }
   | { status: "failed"; saved: SavedSelection | null; problem: DownloadProblem };
 
+/** A model of an entry as the Select menu of its card offers it. */
+export type EntryModelChoice = {
+  id: string;
+  title: string;
+  /** The entry's Deposited model: the one that holds the PDB's original mmCIF. */
+  deposited: boolean;
+};
+
+/** An entry's models for its card's Select menu, or why they could not be read. */
+export type EntryModelsResult = { status: "done"; models: EntryModelChoice[] } | { status: "failed"; detail: string };
+
+/** saved: the selection, for the script. failed: why, as the panel explains it. */
+export type SaveSelectionResult =
+  | { status: "saved"; saved: SavedSelection }
+  | { status: "failed"; problem: DownloadProblem };
+
 /** The answer to building a planned archive or retrying a ready one's failed files. */
 export type ArchiveActionResult =
   | { status: "done"; download: DownloadSnapshot }
@@ -83,13 +99,61 @@ export type SelectedModel = {
 
 /** A search result as the selection lists it. */
 export function selectedModelFromResult(result: Schemas["ModelSearchAttributes"]): SelectedModel {
-  const identity = result.entry ? entryIdentity(result.entry) : { name: null, id: result.entry_id };
   return {
     id: result.id,
     title: modelTitle(result),
     entryId: result.entry_id,
-    entryLabel: identity.name ? `${identity.name} (${identity.id})` : identity.id,
+    entryLabel: result.entry ? selectedEntryLabel(result.entry) : result.entry_id,
   };
+}
+
+/** An entry as the selection names it beside each of its models: "PDB 1ABC (dpdb_…)", or its ID alone. */
+export function selectedEntryLabel(entry: Parameters<typeof entryIdentity>[0]): string {
+  const identity = entryIdentity(entry);
+  return identity.name ? `${identity.name} (${identity.id})` : identity.id;
+}
+
+/** A model of an entry that its card's Select menu can pick. */
+export type EntryCardModel = SelectedModel & { deposited: boolean };
+
+/**
+ * What the Select menu of an entry card does with the entry's models: pick all
+ * of them, pick only the Deposited model, or take them all out.
+ */
+export type EntryPick = "all" | "deposited" | "none";
+
+/**
+ * The selection with one entry's models picked as the card's menu asks: the
+ * entry's other models are taken out, so "only the Deposited model" means only
+ * that one. Models are taken out before any is added, so a pick that swaps one
+ * model for another fits whenever its result does. A refused pick (over a
+ * limit) changes nothing.
+ */
+export function withEntryPick(selection: WorkingSelection, models: EntryCardModel[], pick: EntryPick): SelectionChange {
+  const removals = models.filter((model) => !isPickedBy(pick, model));
+  const additions = models.filter((model) => isPickedBy(pick, model));
+  let next = selection;
+  for (const model of [...removals, ...additions]) {
+    const change = setModelChecked(next, model, isPickedBy(pick, model), null);
+    if ("limit" in change) {
+      return change;
+    }
+    next = change.selection;
+  }
+  return { selection: next };
+}
+
+function isPickedBy(pick: EntryPick, model: EntryCardModel): boolean {
+  switch (pick) {
+    case "all":
+      return true;
+    case "deposited":
+      return model.deposited;
+    case "none":
+      return false;
+    default:
+      return unknownValue("entry pick", pick);
+  }
 }
 
 /** Every result of one search, as GET /v1/models runs it. */
@@ -655,6 +719,8 @@ export type DownloadView =
       retryableFiles: number;
       /** Set on a retry: the archive whose failed files it fetches again. */
       retryOf: string | null;
+      /** What it holds, as the worker planned it; the panel's Details show it. */
+      preview: PreviewSummary | null;
     }
   /** Over the size limit, so never built; the preview says what it would hold. */
   | { kind: "blocked"; message: string; preview: PreviewSummary | null; maxArchiveBytes: number }
@@ -702,6 +768,7 @@ export function downloadView(attributes: DownloadAttributes): DownloadView {
         counts: attributes.counts ?? null,
         retryableFiles: attributes.retryable_files ?? 0,
         retryOf: attributes.retry_of ?? null,
+        preview,
       };
     case "blocked":
       return {
@@ -730,22 +797,97 @@ export function downloadView(attributes: DownloadAttributes): DownloadView {
 }
 
 export const ARCHIVE_OF_EARLIER_EMPTY = "Nothing is selected now. This archive is of a selection you made earlier.";
-export const ARCHIVE_OF_EARLIER_CHANGED =
-  "Your selection has changed since. This archive is of the earlier one; check the archive again for the selection above.";
+export const ARCHIVE_OF_EARLIER_CHANGED = "Made from your earlier selection, not the one above.";
+
+/** The note on an archive of this selection made with other files than the ones chosen now. */
+export function archiveOfOtherFilesNote(fileChoice: FileChoice): string {
+  return `Made with ${fileChoiceText(fileChoice).label}, not the files chosen above.`;
+}
 
 /**
- * Why the followed archive is not of the selection the drawer shows above it,
- * or null when it is: the working selection is still the one saved for it.
+ * Where the panel shows the followed archive, given the selection it shows and
+ * the files chosen there (null: none chosen yet, so any files):
+ * - none: no archive is followed;
+ * - lone: nothing is selected, so the archive is all the panel shows;
+ * - current: this selection's archive of these files, in the place of "Get the archive";
+ * - earlier: of an earlier selection or of other files, in a row of its own that
+ *   never takes the main action.
  */
-export function archiveSelectionNote(selection: WorkingSelection): string | null {
+export type ArchivePlace = "none" | "lone" | "current" | "earlier";
+
+export function archivePlace(selection: WorkingSelection, fileChoice: FileChoice | null): ArchivePlace {
+  const download = selection.download;
+  if (download === null) {
+    return "none";
+  }
+  if (isEmptySelection(selection)) {
+    return "lone";
+  }
+  if (reusableSelectionId(selection) !== download.selectionId) {
+    return "earlier";
+  }
+  return fileChoice === null || fileChoice === download.fileChoice ? "current" : "earlier";
+}
+
+/**
+ * Why the followed archive is not the one the panel's selection and files ask
+ * for, or null when it is (or no archive is followed).
+ */
+export function archiveSelectionNote(selection: WorkingSelection, fileChoice: FileChoice | null): string | null {
   const download = selection.download;
   if (download === null) {
     return null;
   }
-  if (isEmptySelection(selection)) {
-    return ARCHIVE_OF_EARLIER_EMPTY;
+  const place = archivePlace(selection, fileChoice);
+  switch (place) {
+    case "none":
+    case "current":
+      return null;
+    case "lone":
+      return ARCHIVE_OF_EARLIER_EMPTY;
+    case "earlier":
+      return reusableSelectionId(selection) === download.selectionId
+        ? archiveOfOtherFilesNote(download.fileChoice)
+        : ARCHIVE_OF_EARLIER_CHANGED;
+    default:
+      return unknownValue("archive place", place);
   }
-  return reusableSelectionId(selection) === download.selectionId ? null : ARCHIVE_OF_EARLIER_CHANGED;
+}
+
+/**
+ * What an archive in the earlier row still offers, besides downloading it once
+ * ready, so moving it out of the main place takes none of its actions away:
+ * - retry: ready, with failed files a retry may fetch;
+ * - build: planned without being built (asked for before one click built it);
+ * - script: over the size limit, so only the script gets its files;
+ * - renew: the first archive failed or expired, so it can be asked for again;
+ * - retry_again: a retry failed or expired, so the archive it retries is asked again;
+ * - none: on its way, or ready with nothing to retry.
+ */
+export type EarlierArchiveAction =
+  | { kind: "none" }
+  | { kind: "retry"; files: number }
+  | { kind: "build" }
+  | { kind: "script" }
+  | { kind: "renew" }
+  | { kind: "retry_again"; retryOf: string };
+
+export function earlierArchiveAction(view: DownloadView): EarlierArchiveAction {
+  switch (view.kind) {
+    case "in_progress":
+      return { kind: "none" };
+    case "ready":
+      return view.retryableFiles > 0 ? { kind: "retry", files: view.retryableFiles } : { kind: "none" };
+    case "preview":
+      return view.preview.overLimit ? { kind: "script" } : { kind: "build" };
+    case "blocked":
+      return { kind: "script" };
+    case "failed":
+    case "expired":
+      return view.retryOf !== null ? { kind: "retry_again", retryOf: view.retryOf } : { kind: "renew" };
+    default:
+      throw new Error(`unknown archive view: ${String((view as { kind: never }).kind)}`);
+  }
 }
 
 /** Before the zip is written: waiting when it is asked for, checking while only its preview is. */
@@ -773,14 +915,19 @@ export const BUILD_STEPS = ["Waiting its turn", "Writing the zip", "Ready to dow
 
 /** Where to find the archive after closing the panel (the bar of search and entry pages). */
 export const FOLLOW_ARCHIVE_HELP =
-  "You can close this panel and keep browsing: the bar at the bottom of search and entry pages follows the archive, and its button opens this panel again.";
+  "You can close this panel and keep browsing: the bar at the bottom of the screen follows the archive.";
 
-/** While the website asks the API to build the archive, before its answer. */
-export const ASKING_TO_BUILD: ArchiveProgress = {
-  title: "Building the archive",
-  step: "Asking for the archive",
-  track: buildTrack(0),
-};
+/**
+ * While the website asks the API for the archive, before its answer: saving
+ * the selection first when it is not saved yet.
+ */
+export function askingProgress(savingSelection: boolean): ArchiveProgress {
+  return {
+    title: "Building the archive",
+    step: savingSelection ? "Saving the selection" : "Asking for the archive",
+    track: buildTrack(0),
+  };
+}
 
 export function archiveProgress(view: Extract<DownloadView, { kind: "in_progress" }>): ArchiveProgress {
   switch (view.stage) {
@@ -1180,7 +1327,7 @@ export function problemMessage(problem: DownloadProblem): { title: string; body:
     case "not_preparable":
       return {
         title: "This archive can no longer be built",
-        body: problem.detail ?? "It is blocked, failed or expired. Check the archive again to plan a new one.",
+        body: problem.detail ?? "It is blocked, failed or expired. Get the archive again for a new one.",
       };
     case "nothing_to_retry":
       return {

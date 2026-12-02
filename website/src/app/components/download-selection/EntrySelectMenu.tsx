@@ -1,17 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
-import { isModelChecked, setModelChecked, type SelectedModel } from "@/lib/download-selection";
+import { isModelChecked, withEntryPick, type EntryCardModel } from "@/lib/download-selection";
 
 import SelectModelCheckbox from "./SelectModelCheckbox";
 import { useDownloadSelection } from "./DownloadSelectionProvider";
 import styles from "./download-selection.module.css";
+import { focusAfterDismiss, useDismiss, type DismissReason } from "./useDismiss";
 
-export type EntrySelectModel = SelectedModel & {
-  /** The entry's Deposited model: the one that holds the PDB's original mmCIF. */
-  deposited: boolean;
-};
+/** A model of the entry, and whether it is the entry's Deposited model (it holds the PDB's original mmCIF). */
+export type EntrySelectModel = EntryCardModel;
 
 /**
  * "Select for download" on an entry page: the entry's models, each with a
@@ -22,28 +21,12 @@ export default function EntrySelectMenu({ models }: { models: EntrySelectModel[]
   const context = useDownloadSelection();
   const [open, setOpen] = useState(false);
   const wrapper = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    function onPointerDown(event: MouseEvent) {
-      if (!wrapper.current?.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback((reason: DismissReason) => {
+    setOpen(false);
+    focusAfterDismiss(reason, trigger.current);
+  }, []);
+  useDismiss(open, wrapper, close);
 
   if (context === null || models.length === 0) {
     return null;
@@ -54,6 +37,7 @@ export default function EntrySelectMenu({ models }: { models: EntrySelectModel[]
   return (
     <div className={styles.entryMenu} ref={wrapper}>
       <button
+        ref={trigger}
         type="button"
         className={styles.entryMenuButton}
         onClick={() => setOpen((value) => !value)}
@@ -81,19 +65,7 @@ export default function EntrySelectMenu({ models }: { models: EntrySelectModel[]
             type="button"
             className={styles.linkButton}
             disabled={!context.ready}
-            onClick={() =>
-              context.apply((selection) => {
-                let next = selection;
-                for (const model of models) {
-                  const change = setModelChecked(next, model, !allSelected, null);
-                  if ("limit" in change) {
-                    return change;
-                  }
-                  next = change.selection;
-                }
-                return { selection: next };
-              })
-            }
+            onClick={() => context.apply((selection) => withEntryPick(selection, models, allSelected ? "none" : "all"))}
           >
             {allSelected ? "Unselect all models of this entry" : `Select all ${models.length} models of this entry`}
           </button>

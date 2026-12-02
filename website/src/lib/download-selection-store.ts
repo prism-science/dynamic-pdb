@@ -13,6 +13,7 @@ import {
   type DownloadProblem,
   type DownloadSnapshot,
   type FileChoice,
+  type SaveSelectionResult,
   type SelectionChange,
   type StartDownloadInput,
   type StartDownloadResult,
@@ -52,14 +53,16 @@ export type SelectionStoreState = {
 export type AnsweredArchive = { round: number; download: DownloadSnapshot };
 
 /**
- * start: save and plan the preview. prepare: build the planned archive. retry:
- * fetch failed files again. renew: ask again for an expired or failed archive.
+ * start: save the selection and ask for its archive, built at once. save: save
+ * the selection only, for the script. prepare: build an archive planned
+ * without being built (asked for before one click built it). retry: fetch
+ * failed files again. renew: ask again for an expired or failed archive.
  */
-export type PendingOperation = "start" | "prepare" | "retry" | "renew";
+export type PendingOperation = "start" | "save" | "prepare" | "retry" | "renew";
 
 export type OperationProblem = {
   operation: PendingOperation;
-  /** The archive the operation was about; null for a start. */
+  /** The archive the operation was about; null for a start or a save. */
   archiveId: string | null;
   problem: DownloadProblem;
 };
@@ -71,6 +74,7 @@ export type SelectionStorage = {
 };
 
 export type StartDownload = (input: StartDownloadInput) => Promise<StartDownloadResult>;
+export type SaveSelection = (input: { selection: StartDownloadInput["selection"] }) => Promise<SaveSelectionResult>;
 export type ArchiveAction = (downloadId: string) => Promise<ArchiveActionResult>;
 export type RenewArchive = (selectionId: string, fileChoice: FileChoice) => Promise<ArchiveActionResult>;
 
@@ -84,9 +88,15 @@ export type SelectionStore = {
   apply: (change: (selection: WorkingSelection) => SelectionChange) => void;
   update: (change: (selection: WorkingSelection) => WorkingSelection) => void;
   dismissNotice: () => void;
-  /** Saves the selection (unless saved unchanged) and plans its archive's preview. */
+  /** Saves the selection (unless saved unchanged) and asks for its archive, built at once. */
   startDownload: (fileChoice: FileChoice) => Promise<void>;
-  /** Builds a followed archive whose preview the reader has seen. */
+  /**
+   * The saved selection's ID, for the script: saves the selection first unless
+   * it was saved unchanged. Null when it could not be saved (problem says why)
+   * or another operation is waiting.
+   */
+  saveSelection: () => Promise<string | null>;
+  /** Builds a followed archive that was planned without being built. */
   prepareDownload: (archiveId: string) => Promise<void>;
   /** Asks for a small archive of one followed archive's retryable failed files. */
   retryFailedFiles: (archiveId: string) => Promise<void>;
@@ -116,6 +126,7 @@ export const UNSTORED_SELECTION_NOTICE =
 export function createSelectionStore(dependencies: {
   storage: SelectionStorage;
   start: StartDownload;
+  save: SaveSelection;
   prepare: ArchiveAction;
   retry: ArchiveAction;
   renew: RenewArchive;
@@ -140,7 +151,7 @@ export function createSelectionStore(dependencies: {
    * selection to keep and the archives are followed afresh.
    */
   const runArchiveAction = async (
-    operation: Exclude<PendingOperation, "start">,
+    operation: Exclude<PendingOperation, "start" | "save">,
     archiveId: string,
     action: ArchiveAction,
     next: (result: Extract<ArchiveActionResult, { status: "done" }>) => WorkingSelection,
@@ -248,6 +259,38 @@ export function createSelectionStore(dependencies: {
         default:
           set({ pending: null });
           throw new Error(`unknown start result: ${String((result as { status: never }).status)}`);
+      }
+    },
+    saveSelection: async () => {
+      const reusable = reusableSelectionId(state.selection);
+      if (reusable !== null) {
+        return reusable;
+      }
+      if (state.pending !== null) {
+        return null;
+      }
+      const startedFrom = state.selection;
+      const fingerprint = selectionFingerprint(startedFrom);
+      set({ pending: "save", problem: null });
+      let result: SaveSelectionResult;
+      try {
+        result = await dependencies.save({ selection: selectionRequest(startedFrom) });
+      } catch {
+        set({ pending: null, problem: unreachable("save", null) });
+        return null;
+      }
+      switch (result.status) {
+        case "saved":
+          // Kept with the fingerprint of the selection it was saved from: if the reader changed the
+          // selection meanwhile, the next start saves the new one instead of reusing this ID.
+          commit(withFrozen(state.selection, { ...result.saved, fingerprint }), { pending: null });
+          return result.saved.id;
+        case "failed":
+          set({ pending: null, problem: { operation: "save", archiveId: null, problem: result.problem } });
+          return null;
+        default:
+          set({ pending: null });
+          throw new Error(`unknown save result: ${String((result as { status: never }).status)}`);
       }
     },
     prepareDownload: async (archiveId) => {

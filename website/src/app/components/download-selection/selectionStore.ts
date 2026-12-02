@@ -3,7 +3,13 @@
 import { createSelectionStore } from "@/lib/download-selection-store";
 import { SELECTION_STORAGE_KEY } from "@/lib/download-selection";
 
-import { prepareArchiveAction, renewArchiveAction, retryArchiveAction, startDownloadAction } from "./actions";
+import {
+  prepareArchiveAction,
+  renewArchiveAction,
+  retryArchiveAction,
+  saveSelectionAction,
+  startDownloadAction,
+} from "./actions";
 
 /**
  * The tab's one selection store: every page's panel reads and changes it, so
@@ -29,6 +35,7 @@ export const selectionStore = createSelectionStore({
     },
   },
   start: startDownloadAction,
+  save: saveSelectionAction,
   prepare: prepareArchiveAction,
   retry: retryArchiveAction,
   renew: renewArchiveAction,

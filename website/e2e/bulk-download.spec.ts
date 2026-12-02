@@ -76,22 +76,27 @@ function archiveCards(page: Page) {
   return page.getByRole("dialog", { name: "Download selection" }).locator("[data-archive-id]");
 }
 
+/** The panel's Details, opened (it stays open while the panel is). */
+async function openDetails(drawer: Locator): Promise<Locator> {
+  const details = drawer.locator("[data-panel-details]");
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator("summary").click();
+  }
+  return details;
+}
+
 /**
- * Records every moment the drawer's first archive card shows neither its "Build the archive"
- * button, the archive's progress, nor how the build ended: the place the reader watches after
- * clicking Build must never stand empty. stop() ends the watch and returns those moments.
+ * Records every moment the panel shows neither its "Get the archive" button, the archive's
+ * progress, nor how the build ended: the place the reader watches after clicking Get must never
+ * stand empty. stop() ends the watch and returns those moments.
  */
 async function watchBuildPlace(drawer: Locator): Promise<{ stop: () => Promise<string[]> }> {
   await drawer.evaluate((dialog) => {
     const gaps: string[] = [];
     const check = () => {
-      const card = dialog.querySelector("[data-archive-id]");
-      const filled =
-        card !== null &&
-        (card.querySelector("[data-archive-progress], [data-archive-outcome]") !== null ||
-          Array.from(card.querySelectorAll("button")).some((button) => button.textContent === "Build the archive"));
+      const filled = dialog.querySelector("[data-get-archive], [data-archive-progress], [data-archive-outcome]") !== null;
       if (!filled) {
-        gaps.push(card?.textContent ?? "no archive card");
+        gaps.push(dialog.textContent ?? "empty panel");
       }
     };
     const observer = new MutationObserver(check);
@@ -281,73 +286,59 @@ test("should select models, review them and download one archive of the selectio
     page.getByRole("checkbox", { name: `B3 deposited A ${runTag} (Deposited: holds the PDB's original mmCIF)` }),
   ).not.toBeChecked();
 
-  // and reviews the selection, adds the entries' Deposited models and starts the download
+  // and reviews the selection, adds the entries' Deposited models and gets the archive
   await page.getByRole("button", { name: "Review and download" }).click();
   const drawer = page.getByRole("dialog", { name: "Download selection" });
+  // the panel fits the screen: one line says what is selected, the lists fold, the one main action is in view
+  const getButton = drawer.getByRole("button", { name: "Get the archive" });
+  await expect(getButton).toBeInViewport({ ratio: 1 });
+  await expect(getButton).toHaveClass(/primaryButton/);
+  await expect(drawer.locator("[data-selection-summary]")).toHaveText(
+    "About 2 models · the exact count comes when it is saved",
+  );
+  await expect(drawer.locator(`[data-review-model="${multiconformerA.modelId}"]`)).toHaveCount(0);
+  await drawer.getByRole("button", { name: "Show models" }).click();
   await expect(drawer.getByText(new RegExp(`PDB ID: ${pdbB}`))).toBeVisible();
   await expect(drawer.locator(`[data-review-model="${multiconformerA.modelId}"]`)).toBeVisible();
   await expect(drawer.locator(`[data-review-model="${singleConformerB}"]`)).toContainText("Take back");
   await drawer.getByRole("checkbox", { name: "Also select each entry’s Deposited model" }).check();
   await drawer.getByRole("radio", { name: /All available files/ }).check();
-  const checkButton = drawer.getByRole("button", { name: "Check the archive" });
-  await expect(checkButton).toHaveClass(/primaryButton/);
-  await checkButton.click();
+  await expect(drawer.locator("[data-file-choice-help]")).toContainText("Every file of the selected models and their entries");
+  // and no archive is followed yet, so nothing is detailed and nothing earlier shows
+  await expect(drawer.locator("[data-archive-section], [data-panel-details]")).toHaveCount(0);
 
-  // then the selection is saved with both entries' Deposited models, minus the left-out model
-  await expect(drawer.getByText("Saved: 4 models in 2 entries.")).toBeVisible();
-  // and the archive stands apart from the selection: its own heading, its files and its saved selection
-  const archiveSection = drawer.locator("[data-archive-section]");
-  await expect(archiveSection.getByRole("heading", { name: "Archive you asked for" })).toBeVisible();
-  await expect(archiveSection.locator("[data-archive-of]")).toHaveText(/^Files: All available files · selection [0-9a-f]{8}…$/);
-  await expect(archiveSection.locator("[data-archive-earlier-selection]")).toHaveCount(0);
-  // and the archive is being checked, in view, until the worker has added its files up
-  const progress = drawer.locator("[data-archive-progress]");
-  await expect(progress).toHaveAttribute("data-archive-progress", "checking");
-  await expect(progress).toContainText("Checking the archive");
-  await expect(progress).toBeInViewport();
-
-  // and once the worker has added the files up, the preview shows what the archive will hold
-  await runArchiveWorker();
-  const preview = drawer.locator("[data-preview]");
-  await expect(preview).toContainText("4 models in 2 entries", { timeout: 30_000 });
-  const previewFiles = Number(/· ([\d,]+) files?/.exec((await preview.textContent()) ?? "")?.[1]?.replace(/,/g, ""));
-  // with the files by reuse terms, and no estimated size (researchers' Q7, Q9)
-  await expect(preview.locator("[data-preview-terms]")).toContainText(/Reuse terms: \d+ files? CC0 1\.0 · \d+ files?: reuse terms not yet confirmed/);
-  await expect(preview).not.toContainText(/about|upper bound/);
-  // and Build is now the one primary button: checking again is the secondary way
-  await expect(drawer.getByRole("button", { name: "Build the archive" })).toHaveClass(/primaryButton/);
-  await expect(checkButton).toHaveClass(/secondaryButton/);
-
-  // when the reader builds it, on a short screen where the ready archive is taller than the panel
+  // when the reader gets the archive, on a short screen where the ready archive is taller than the panel
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 1280, height: 520 });
   const buildPlace = await watchBuildPlace(drawer);
-  await drawer.getByRole("button", { name: "Build the archive" }).click();
+  await getButton.click();
 
-  // then the button's place says at once, in view, that the archive is being built, and where to find it later
+  // then the selection is saved with both entries' Deposited models, minus the left-out model
+  await expect(drawer.locator("[data-selection-summary]")).toHaveText("4 models in 2 entries");
+  // and the button's place says at once, in view, that the archive is being built, and where to find it later
+  const progress = drawer.locator("[data-archive-progress]");
   await expect(progress).toHaveAttribute("data-archive-progress", "waiting");
   await expect(progress).toBeInViewport();
   await expect(progress).toContainText("Building the archive");
-  await expect(progress).toContainText("Waiting to be built…");
   await expect(progress.locator('[aria-current="step"]')).toHaveText("Waiting its turn");
-  await expect(progress).toContainText(`4 models in 2 entries · ${previewFiles.toLocaleString("en-US")} files · to download:`);
   await expect(progress).toContainText(
-    "You can close this panel and keep browsing: the bar at the bottom of search and entry pages follows the archive",
+    "You can close this panel and keep browsing: the bar at the bottom of the screen follows the archive.",
   );
-  await expect(drawer.getByRole("button", { name: "Build the archive" })).toHaveCount(0);
+  await expect(getButton).toHaveCount(0);
   // and so does the bar under the drawer
   const barBadge = page.locator("[data-archive]");
   await expect(barBadge).toHaveAttribute("data-archive", "in_progress");
-  await expect(barBadge).toHaveText("Archive: waiting to be built…");
+  await expect(barBadge).toHaveText(/^Archive: .+…$/);
 
-  // and once the worker has built it, the same place says it is ready, in view, and the archive downloads
+  // and once the worker has added the files up and built the zip, in one run, the same place says
+  // it is ready, in view, and the archive downloads
   await runArchiveWorker();
   const downloadLink = drawer.getByRole("link", { name: /Download zip/ });
   await expect(downloadLink).toBeVisible({ timeout: 30_000 });
   await expect(drawer.getByText("Archive ready", { exact: true })).toBeInViewport({ ratio: 1 });
   await expect(downloadLink).toBeInViewport({ ratio: 1 });
   await expect(drawer.locator("[data-archive-id] [data-archive-outcome]")).toHaveAttribute("data-highlight", "");
-  expect(await buildPlace.stop(), "moments the Build button's place stood empty").toEqual([]);
+  expect(await buildPlace.stop(), "moments the Get button's place stood empty").toEqual([]);
   await expect(barBadge).toHaveText("Archive ready");
   const bar = page.getByRole("region", { name: "Download selection" });
   await expect(bar.getByRole("button", { name: "Download the archive" })).toBeAttached();
@@ -356,13 +347,22 @@ test("should select models, review them and download one archive of the selectio
     await page.setViewportSize(viewport);
   }
 
+  // and the Details say what it holds: the files by type and by reuse terms, and no estimated
+  // size (researchers' Q7, Q9), then the reuse terms
+  let details = await openDetails(drawer);
+  const preview = details.locator("[data-preview]");
+  await expect(preview).toContainText("4 models in 2 entries");
+  const previewFiles = Number(/· ([\d,]+) files?/.exec((await preview.textContent()) ?? "")?.[1]?.replace(/,/g, ""));
+  await expect(preview.locator("[data-preview-terms]")).toContainText(/Reuse terms: \d+ files? CC0 1\.0 · \d+ files?: reuse terms not yet confirmed/);
+  await expect(preview).not.toContainText(/about|upper bound/);
+  await expect(details.locator("[data-reuse-terms]")).toContainText(REUSE_TERMS);
+
   // and with the drawer closed, the bar's "Archive ready" opens it again, at the download
   await drawer.getByRole("button", { name: "Close" }).click();
   await expect(drawer).toBeHidden();
   await bar.getByRole("button", { name: "Archive ready" }).click();
   await expect(drawer).toBeVisible();
   await expect(downloadLink).toBeInViewport();
-  await expect(drawer.locator("[data-reuse-terms]")).toContainText(REUSE_TERMS);
   const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
   const zipPath = testInfo.outputPath("archive.zip");
   await download.saveAs(zipPath);
@@ -385,8 +385,9 @@ test("should select models, review them and download one archive of the selectio
   const bytes = unzipFile(zipPath, heldEntry as string);
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(multiconformerA.modelFile.sha256);
 
-  // and the reader can see each file's last check, and which are not verified at save time (Q10)
-  await drawer.getByRole("button", { name: "Show each file’s last check" }).click();
+  // and the reader can see each file's last check, and which are not verified at save time (Q10), in the Details
+  details = await openDetails(drawer);
+  await details.getByRole("button", { name: "Show each file’s last check" }).click();
   const heldCheck = drawer.locator(`[data-file-check="${multiconformerA.modelFile.artifactId}"]`);
   await expect(heldCheck).toContainText(/Checked \d{4}-\d\d-\d\d \d\d:\d\d UTC: the bytes match the record/);
   await expect(heldCheck).toContainText("Reuse terms not yet confirmed by the depositor");
@@ -497,24 +498,49 @@ test("should show the size limit before anything is built, with a smaller select
   markStoredFileVerified(large.modelFile.artifactId, large.modelFile.sha256, large.modelFile.sizeBytes);
   const drawer = await selectAndOpen(page, pdbId, `L2 over limit ${runTag}`);
 
-  // when the reader checks the archive
-  await drawer.getByRole("button", { name: "Check the archive" }).click();
-  await expect(drawer.getByRole("heading", { name: "Archive you asked for" })).toBeVisible();
+  // when the reader gets the archive, in one click
+  await drawer.getByRole("button", { name: "Get the archive" }).click();
+  // The server's answer: the archive is asked for, so the worker finds it.
+  await expect(drawer.locator("[data-archive-progress]")).toHaveAttribute("data-archive-progress", "waiting");
   await runArchiveWorker();
 
-  // then the limit shows, with both ways out, and nothing can be built
+  // then the limit shows in the button's place, with both ways out, and nothing was built or read
   const notice = drawer.locator("[data-limit-notice]");
-  await expect(notice).toContainText("Too large for one archive", { timeout: 30_000 });
-  await expect(notice).toContainText("This archive would hold 11 GB; one archive holds at most 10 GB");
+  await expect(notice).toContainText("Too large for one zip", { timeout: 30_000 });
+  await expect(notice).toContainText("This archive would hold 11 GB; one zip holds at most 10 GB");
+  await expect(notice).toContainText("Nothing was read. The script has no size limit.");
   const scriptLink = notice.getByRole("link", { name: "Use the script" });
   await expect(scriptLink).toHaveAttribute(
     "href",
     /^\/download\?selection=[0-9a-f-]{36}&files=modified_coordinates#script$/,
   );
-  await expect(drawer.getByRole("button", { name: "Build the archive" })).toHaveCount(0);
+  await expect(drawer.getByRole("button", { name: /Get the archive|Build the archive/ })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Download selection" })).toContainText("Archive too large");
-  await notice.getByRole("button", { name: "Make the selection smaller" }).click();
+  // and its two ways out sit on one row inside the notice, below the text, even on a 375 or 320 px phone
+  const fewer = notice.getByRole("button", { name: "Select fewer" });
+  const viewport = page.viewportSize();
+  for (const width of [1280, 375, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    const [noticeBox, scriptBox, fewerBox, textBox] = await Promise.all(
+      [notice, scriptLink, fewer, notice.locator("p").nth(1)].map(async (locator) => {
+        const box = await locator.boundingBox();
+        if (box === null) {
+          throw new Error(`not shown at ${width} px`);
+        }
+        return box;
+      }),
+    );
+    expect(Math.round(fewerBox.y), `one row at ${width} px`).toBe(Math.round(scriptBox.y));
+    expect(fewerBox.x + fewerBox.width, `inside the notice at ${width} px`).toBeLessThanOrEqual(noticeBox.x + noticeBox.width);
+    expect(scriptBox.y - (textBox.y + textBox.height), `space above the buttons at ${width} px`).toBeGreaterThanOrEqual(8);
+  }
+  if (viewport !== null) {
+    await page.setViewportSize(viewport);
+  }
+  // and "Select fewer" opens the selection's lists at their summary line
+  await fewer.click();
   await expect(drawer.locator("#download-selection-review")).toBeFocused();
+  await expect(drawer.locator(`[data-review-model="${large.modelId}"]`)).toBeVisible();
 
   // and the script link keeps the reader's files: the instructions ask for modified coordinates
   await scriptLink.click();
@@ -525,18 +551,186 @@ test("should show the size limit before anything is built, with a smaller select
   await expect(page.locator("[data-example=archive]")).toContainText('"file_choice": "modified_coordinates"');
 });
 
-test("should tell the reader of the plain entry list where models can be selected for download", async ({ page }) => {
-  // when the reader opens /browse without a filter, whose entries carry no checkboxes
+test("should select an entry's models from its card on the plain entry list, without a filter", async ({
+  page,
+  submitterApi,
+  reviewerApi,
+  runTag,
+}) => {
+  // given an entry with a Deposited and a computed model; the newest entry leads the plain list
+  const pdbId = freshPdbId();
+  const entry = await createActiveEntry(submitterApi, reviewerApi, `U2 card entry ${runTag}`, {
+    external_refs: { pdb: pdbId },
+  });
+  const deposited = await createActiveModel(submitterApi, reviewerApi, entry, {
+    title: `U2 deposited ${runTag}`,
+    modelType: "Deposited",
+    rFree: 0.2,
+    pdbId,
+  });
+  const computed = await createActiveModel(submitterApi, reviewerApi, entry, {
+    title: `U2 qfit ${runTag}`,
+    modelType: "Multiconformer",
+    rFree: 0.17,
+    pdbId,
+  });
+
+  // when the reader opens /browse without a filter
   await page.goto("/browse");
 
-  // then the list says where the checkboxes are
+  // then the list says how to select, and each entry card has its own Select
   await expect(page.locator("[data-download-hint]")).toHaveText(
-    "To download models, pick a filter to list them, or open an entry.",
+    "To download models, use Select on an entry, or pick a filter to select many at once.",
   );
+  const card = page.locator(`[data-entry-select="${entry}"]`);
+  const select = card.getByRole("button", { name: new RegExp(`^Select models of PDB ${pdbId} \\(${entry}\\)$`, "i") });
+  await expect(select).toBeVisible();
 
-  // and a filtered list, whose models have them, does not
+  // when the reader opens the menu with the keyboard and leaves it with Escape
+  await select.focus();
+  await page.keyboard.press("Enter");
+  const all = card.getByRole("button", { name: "All 2 models of this entry" });
+  await expect(all).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // then focus goes back to the card's button
+  await expect(all).toHaveCount(0);
+  await expect(select).toBeFocused();
+
+  // when the reader selects all its models with the keyboard
+  await page.keyboard.press("Enter");
+  await expect(all).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(all).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  // then the bar counts them, the card says so, and focus is back on its button
+  const bar = page.getByRole("region", { name: "Download selection" });
+  await expect(bar).toContainText("2 models selected");
+  await expect(card.getByRole("button", { name: /^✓ 2 selected/ })).toBeFocused();
+
+  // when the reader keeps only the Deposited model
+  await card.getByRole("button", { name: /^✓ 2 selected/ }).click();
+  await card.getByRole("button", { name: /^Only the Deposited model/ }).click();
+
+  // then only that one is selected
+  await expect(bar).toContainText("1 model selected");
+  await bar.getByRole("button", { name: "Review and download" }).click();
+  const drawer = page.getByRole("dialog", { name: "Download selection" });
+  await drawer.getByRole("button", { name: "Show models" }).click();
+  await expect(drawer.locator(`[data-review-model="${deposited}"]`)).toBeVisible();
+  await expect(drawer.locator(`[data-review-model="${computed}"]`)).toHaveCount(0);
+
+  // when "Use the script" saves the selection slowly, and the reader closes the panel and moves on meanwhile
+  await drawer.getByRole("radio", { name: /Original mmCIF/ }).check();
+  const isServerAction = (request: { method: () => string; headers: () => Record<string, string> }) =>
+    request.method() === "POST" && "next-action" in request.headers();
+  await page.route("**/browse**", async (route) => {
+    if (isServerAction(route.request())) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    await route.continue();
+  });
+  const slowSave = page.waitForResponse((response) => isServerAction(response.request()));
+  await drawer.getByRole("button", { name: "Use the script" }).click();
+  await drawer.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("link", { name: "About" }).click();
+  await expect(page).toHaveURL(/\/docs$/);
+  await slowSave;
+
+  // then the save lands, but nothing takes the reader away from where they went
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(/\/docs$/);
+  await page.unroute("**/browse**");
+
+  // and with the panel open, "Use the script" opens the instructions for the selection and its files
+  await page.goto("/browse");
+  await bar.getByRole("button", { name: "Review and download" }).click();
+  await drawer.getByRole("radio", { name: /Original mmCIF/ }).check();
+  await drawer.getByRole("link", { name: "Use the script" }).click();
+  await expect(page).toHaveURL(/\/download\?selection=[0-9a-f-]{36}&files=original_mmcif#script$/);
+  await expect(page.locator("[data-example=script]")).toContainText("--files original_mmcif");
+
+  // when the reader takes the entry's models out again
+  await page.goto("/browse");
+  await card.getByRole("button", { name: /^✓ 1 selected/ }).click();
+  await card.getByRole("button", { name: "Take them out" }).click();
+
+  // then nothing is selected, so there is no bar
+  await expect(card.getByRole("button", { name: /^Select models of/ })).toBeVisible();
+  await expect(bar).toHaveCount(0);
+
+  // and a filtered list, whose models carry checkboxes, has neither the hint nor card menus
   await page.goto("/browse?model_type=Multiconformer");
   await expect(page.locator("[data-download-hint]")).toHaveCount(0);
+  await expect(page.locator("[data-entry-select]")).toHaveCount(0);
+});
+
+test("should keep the bar on the screen's bottom edge, clear of the filter panel and of the page's last lines", async ({
+  page,
+  submitterApi,
+  reviewerApi,
+  runTag,
+}) => {
+  // given a selected model, on a 1280×720 screen
+  const model = await storedModel(submitterApi, reviewerApi, runTag, "U1 bar");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`/browse?pdb_id=${model.pdbId}`);
+  await page.getByRole("checkbox", { name: new RegExp(`Select U1 bar ${runTag}`) }).check();
+  const bar = page.getByRole("region", { name: "Download selection" });
+  await expect(bar).toContainText("1 model selected");
+  const box = async (locator: Locator) => {
+    const found = await locator.boundingBox();
+    if (found === null) {
+      throw new Error("not on the screen");
+    }
+    return found;
+  };
+
+  // then the bar spans the screen on its bottom edge, and the page keeps that much room for it
+  for (const scroll of ["top", "end"] as const) {
+    await page.evaluate((to) => window.scrollTo(0, to === "top" ? 0 : document.documentElement.scrollHeight), scroll);
+    const barBox = await box(bar);
+    expect(Math.round(barBox.y + barBox.height), `bar bottom at the ${scroll}`).toBe(720);
+    expect([Math.round(barBox.x), Math.round(barBox.width)], `bar width at the ${scroll}`).toEqual([0, 1280]);
+    const space = await page.evaluate(() =>
+      document.documentElement.style.getPropertyValue("--selection-bar-space"),
+    );
+    expect(space).toBe(`${Math.ceil(barBox.height)}px`);
+  }
+
+  // and at the end of the page its last result is above the bar, not under it
+  const lastResult = page.getByRole("checkbox", { name: new RegExp(`Select U1 bar ${runTag}`) });
+  expect((await box(lastResult)).y + (await box(lastResult)).height).toBeLessThanOrEqual((await box(bar)).y);
+
+  // and the filter panel, scrolled to its end, shows Apply filters above the bar
+  const apply = page.getByRole("button", { name: "Apply filters" });
+  await apply.evaluate((button) => {
+    const panel = button.closest("aside") as HTMLElement;
+    panel.scrollTop = panel.scrollHeight;
+  });
+  const applyBox = await box(apply);
+  expect(applyBox.y + applyBox.height).toBeLessThanOrEqual((await box(bar)).y);
+
+  // and the panel's main action is in view as it opens, on a 1440×900 screen and a 1280×720 one
+  for (const size of [
+    { width: 1440, height: 900 },
+    { width: 1280, height: 720 },
+  ]) {
+    await page.setViewportSize(size);
+    await bar.getByRole("button", { name: "Review and download" }).click();
+    const drawer = page.getByRole("dialog", { name: "Download selection" });
+    await expect(drawer.getByRole("button", { name: "Get the archive" })).toBeInViewport({ ratio: 1 });
+    await drawer.getByRole("button", { name: "Close" }).click();
+    await expect(drawer).toBeHidden();
+  }
+
+  // and once nothing is selected the bar, and the room kept for it, are gone
+  await page.getByRole("checkbox", { name: new RegExp(`Select U1 bar ${runTag}`) }).uncheck();
+  await expect(bar).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--selection-bar-space")))
+    .toBe("");
 });
 
 test("should name a file that could not be read and fetch only it again in a retry archive", async ({
@@ -554,10 +748,9 @@ test("should name a file that could not be read and fetch only it again in a ret
   await page.getByRole("button", { name: "Review and download" }).click();
   const drawer = page.getByRole("dialog", { name: "Download selection" });
   await drawer.getByRole("radio", { name: /Modified coordinate files/ }).check();
-  await drawer.getByRole("button", { name: "Check the archive" }).click();
-  await expect(drawer.getByRole("heading", { name: "Archive you asked for" })).toBeVisible();
-  await runArchiveWorker();
-  await drawer.getByRole("button", { name: "Build the archive" }).click({ timeout: 30_000 });
+  await drawer.getByRole("button", { name: "Get the archive" }).click();
+  // The server's answer: the archive is asked for, so the worker finds it.
+  await expect(drawer.locator("[data-archive-progress]")).toHaveAttribute("data-archive-progress", "waiting");
   const failingS3 = await startFailingS3(`/${model.modelFile.artifactId}/`);
   try {
     await runArchiveWorker({
@@ -571,16 +764,22 @@ test("should name a file that could not be read and fetch only it again in a ret
     await failingS3.close();
   }
 
-  // then the ready archive holds the healthy file, names the other, says why, and offers to
-  // fetch only it again
+  // then the ready archive says a file could not be read and offers to fetch only it again, and
+  // its Details hold the healthy file, name the other and say why
   const first = archiveCards(page).first();
-  const failure = first.locator(`[data-failure="${model.modelFile.artifactId}"]`);
-  await expect(failure).toContainText("model.pdb", { timeout: 30_000 });
+  await expect(first.locator("[data-unavailable-files]")).toHaveText(
+    "1 file could not be read; Details lists it and why.",
+    { timeout: 30_000 },
+  );
+  const firstId = (await first.getAttribute("data-archive-id")) ?? "";
+  const firstDetails = (await openDetails(drawer)).locator(`[data-archive-details="${firstId}"]`);
+  const failure = firstDetails.locator(`[data-failure="${model.modelFile.artifactId}"]`);
+  await expect(failure).toContainText("model.pdb");
   await expect(failure).toContainText("could not be read");
   await expect(failure).toContainText("a retry may fetch it");
-  await expect(first.locator(`[data-failure="${healthy.modelFile.artifactId}"]`)).toHaveCount(0);
-  await expect(first.locator('[data-count="included"]')).toContainText("1 in the zip");
-  await expect(first.locator("[data-transfer-help]")).toContainText("Download stopped? Download again");
+  await expect(firstDetails.locator(`[data-failure="${healthy.modelFile.artifactId}"]`)).toHaveCount(0);
+  await expect(firstDetails.locator('[data-count="included"]')).toContainText("1 in the zip");
+  await expect(firstDetails.locator("[data-transfer-help]")).toContainText("Download stopped? Download again");
   const [firstDownload] = await Promise.all([
     page.waitForEvent("download"),
     first.getByRole("link", { name: /Download zip/ }).click(),
@@ -624,16 +823,48 @@ test("should name a file that could not be read and fetch only it again in a ret
   expect(heldEntry, entries.join("\n")).toBeDefined();
   expect(createHash("sha256").update(unzipFile(zipPath, heldEntry as string)).digest("hex")).toBe(model.modelFile.sha256);
 
-  // when the reader clears the selection, with the archive still followed
+  // when the reader selects another model, with the archive still followed
+  await drawer.getByRole("button", { name: "Close" }).click();
+  const other = await storedModel(submitterApi, reviewerApi, runTag, "L2 other");
+  await page.goto(`/browse?pdb_id=${other.pdbId}`);
+  await page.getByRole("checkbox", { name: new RegExp(`Select L2 other ${runTag}`) }).check();
+
+  // then the bar offers the new selection, and names the archive as an earlier one
+  const bar = page.getByRole("region", { name: "Download selection" });
+  await expect(bar.locator("[data-archive]")).toHaveText("Earlier archive ready");
+  await bar.getByRole("button", { name: "Review and download" }).click();
+  // and in the panel the earlier archive keeps a row of its own, under "Get the archive", which stays the main action
+  const earlier = drawer.locator("[data-earlier-archive]");
+  await expect(earlier).toContainText("Earlier archive: Modified coordinate files");
+  await expect(earlier.locator("[data-archive-earlier-selection]")).toHaveText(
+    "Made from your earlier selection, not the one above.",
+  );
+  // with the first archive and the retry of its failed file, each still downloadable
+  await expect(earlier.getByRole("link", { name: /^Download it/ })).toHaveCount(2);
+  await expect(earlier.locator("[data-earlier-archive-id]").nth(1)).toContainText(
+    "Retry of the files that could not be read:",
+  );
+  await expect(drawer.getByRole("button", { name: "Get the archive" })).toHaveClass(/primaryButton/);
+  await expect(archiveCards(page)).toHaveCount(0);
+  // and their details stay in the panel's Details, forgotten from the row only
+  const earlierDetails = await openDetails(drawer);
+  await expect(earlierDetails.locator("[data-earlier-archive-details]")).toHaveText("Earlier archive");
+  await expect(earlierDetails.locator(`[data-archive-details="${firstId}"] [data-count="included"]`)).toContainText(
+    "1 in the zip",
+  );
+  await expect(earlierDetails.getByRole("button", { name: "Forget this archive" })).toHaveCount(0);
+
+  // when the reader clears the selection
+  await drawer.getByRole("button", { name: "Show models" }).click();
   await drawer.getByRole("button", { name: "Clear selection" }).click();
 
-  // then the archive block says it is of an earlier selection
+  // then the archive is all the panel shows, and it says it is of an earlier selection
   await expect(drawer.locator("[data-archive-earlier-selection]")).toHaveText(
     "Nothing is selected now. This archive is of a selection you made earlier.",
   );
+  await expect(first.getByRole("link", { name: /Download zip/ })).toBeVisible();
   // and with the drawer closed, the bar is only the way back to the archive: no count, no "Review and download"
   await drawer.getByRole("button", { name: "Close" }).click();
-  const bar = page.getByRole("region", { name: "Download selection" });
   await expect(bar.locator("[data-archive]")).toHaveText("Your archive is ready");
   await expect(bar).not.toContainText("selected");
   await expect(bar.getByRole("button", { name: /Review and download|Download the archive/ })).toHaveCount(0);
@@ -641,8 +872,8 @@ test("should name a file that could not be read and fetch only it again in a ret
   await expect(drawer).toBeVisible();
   await expect(first.getByRole("link", { name: /Download zip/ })).toBeVisible();
 
-  // and once the archive is forgotten too, there is no bar at all
-  await drawer.getByRole("button", { name: "Forget this archive" }).click();
+  // and once the archive is forgotten too (in the Details), there is no bar at all
+  await (await openDetails(drawer)).getByRole("button", { name: "Forget this archive" }).click();
   await drawer.getByRole("button", { name: "Close" }).click();
   await expect(drawer).toBeHidden();
   await expect(bar).toHaveCount(0);

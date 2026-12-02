@@ -1245,6 +1245,15 @@ export async function getEntry(
   return entryFromDocument(document);
 }
 
+/** An entry's models, from their active revisions, every page. */
+export async function listEntryModels(entryId: string, token?: string): Promise<Model[]> {
+  const pages = await fetchAllPages<JSONAPIDataCollectionDocument<Model>>(
+    `/v1/entries/${encodeURIComponent(entryId)}/models`,
+    token,
+  );
+  return pages.flatMap((page) => attributesFromCollection(page));
+}
+
 export async function getEntryPageData(
   token: string | undefined,
   entryId: string,
