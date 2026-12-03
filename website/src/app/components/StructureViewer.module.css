@@ -5,10 +5,10 @@
 /* When the Layers bar is present, the outer frame moves to the wrapper so the
    bar and the canvas read as one panel (the canvas drops its own frame). */
 .structureViewer[data-has-bar="true"] {
-  border: 1px solid #e1e3ee;
-  border-radius: var(--radius-lg, 12px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   overflow: hidden;
-  background: var(--surface, #fff);
+  background: var(--surface);
 }
 
 .structureCanvas {
@@ -16,9 +16,9 @@
   width: 100%;
   height: min(78vh, 780px);
   min-height: 560px;
-  border-radius: var(--radius-lg, 12px);
-  border: 1px solid var(--border, #eaebf4);
-  background: var(--surface, #fff);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
   overflow: hidden;
 }
 
@@ -50,31 +50,30 @@
 }
 
 .structureCanvas :global(.msp-viewport) {
-  background: var(--surface, #fff);
+  background: var(--surface);
 }
 
 .structureControls {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
+  bottom: 8px;
+  left: 8px;
   z-index: 2;
   display: flex;
-  gap: 6px;
+  gap: 4px;
 }
 
 .structureControlButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   padding: 0;
-  border: 1px solid var(--border, #eaebf4);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--surface, #fff);
-  color: var(--text-secondary, #3d414f);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-secondary);
   cursor: pointer;
-  box-shadow: var(--shadow-sm, 0 1px 2px rgba(26, 30, 42, 0.06));
   transition:
     border-color 120ms ease,
     background 120ms ease,
@@ -82,38 +81,33 @@
 }
 
 .structureControlButton:hover {
-  border-color: var(--accent, #663be4);
-  background: var(--accent-soft, #f1edfd);
-  color: var(--accent, #663be4);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .structureControlButton:focus-visible {
   outline: none;
-  border-color: var(--accent, #663be4);
-  box-shadow: var(--ring, 0 0 0 3px rgba(102, 59, 228, 0.2));
+  border-color: var(--accent);
+  box-shadow: var(--ring);
 }
 
-.structureControlButtonActive {
-  border-color: var(--accent, #663be4);
-  background: var(--accent, #663be4);
-  color: #fff;
-}
-
+.structureControlButtonActive,
 .structureControlButtonActive:hover {
-  background: var(--accent-hover, #5730c7);
-  color: #fff;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
 }
 
-/* Maps bar above the viewer, keeping Mol*'s flat light-theme shape but in the
-   Prism palette: brand tint chrome (#eaebf4 panel / #f4f5fa control), brand
-   purple accent (#663be4), grey labels (#5f616b), ink values (#1a1e2a),
-   Helvetica, flat, square corners. */
+/* The bar above the viewer: a strip butted against the canvas, with its labels
+   in the label voice and its menus as the site's own controls. */
 .layerBar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 10px;
+  gap: 4px 8px;
+  min-height: 30px;
+  padding: 3px 10px;
   /* The same grey as the "Sequence of" strip right below it -- Mol*'s
      $control-background, published as a custom property by molstar-skin.scss.
      The bar and that strip are the same kind of thing, so they are the same
@@ -121,18 +115,24 @@
      which is exactly how Mol* separates its own stacked control rows. */
   background: var(--viewer-control-background, #d4d6e9);
   border-bottom: 1px solid var(--viewer-panel-background, #eaebf4);
-  font-family: "Helvetica Neue", "Segoe UI", Helvetica, "Source Sans Pro", Arial, sans-serif;
-  font-size: 13px;
-  color: #1a1e2a;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text);
 }
 
+/* A step darker than the label ink: the bar's ground is a grey, not white. */
 .layerBarLabel {
-  color: #1a1e2a;
-  font-weight: 700;
+  color: var(--text-secondary);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .layerBarNote {
-  color: #5f616b;
+  color: var(--text-secondary);
+  font-size: 11.5px;
 }
 
 .mapMenu {
@@ -142,24 +142,32 @@
 .mapMenuTrigger {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 150px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid #d5d7e4;
-  border-radius: 0;
-  background: #fafbfd;
-  color: #1a1e2a;
+  height: 24px;
+  padding: 0 7px 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
   font: inherit;
+  font-weight: 500;
   cursor: pointer;
-  outline-offset: -1px;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease;
 }
 
 .mapMenuTrigger:hover:not(:disabled),
 .mapMenuTrigger[data-open="true"] {
-  color: #663be4;
-  background: #f1edfd;
-  border-color: #c3c6d8;
+  border-color: var(--accent-line);
+  background: var(--hover);
+}
+
+.mapMenuTrigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
 }
 
 .mapMenuTrigger:disabled {
@@ -177,9 +185,11 @@
 
 .mapMenuChevron {
   flex: none;
-  color: #5f616b;
+  color: var(--text-muted);
 }
 
+/* A floating surface: the one place here a shadow is drawn. Its rows are
+   parted by hairlines. */
 .mapMenuList {
   position: absolute;
   top: calc(100% + 4px);
@@ -188,13 +198,14 @@
   display: flex;
   flex-direction: column;
   min-width: 240px;
-  /* Caps the drop at roughly nine rows: enough that a short list never
+  /* Caps the drop at roughly a dozen rows: enough that a short list never
      scrolls, little enough that a hundred models do not cover the viewer. */
   max-height: 336px;
-  padding: 3px;
-  background: #f4f5fa;
-  border: 1px solid #d5d7e4;
-  box-shadow: 0 6px 18px rgba(26, 30, 42, 0.14);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
 }
 
 /* The rows scroll; the filter above them does not. */
@@ -207,17 +218,16 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  margin-bottom: 3px;
+  gap: 6px;
+  height: 28px;
   padding: 0 8px;
-  background: #fafbfd;
-  border: 1px solid #d5d7e4;
-  color: #5f616b;
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
 }
 
 .mapMenuSearch:focus-within {
-  border-color: #663be4;
+  border-bottom-color: var(--accent);
 }
 
 .mapMenuSearchInput {
@@ -225,13 +235,13 @@
   min-width: 0;
   border: none;
   background: none;
-  color: #1a1e2a;
+  color: var(--text);
   font: inherit;
   outline: none;
 }
 
 .mapMenuSearchInput::placeholder {
-  color: #8b8fa6;
+  color: var(--text-faint);
 }
 
 /* The browser's own clear button on type="search" does not match this chrome. */
@@ -241,45 +251,50 @@
 
 .mapMenuSearchCount {
   flex: none;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
-  color: #5f616b;
+  color: var(--text-faint);
 }
 
 .mapMenuEmpty {
   margin: 0;
-  padding: 10px;
-  font-size: 12px;
-  color: #5f616b;
+  padding: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .mapMenuRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
+  flex: none;
   width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  margin-top: 1px;
+  height: 26px;
+  padding: 0 8px;
   border: none;
+  border-top: 1px solid var(--border);
   border-radius: 0;
-  background: #fafbfd;
-  color: #1a1e2a;
+  background: var(--surface);
+  color: var(--text-secondary);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  outline-offset: -1px;
 }
 
 .mapMenuRow:first-child {
-  margin-top: 0;
+  border-top: none;
 }
 
 .mapMenuRow:hover:not(:disabled) {
-  color: #663be4;
-  background: #f1edfd;
-  outline: 1px solid #c3c6d8;
+  background: var(--hover);
+  color: var(--text);
+}
+
+.mapMenuRow:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .mapMenuRow:disabled {
@@ -287,15 +302,15 @@
 }
 
 .mapMenuRow[data-active="true"] {
-  color: #1a1e2a;
+  color: var(--text);
 }
 
 .mapMenuRow[data-active="true"] .layerEye {
-  color: #663be4;
+  color: var(--accent);
 }
 
 .mapMenuRow[data-error="true"] {
-  color: #b4231d;
+  color: var(--danger-fg);
 }
 
 .mapMenuRowName {
@@ -312,14 +327,15 @@
   flex: none;
   width: 9px;
   height: 9px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
 }
 
 /* The distance to the model on screen, once it has been laid over it. */
 .mapMenuRowMeta {
   flex: none;
-  color: #5f616b;
-  font-size: 12px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -327,12 +343,13 @@
   flex: none;
 }
 
+/* Round because it turns: a spinner is the one shape here that is not a box. */
 .layerToggleSpinner {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   flex: none;
-  border: 2px solid #d5d7e4;
-  border-top-color: #663be4;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
   border-radius: 50%;
   animation: layerSpin 700ms linear infinite;
 }
@@ -350,26 +367,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  background: var(--surface, #fff);
-  color: var(--text-muted, #5f616b);
-  font-size: 13px;
-}
-
-.structureSpinner {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  border: 2px solid #d5d7e4;
-  border-top-color: #663be4;
-  border-radius: 50%;
-  animation: layerSpin 700ms linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .structureSpinner {
-    animation-duration: 2400ms;
-  }
+  gap: 8px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .structurePlaceholder {
@@ -380,8 +381,8 @@
   justify-content: center;
   margin: 0;
   padding: 0 16px;
-  font-size: 13px;
-  color: var(--text-muted, #5f616b);
+  font-size: 12px;
+  color: var(--text-muted);
   text-align: center;
   pointer-events: none;
 }
@@ -393,8 +394,8 @@
   }
 
   .layerBar {
-    padding: 8px;
-    gap: 6px;
+    padding: 3px 8px;
+    gap: 4px 6px;
   }
 }
 

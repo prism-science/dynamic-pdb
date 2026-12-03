@@ -7,6 +7,7 @@ import { track } from "@/lib/analytics";
 import type { OverlayModel } from "@/lib/model-overlays";
 import type { StructureKind } from "@/lib/structureKind";
 
+import PrismLoader from "./PrismLoader";
 import styles from "./StructurePanel.module.css";
 
 // Mol* is a large client-only bundle and there is no server render of a canvas
@@ -14,7 +15,11 @@ import styles from "./StructurePanel.module.css";
 // every reader of every other tab.
 const StructureViewer = dynamic(() => import("./StructureViewer"), {
   ssr: false,
-  loading: () => <p className={styles.loading}>Loading the viewer…</p>,
+  loading: () => (
+    <div className={styles.loading}>
+      <PrismLoader size={44} label="Loading the viewer" caption />
+    </div>
+  ),
 });
 
 /**
