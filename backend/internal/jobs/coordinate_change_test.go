@@ -248,6 +248,30 @@ func Test_should_keep_primary_artifact_when_it_was_another_file(t *testing.T) {
 	assert.Nil(t, unset)
 }
 
+func Test_should_drop_altloc_fraction_when_a_coordinate_change_replaces_the_primary_file(t *testing.T) {
+	// given
+	previous := uuid.New()
+
+	// when
+	fraction := coordinateAltlocFraction(new(0.25), new(previous), previous)
+
+	// then
+	assert.Nil(t, fraction)
+}
+
+func Test_should_keep_altloc_fraction_when_a_coordinate_change_replaces_another_file(t *testing.T) {
+	// given
+	stored := new(0.25)
+
+	// when
+	otherPrimary := coordinateAltlocFraction(stored, new(uuid.New()), uuid.New())
+	noPrimary := coordinateAltlocFraction(stored, nil, uuid.New())
+
+	// then
+	assert.Equal(t, stored, otherPrimary)
+	assert.Equal(t, stored, noPrimary)
+}
+
 func Test_should_copy_previous_coordinate_file_with_archive_version_when_making_new_one(t *testing.T) {
 	// given
 	previous := coordinateArtifact(models.ChecksumStatusVerified, new("s3://copies/1ABC.cif"))

@@ -197,3 +197,13 @@ func coordinatePrimaryArtifact(primary *uuid.UUID, previousID uuid.UUID, replace
 	}
 	return primary
 }
+
+// coordinateAltlocFraction is the altloc_fraction a revision keeps through a coordinate change:
+// none when the change replaces its primary file, whose residues the value was counted from (the
+// altloc recompute counts the new file once the coordinate index has read it), else the stored one.
+func coordinateAltlocFraction(stored *float64, primary *uuid.UUID, previousID uuid.UUID) *float64 {
+	if primary != nil && *primary == previousID {
+		return nil
+	}
+	return stored
+}

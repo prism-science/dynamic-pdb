@@ -46,10 +46,13 @@ func Test_should_add_deposited_model_revision_with_new_coordinate_file_when_rcsb
 	// then
 	var changeSummary string
 	var primaryArtifactID uuid.UUID
+	var altlocFraction sql.NullFloat64
 	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
-		`select change_summary, primary_artifact_id from model_revisions where id = $1`, activeRevisionID,
-	).Scan(&changeSummary, &primaryArtifactID))
+		`select change_summary, primary_artifact_id, (metadata->>'altloc_fraction')::float8
+		 from model_revisions where id = $1`, activeRevisionID,
+	).Scan(&changeSummary, &primaryArtifactID, &altlocFraction))
 	assert.Equal(t, "RCSB version 1.1 (2026-08-12): Atomic model; Data collection", changeSummary)
+	assert.False(t, altlocFraction.Valid, "altloc_fraction of the replaced file is kept")
 
 	newLinks := modelRevisionArtifactIDs(t, database, activeRevisionID)
 	require.Len(t, newLinks, 2)
@@ -258,10 +261,12 @@ func assertCoordinateChangeLeftForLater(
 ) {
 	t.Helper()
 	var changeSummary string
+	var altlocFraction sql.NullFloat64
 	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
-		`select change_summary from model_revisions where id = $1`, activeRevisionID,
-	).Scan(&changeSummary))
+		`select change_summary, (metadata->>'altloc_fraction')::float8 from model_revisions where id = $1`, activeRevisionID,
+	).Scan(&changeSummary, &altlocFraction))
 	assert.Equal(t, "RCSB version 1.1 (2026-08-12): Atomic model (coordinate file not replaced yet)", changeSummary)
+	assert.Equal(t, sql.NullFloat64{Float64: 0.2, Valid: true}, altlocFraction)
 	assert.ElementsMatch(t,
 		[]uuid.UUID{fixture.CoordinateArtifactID, fixture.StructureFactorsArtifactID},
 		modelRevisionArtifactIDs(t, database, activeRevisionID))
@@ -341,7 +346,8 @@ func seedArchiveDepositedModelInState(
 		storedURI = sql.NullString{String: "s3://dynamic-pdb-test/copies/" + pdbID + ".cif", Valid: true}
 	}
 	modelMetadata := fmt.Sprintf(
-		`{"external_refs":{"pdb":%q},"purpose":"Reference","model_type":"Deposited","atom_count":1}`, pdbID)
+		`{"external_refs":{"pdb":%q},"purpose":"Reference","model_type":"Deposited","atom_count":1,"altloc_fraction":0.2}`,
+		pdbID)
 
 	transaction, err := database.Conn.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
