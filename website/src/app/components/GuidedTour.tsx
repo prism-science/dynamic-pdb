@@ -79,7 +79,7 @@ const STEPS: TourStep[] = [
     ),
   },
   {
-    target: ".hetstar aside",
+    target: '.hetstar [data-hetstar-part="rail"]',
     tab: "structure",
     viewer: "hetstar",
     title: "Entry summary",
@@ -87,7 +87,7 @@ const STEPS: TourStep[] = [
     body: "The side panel summarizes the entry and the loaded model: resolution, space group, temperature, pH, and R-work / R-free, along with residue and atom counts, the number of residues modeled with alternate conformations, and bound ligands and ions.",
   },
   {
-    target: ".hetstar .right-2.top-2",
+    target: '.hetstar [data-hetstar-part="tray"]',
     tab: "structure",
     viewer: "hetstar",
     title: "Electron density and display",
@@ -95,7 +95,7 @@ const STEPS: TourStep[] = [
     body: "2Fo-Fc and Fo-Fc maps are calculated in the browser from the deposited structure factors and load in the background. Toggle density to display them, with Fo-Fc contoured at +3\u03c3 (green) and -3\u03c3 (red). Per-residue metrics can be painted onto the density surface, and the style controls set representation, coloring, and B-factor display.",
   },
   {
-    target: ".hetstar aside + div",
+    target: '.hetstar [data-hetstar-part="rail"] + div',
     tab: "structure",
     viewer: "hetstar",
     title: "Residue-level inspection",
