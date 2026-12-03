@@ -5,18 +5,20 @@ import { detectStructureKind, type StructureKind } from "@/lib/structureKind";
 /**
  * Whether the heterogeneity viewer can draw the selected model.
  *
- * hetstar loads the model the page hands it as A and the entry's deposited
- * model as B, fetching both from the catalogue in the browser and converting
- * PDB to mmCIF on arrival. Its `pickPair` throws when either one has no
- * coordinate file -- several requests deep inside a component we do not edit,
- * and the tab shows an error where a structure should be.
+ * hetstar opens its main view on the model the page hands it, fetching the file
+ * from the catalogue in the browser and converting PDB to mmCIF on arrival. Its
+ * `pickMainModel` throws when that model has no coordinate file -- several
+ * requests deep inside a component we do not edit, and the tab shows an error
+ * where a structure should be. The entry's deposited model is fetched with it
+ * whenever the catalogue lists a file for it (it is the ghost the entry opens
+ * with), and left out when it lists none.
  *
  * This answers the same question the viewer would answer, before it is mounted,
  * from data the page has already fetched: it repeats hetstar's model choice
- * (`lib/dpdb/client.ts` `deriveRole`, `lib/dpdb/types.ts` `pickPair`) against
- * the entry as this site sees it. Untrue only if hetstar changes its pick --
- * which is a submodule bump, not a deploy, and the cost of being wrong is the
- * old viewer where the new one would have worked.
+ * (`lib/dpdb/client.ts` `deriveRole`, `lib/dpdb/types.ts` `pickMainModel` and
+ * `depositedModel`) against the entry as this site sees it. Untrue only if
+ * hetstar changes its pick -- which is a submodule bump, not a deploy, and the
+ * cost of being wrong is the old viewer where the new one would have worked.
  */
 
 /** hetstar's model roles, derived the way it derives them: from the title. */
@@ -89,43 +91,35 @@ function coordinateKind(
   return detectStructureKind(getFilePayload(entity)?.type ?? url);
 }
 
-/**
- * The pair hetstar renders for the selected model: that model against the
- * deposited one, or the deposited model alone.
- *
- * Copied from its `pickPair` given a model. B is looked for only when A is not
- * itself the deposited model, so a deposited model without coordinates stops
- * the viewer on every other model and not on its own.
- */
-function hetstarPair(data: EntryPageData, modelId: string): Model[] {
-  const a = data.models.find((model) => model.id === modelId);
-  if (!a) {
-    return [];
-  }
-  const b =
-    modelRole(a) === "deposited"
-      ? null
-      : (data.models.find((model) => modelRole(model) === "deposited") ?? null);
-  return b ? [a, b] : [a];
+function isReadable(kind: StructureKind | null): boolean {
+  return kind === "mmcif" || kind === "pdb";
 }
 
 /**
  * Whether the Structure tab can hand the selected model to the heterogeneity
  * viewer.
  *
- * False when the model is not in the entry, or when a model in the pair has no
- * coordinate file hetstar reads (mmCIF or PDB). The tab then falls back to the
- * plain Mol* viewer on the selected model.
+ * False when the model is not in the entry or has no coordinate file hetstar
+ * reads (mmCIF or PDB). False as well when the entry's deposited model, which
+ * hetstar loads beside any other model, lists a file that is neither: the
+ * viewer would fetch it and fail. A deposited model with no file at all is
+ * fine, the viewer opens without it. The tab then falls back to the plain Mol*
+ * viewer on the selected model.
  */
 export function hetstarCanRender(data: EntryPageData, modelId: string): boolean {
-  const pair = hetstarPair(data, modelId);
-  return (
-    pair.length > 0 &&
-    pair.every((model) => {
-      const kind = coordinateKind(model, data.entities);
-      return kind === "mmcif" || kind === "pdb";
-    })
-  );
+  const selected = data.models.find((model) => model.id === modelId);
+  if (!selected || !isReadable(coordinateKind(selected, data.entities))) {
+    return false;
+  }
+  if (modelRole(selected) === "deposited") {
+    return true;
+  }
+  const deposited = data.models.find((model) => modelRole(model) === "deposited");
+  const depositedFile = deposited ? coordinateEntity(deposited, data.entities) : null;
+  if (!deposited || !depositedFile || !getEntityFileURL(depositedFile)) {
+    return true;
+  }
+  return isReadable(coordinateKind(deposited, data.entities));
 }
 
 /**
