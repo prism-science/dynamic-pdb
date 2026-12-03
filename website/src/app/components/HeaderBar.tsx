@@ -45,11 +45,14 @@ function isCurrent(pathname: string, href: string): boolean {
 }
 
 /**
- * The pages laid out as an application (globals.css, --app-max): a record and
- * its models. The bar widens with them so its edges meet theirs.
+ * The pages laid out as an application (globals.css, --app-max): the browse
+ * list and a record. The bar widens with them so its edges meet theirs.
  */
 function isApplicationPage(pathname: string): boolean {
-  return /^\/entries\/(?!new$)[^/]+(\/models\/[^/]+)?$/.test(pathname);
+  return (
+    pathname === "/browse" ||
+    /^\/entries\/(?!new$)[^/]+(\/models\/[^/]+)?$/.test(pathname)
+  );
 }
 
 export default function HeaderBar({ user, reviews }: Props) {
