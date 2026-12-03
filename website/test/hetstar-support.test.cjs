@@ -46,15 +46,32 @@ test("should load the selected deposited model alone rather than looking for a p
   assert.equal(hetstarCanRender(data, "m1"), true);
 });
 
-test("should refuse a selected model when the deposited model it is compared against has no coordinates", () => {
-  // given
+test("should hand over a selected model when the deposited model has no coordinates", () => {
+  // given -- the viewer opens on the selected model without its deposited ghost
   const data = entry([
     { id: "m1", title: "Deposited model" },
     model("m2", "qFit model", "4gs3_qFit_010.cif", "mmcif"),
   ]);
 
+  // when
+  const canRender = hetstarCanRender(data, "m2");
+
   // then
-  assert.equal(hetstarCanRender(data, "m2"), false);
+  assert.equal(canRender, true);
+});
+
+test("should refuse a selected model when the deposited model lists a file the viewer cannot read", () => {
+  // given -- the viewer fetches the deposited model's file beside the selected one
+  const data = entry([
+    model("m1", "Deposited model", "4gs3.map", "ccp4"),
+    model("m2", "qFit model", "4gs3_qFit_010.cif", "mmcif"),
+  ]);
+
+  // when
+  const canRender = hetstarCanRender(data, "m2");
+
+  // then
+  assert.equal(canRender, false);
 });
 
 test("should refuse a selected model with no coordinates, or one the entry does not have", () => {

@@ -8,6 +8,7 @@ import { track } from "@/lib/analytics";
 import type { HetstarDpdbConfig } from "@/lib/hetstar";
 
 import styles from "./HetstarPanel.module.css";
+import PrismLoader from "./PrismLoader";
 
 // Mol* needs window and WebGL, so there is no server render of this worth
 // having, and the bundle is large enough that it should not ship to readers of
@@ -16,36 +17,42 @@ const HetstarViewer = dynamic(
   () => import("@dynamic-pdb/hetstar").then((m) => m.HetstarViewer),
   {
     ssr: false,
-    loading: () => <p className={styles.loading}>Loading the viewer…</p>,
+    loading: () => (
+      <div className={styles.loading}>
+        <PrismLoader size={44} label="Loading the viewer" caption />
+      </div>
+    ),
   },
 );
 
 /**
  * The viewer's own tray, the row of squares in the top-right corner of the
- * canvas. The button we add lives in it, which means reaching into markup the
- * package does not expose.
+ * canvas. The button we add lives in it.
  *
- * `.hetstar` is the wrapper the component renders; the tray is the absolutely
- * positioned box in its corner, and the row of buttons is that box's last child
- * (a bookmark row appears before it once anything is bookmarked). These are
- * hetstar's own Tailwind utilities, not hashed module classes, so they are
- * readable as a selector -- and they are also the part most likely to be
- * rewritten upstream, which is what the fallback below is for.
+ * hetstar marks the tray with `data-hetstar-part="tray"` and documents that as
+ * a stable hook. Releases before the hook existed are found by the tray's
+ * Tailwind utilities instead: the absolutely positioned box in the corner of
+ * the `.hetstar` wrapper. Either way the row of buttons is the box's last
+ * child (a bookmark row appears before it once anything is bookmarked).
  */
-const TRAY = ".hetstar .absolute.right-2.top-2";
+const TRAY = '.hetstar [data-hetstar-part="tray"], .hetstar .absolute.right-2.top-2';
 
 /**
- * Copied from hetstar's own TrayButton so the button is the same object as the
- * three beside it rather than an approximation of one. Its stylesheet is loaded
- * for the whole site and every utility in it is scoped under `.hetstar`, so
- * these class names only resolve because the button is portalled inside that
- * wrapper.
+ * hetstar's own TrayButton classes, so the button is the same object as the
+ * ones beside it rather than an approximation of one. Its stylesheet is loaded
+ * for the whole site and every rule in it is scoped under `.hetstar`, so these
+ * names only resolve because the button is portalled inside that wrapper.
+ *
+ * Two generations: the `hs-btn` class, which reads its pressed state from
+ * aria-pressed, and before it a set of utilities swapped by hand. Which one
+ * the tray uses is read off its own buttons.
  */
-const TRAY_BUTTON =
+const TRAY_BUTTON = "hs-btn h-6 w-6 p-0";
+const LEGACY_TRAY_BUTTON =
   "flex h-6 w-6 items-center justify-center rounded border transition-colors";
-const TRAY_BUTTON_IDLE =
+const LEGACY_TRAY_BUTTON_IDLE =
   "border-line-strong bg-white/85 text-ink-secondary hover:bg-line";
-const TRAY_BUTTON_ACTIVE = "border-accent bg-accent-soft text-accent";
+const LEGACY_TRAY_BUTTON_ACTIVE = "border-accent bg-accent-soft text-accent";
 
 /** Four corners pushing out, or the same arrows pulling back in. */
 function ExpandIcon({ exit }: { exit: boolean }) {
@@ -217,6 +224,7 @@ export default function HetstarPanel({
   }, [isFullscreen, isOverlay]);
 
   const label = expanded ? "Leave full screen (Esc)" : "Show full screen";
+  const legacyTray = tray !== null && tray.querySelector("button.hs-btn") === null;
 
   const trayButton = (
     <button
@@ -225,7 +233,13 @@ export default function HetstarPanel({
       aria-pressed={expanded}
       title={label}
       onClick={toggle}
-      className={`${TRAY_BUTTON} ${expanded ? TRAY_BUTTON_ACTIVE : TRAY_BUTTON_IDLE}`}
+      className={
+        legacyTray
+          ? `${LEGACY_TRAY_BUTTON} ${
+              expanded ? LEGACY_TRAY_BUTTON_ACTIVE : LEGACY_TRAY_BUTTON_IDLE
+            }`
+          : TRAY_BUTTON
+      }
       // Last in the row whatever order we were inserted in: the row is a flex
       // container, and hetstar appending its own buttons later would otherwise
       // put them after ours.

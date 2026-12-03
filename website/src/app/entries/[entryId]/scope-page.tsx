@@ -191,9 +191,10 @@ export default async function ScopePage({
   // depends on the origin this page is being served from.
   const dpdb = await hetstarDpdbConfig();
   // Which viewer the Structure tab opens in. The heterogeneity viewer draws the
-  // model selected on the rail against the deposited one, mmCIF or PDB alike,
-  // so the tab falls back to the plain Mol* viewer -- the one the file preview
-  // opens -- only when one of those two has no coordinates it can read.
+  // model selected on the rail, mmCIF or PDB alike, with the deposited one
+  // behind it when that has a file. The tab falls back to the plain Mol* viewer
+  // -- the one the file preview opens -- only when the selected model has no
+  // coordinates it can read, or the deposited model's file is not coordinates.
   const useHetstar = model !== null && hetstarCanRender(data, model.id);
   const altlocMembers = useHetstar ? altlocEnsembleMembers(metadata) : null;
 
