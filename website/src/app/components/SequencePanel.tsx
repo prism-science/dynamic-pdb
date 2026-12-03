@@ -15,8 +15,10 @@ import {
   type SequenceFeature,
   type SequenceTrack,
 } from "@/lib/sequence-tracks";
+import { SEQUENCE_TRACK_HINTS, type HintNote } from "@/lib/hints";
 import { residueDetail } from "@/lib/residue-detail";
 
+import Hint from "./Hint";
 import ResidueInspector from "./ResidueInspector";
 
 import styles from "./SequencePanel.module.css";
@@ -448,6 +450,7 @@ export default function SequencePanel({
                   ? ` · reading ${pendingFiles(comparison)}`
                   : " (between models)"
               }`}
+              hint={SEQUENCE_TRACK_HINTS.disagreement}
               scale={{ max: 0, unit: "" }}
             >
               <span className={styles.waiting} aria-hidden="true">
@@ -504,8 +507,8 @@ function Row({
   children,
 }: {
   label: string;
-  /** What to say on the label's tooltip instead of the label itself. */
-  hint?: string;
+  /** How the row was arrived at, behind an asterisk after its name. */
+  hint?: HintNote;
   /** The chain's own row, which holds residues and so runs taller. */
   sequence?: boolean;
   /** Set on a row that draws a quantity: it runs tall and carries an axis. */
@@ -522,9 +525,10 @@ function Row({
       <span
         className={styles.rowLabel}
         data-tall={scale ? "true" : undefined}
-        title={hint ?? label}
+        title={label}
       >
         {label}
+        {hint ? <Hint label={`How ${label} is worked out`} note={hint} /> : null}
       </span>
       <div
         className={styles.rowTrack}

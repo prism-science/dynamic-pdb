@@ -10,8 +10,10 @@ import {
   fileItemFromEntity,
   structureMaps,
 } from "@/lib/entities";
+import { LEVEL_HINTS } from "@/lib/hints";
 import FileDetailsModal from "./FileDetailsModal";
 import FilePreviewModal from "./FilePreviewModal";
+import Hint from "./Hint";
 
 import styles from "./DataTable.module.css";
 
@@ -63,6 +65,7 @@ export default function DataTable({ entities }: { entities: Entity[] }) {
         <div className={styles.column} key={level}>
           <div className={styles.columnHead}>
             {level} {LEVEL_TITLE[level]}
+            <Hint label={`What ${level} means`} note={LEVEL_HINTS[level]} />
           </div>
 
           <div className={styles.cells}>

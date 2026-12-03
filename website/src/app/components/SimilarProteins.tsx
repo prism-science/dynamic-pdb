@@ -9,6 +9,7 @@ import type {
   SimilarEntryMatch,
 } from "@/lib/api/entries";
 import { formatEntryLabel } from "@/lib/entry-label";
+import { SIMILARITY_HINTS } from "@/lib/hints";
 import {
   bestMatch,
   deflineTail,
@@ -19,6 +20,7 @@ import {
   sortedByScore,
   spanLabel,
 } from "@/lib/similarity";
+import Hint from "./Hint";
 import SimilarMatchAlignment from "./SimilarMatchAlignment";
 
 import styles from "./SimilarProteins.module.css";
@@ -132,9 +134,18 @@ export default function SimilarProteins({
           <thead>
             <tr>
               <th>Protein</th>
-              <th className={styles.num}>Identity</th>
-              <th className={styles.num}>Coverage</th>
-              <th className={styles.num}>E-value</th>
+              <th className={styles.num}>
+                Identity
+                <Hint note={SIMILARITY_HINTS.identity} />
+              </th>
+              <th className={styles.num}>
+                Coverage
+                <Hint note={SIMILARITY_HINTS.coverage} />
+              </th>
+              <th className={styles.num}>
+                E-value
+                <Hint label="What the E-value is" note={SIMILARITY_HINTS.evalue} />
+              </th>
               <th>Matched region</th>
             </tr>
           </thead>

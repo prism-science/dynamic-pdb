@@ -6,6 +6,7 @@ import {
 } from "@/lib/model-agreement";
 import type { PolymerEntityView } from "@/lib/polymer-entities";
 import type { ResidueData } from "@/lib/api/entries";
+import { SEQUENCE_TRACK_HINTS, type HintNote } from "@/lib/hints";
 import {
   chainsOfEntity,
   sequenceShift,
@@ -45,7 +46,7 @@ export type SequenceTrack = {
    * board is a line every reader pays for so that the few who ask the question
    * can have an answer.
    */
-  hint?: string;
+  hint?: HintNote;
   features: SequenceFeature[];
 };
 
@@ -182,6 +183,7 @@ function coordinateTracks(
       key: "unobserved",
       label: "Unobserved",
       kind: "span",
+      hint: SEQUENCE_TRACK_HINTS.unobserved,
       features: missing.map((span, index) => ({
         key: `u${index}`,
         start: span.start,
@@ -280,6 +282,7 @@ function disagreementTrack(
     label: "Backbone spread (between models)",
     kind: "level",
     scale: { max, unit: "Å" },
+    hint: SEQUENCE_TRACK_HINTS.disagreement,
     features,
   };
 }
@@ -354,6 +357,7 @@ function residueMetricTracks(
         key: metric.key,
         label: metric.label,
         kind: "level" as const,
+        hint: SEQUENCE_TRACK_HINTS[metric.key],
         features: measured.map(({ residue, value }) => ({
           key: `${metric.key}${residue.label_seq_id}`,
           start: residue.label_seq_id,
