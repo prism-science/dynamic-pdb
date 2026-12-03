@@ -26,6 +26,7 @@ import {
 import { modelColorHex, type OverlayModel } from "@/lib/model-overlays";
 import type { StructureKind, StructureMap } from "@/lib/structureKind";
 
+import PrismLoader from "./PrismLoader";
 import styles from "./StructureViewer.module.css";
 
 const Empty = () => null;
@@ -1064,9 +1065,8 @@ export default function StructureViewer({
           </div>
         ) : null}
         {loading && !error ? (
-          <div className={styles.structureLoading} role="status">
-            <span className={styles.structureSpinner} aria-hidden="true" />
-            <span>Loading structure</span>
+          <div className={styles.structureLoading}>
+            <PrismLoader size={36} label="Loading structure" caption />
           </div>
         ) : null}
         {error ? (

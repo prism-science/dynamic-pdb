@@ -4,12 +4,14 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { Entity } from "@/lib/api/entries";
+import { LEVELS_HINT } from "@/lib/hints";
 import {
   type FileItem,
   formatFileSize,
   formatLabel,
   isPreviewable,
 } from "@/lib/entities";
+import Hint from "./Hint";
 import ResolvedFileLink from "./ResolvedFileLink";
 
 import styles from "./FileDetailsModal.module.css";
@@ -135,7 +137,10 @@ export default function FileDetailsModal({
         <div className={styles.body}>
           <dl className={styles.facts}>
             <div className={styles.factRow}>
-              <dt>Level</dt>
+              <dt>
+                Level
+                <Hint label="What a level is" note={LEVELS_HINT} />
+              </dt>
               <dd>{item.level ?? <span className={styles.absent}>—</span>}</dd>
             </div>
             <div className={styles.factRow}>

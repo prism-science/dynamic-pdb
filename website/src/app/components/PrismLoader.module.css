@@ -1,0 +1,66 @@
+.loader {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+}
+
+.mark {
+  display: block;
+  fill: currentColor;
+}
+
+/* One beat: the small triangle lights, the large one follows a quarter of a
+   beat behind, both fall back. */
+.small,
+.large {
+  opacity: 0.18;
+  animation: prism-beat 1.4s ease-in-out infinite;
+}
+
+.large {
+  animation-delay: 0.28s;
+}
+
+@keyframes prism-beat {
+  0%,
+  100% {
+    opacity: 0.18;
+  }
+
+  35% {
+    opacity: 1;
+  }
+
+  70% {
+    opacity: 0.18;
+  }
+}
+
+.caption {
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .small,
+  .large {
+    opacity: 0.7;
+    animation: none;
+  }
+}
+
+/* A whole page waiting: the mark in the middle of the desk. */
+.page {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 50vh;
+  background: var(--desk);
+}

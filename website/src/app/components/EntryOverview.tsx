@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { Entity, Entry } from "@/lib/api/entries";
 import { obsoleteNotice, type ObsoleteNotice } from "@/lib/archive-status";
 import { dataTableEntities } from "@/lib/entities";
+import { COMPOUND_TAGS_HINT, EVALUATIONS_HINT } from "@/lib/hints";
 import type { MetricScale } from "@/lib/model-comparison";
 import type { ModeledCompoundsView } from "@/lib/modeled-compounds";
 import type { PolymerEntityView } from "@/lib/polymer-entities";
@@ -15,6 +16,7 @@ import {
   MetricTiles,
 } from "@/app/entries/[entryId]/entry-view";
 import DataTable from "./DataTable";
+import Hint from "./Hint";
 import MetricScales from "./MetricScales";
 import MissingInfoNotice from "./MissingInfoNotice";
 import ModeledCompoundList from "./ModeledCompoundList";
@@ -150,7 +152,10 @@ export default function EntryOverview({
           room and every model on them landed on top of the next. */}
       {model && scales.length > 0 ? (
         <section className={styles.section} data-tour="evaluations">
-          <h2 className={styles.heading}>Evaluations</h2>
+          <h2 className={styles.heading}>
+            Evaluations
+            <Hint label="How to read the scales" note={EVALUATIONS_HINT} />
+          </h2>
           <MetricScales scales={scales} />
         </section>
       ) : model && model.metrics.length > 0 ? (
@@ -165,7 +170,10 @@ export default function EntryOverview({
           A model without a file of ours shows its typed lists among its facts. */}
       {model && model.compounds.state !== "typed" ? (
         <section className={styles.section}>
-          <h2 className={styles.heading}>Compounds in this file</h2>
+          <h2 className={styles.heading}>
+            Compounds in this file
+            <Hint label="What the tags mean" note={COMPOUND_TAGS_HINT} />
+          </h2>
           <p className={styles.sectionHint}>
             Every compound the model file holds outside its polymer chains, except water. Tags
             come from this entry&apos;s Ligands and Cofactors lists.

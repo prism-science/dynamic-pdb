@@ -6,7 +6,9 @@ import type {
   ProgramPayload,
 } from "@/lib/api/entries";
 import { getEntityFileURL, getFilePayload } from "@/lib/entities";
+import Hint from "@/app/components/Hint";
 import StructureViewerModal from "@/app/components/StructureViewerModal";
+import { MODEL_FACT_HINTS } from "@/lib/hints";
 import { detectStructureKind, type StructureMap } from "@/lib/structureKind";
 
 import styles from "./entry-page.module.css";
@@ -161,7 +163,12 @@ export function InfoGrid({
           <dl key={index} className={styles.infoColumn}>
             {column.map((fact, index) => (
               <div key={`${fact.label}-${index}`} className={styles.infoRow}>
-                <dt>{fact.label}</dt>
+                <dt>
+                  {fact.label}
+                  {MODEL_FACT_HINTS[fact.label] ? (
+                    <Hint label={`What ${fact.label} means`} note={MODEL_FACT_HINTS[fact.label]} />
+                  ) : null}
+                </dt>
                 <dd data-format={fact.format}>
                   <FactValue fact={fact} />
                 </dd>
