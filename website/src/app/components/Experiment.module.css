@@ -1,13 +1,13 @@
 /* ---------------------------------------------------------------------- */
-/* Experiment — one framed table per subject                              */
+/* Experiment — one title stripe and its table per subject                */
 /* ---------------------------------------------------------------------- */
 
-/* Two boxes to a row where the page is wide enough for them, one where it is
-   not. The tables that need the full width take it outright. */
+/* Two subjects to a row where the page is wide enough for them, one where it
+   is not. The tables that need the full width take it outright. */
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
-  gap: 16px;
+  gap: 12px 16px;
   align-items: start;
 }
 
@@ -15,20 +15,29 @@
   grid-column: 1 / -1;
 }
 
+/* No frame: a subject is its title stripe and what is under it. */
 .box {
-  border: 1px solid var(--border);
+  min-width: 0;
 }
 
-/* The same band the entity tables and the data table carry: it says which
-   part of the record follows. */
+/* The title stripe: it says which part of the record follows. Positioned so
+   the hairline under it is drawn over the table head that follows, not under
+   it. */
 .band {
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 8px 0 10px;
+  background: var(--head);
+  box-shadow:
+    0 1px 0 var(--head-line),
+    inset 2px 0 0 var(--accent);
+  color: var(--head-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -45,8 +54,9 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 20px;
-  padding: 9px 14px;
+  gap: 16px;
+  min-height: 28px;
+  padding: 5px 8px 5px 10px;
   border-top: 1px solid var(--border);
 }
 
@@ -54,22 +64,31 @@
   border-top: 0;
 }
 
+.row:hover {
+  background: var(--head);
+}
+
 .row dt {
-  color: var(--text-secondary);
-  font-size: 13px;
+  flex: none;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .row dd {
   margin: 0;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
   text-align: right;
 }
 
 .row dd[data-mono="true"] {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -78,7 +97,7 @@
 .row dd[data-wrap="true"] {
   max-width: 62%;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 /* ---- the two tables ---- */
@@ -86,18 +105,19 @@
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .table thead th {
-  padding: 8px 14px;
+  padding: 5px 8px;
+  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   background: var(--surface-muted);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
   text-transform: uppercase;
   text-align: left;
   white-space: nowrap;
@@ -108,21 +128,37 @@
 }
 
 /* The row's own name is a header cell, not a label column: the statistic is
-   what the row is about, and a screen reader should say it with the value. */
+   what the row is about, and a screen reader should say it with the value.
+   It can be a name (a program), so it stays in the sans and in its own case. */
 .table tbody th {
-  padding: 9px 14px;
+  height: 28px;
+  padding: 4px 8px;
   border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   text-align: left;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 400;
 }
 
 .table tbody td {
-  padding: 9px 14px;
+  height: 28px;
+  padding: 4px 8px;
   border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   color: var(--text);
-  font-weight: 600;
+  font-weight: 500;
+}
+
+/* The first column starts on the stripe's own text edge. */
+.table thead th:first-child,
+.table tbody th:first-child {
+  padding-left: 10px;
+}
+
+.table thead th:last-child,
+.table tbody td:last-child {
+  border-right: 0;
 }
 
 .table tbody tr:first-child th,
@@ -130,10 +166,14 @@
   border-top: 0;
 }
 
+.table tbody tr:hover {
+  background: var(--head);
+}
+
 .num,
 .mono {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -141,15 +181,15 @@
   text-align: right;
 }
 
+.table tbody td.absent,
 .absent {
-  color: var(--text-muted);
+  color: var(--text-faint);
   font-weight: 400;
 }
 
-/* The dataset table draws its own frame, which inside this box would be a
-   window in a window. The band above it is a <header> and the table's own root
-   is a <div>, so this takes the frame off the table without taking the rule
-   off the band. */
+/* The dataset table draws its own edge, which under this stripe would be a
+   box in a box. The band above it is a <header> and the table's own root is a
+   <div>, so this takes the edge off the table without touching the band. */
 .nested > div {
   border: 0;
   border-radius: 0;

@@ -13,21 +13,28 @@
 .button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 12px;
+  gap: 6px;
+  height: var(--control-height);
+  padding: 0 9px;
   border: 1px solid var(--accent);
   border-radius: var(--radius);
   background: var(--accent);
   color: #ffffff;
-  font: inherit;
-  font-size: 13px;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
   font-weight: 600;
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
   transition:
     background 120ms ease,
     border-color 120ms ease;
+}
+
+.button svg {
+  width: 12px;
+  height: 12px;
 }
 
 .button:hover {
@@ -36,8 +43,8 @@
 }
 
 .button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .caret {
@@ -45,42 +52,44 @@
   height: 0;
   margin-left: 1px;
   border-top: 4px solid currentColor;
-  border-right: 4px solid transparent;
-  border-left: 4px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-left: 3.5px solid transparent;
 }
 
 .button[aria-expanded="true"] .caret {
   transform: rotate(180deg);
 }
 
-/* Right-aligned to the button: the labels are long and the button is at the
-   page's right edge, so a left-aligned menu would hang off it. */
+/* A floating surface: the one place a shadow is drawn. Right-aligned to the
+   button: the labels are long and the button is at the page's right edge, so
+   a left-aligned menu would hang off it. */
 .menu {
   position: absolute;
-  top: calc(100% + 6px);
+  top: calc(100% + 4px);
   right: 0;
   z-index: 20;
-  min-width: 232px;
-  padding: 5px 0;
+  min-width: 208px;
+  padding: 3px 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: 0 10px 28px rgb(26 30 42 / 14%);
+  box-shadow: var(--shadow-md);
 }
 
 /* A rule between kinds of file -- sequence, coordinates, measured data -- and
    none between files of the same kind. */
 .group + .group {
-  margin-top: 5px;
-  padding-top: 5px;
+  margin-top: 3px;
+  padding-top: 3px;
   border-top: 1px solid var(--border);
 }
 
 .item {
   display: block;
-  padding: 6px 14px;
+  padding: 4px 10px;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 12px;
+  line-height: 1.35;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -88,17 +97,18 @@
 /* A file whose address could not be resolved renders as a span, not a link:
    it stays listed, greyed, rather than silently disappearing. */
 a.item:hover {
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  background: var(--hover);
+  color: var(--text);
 }
 
 a.item:focus-visible {
   outline: none;
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  background: var(--hover);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 span.item {
-  color: var(--text-muted);
+  color: var(--text-faint);
   cursor: default;
 }

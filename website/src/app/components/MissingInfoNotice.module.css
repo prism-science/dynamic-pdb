@@ -3,46 +3,73 @@
    the same look for "flagged for review", which is also a warning on a record
    that stays public. */
 .notice {
-  margin-top: 18px;
-  font-size: 13.5px;
-  line-height: 1.55;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--text-secondary);
 }
 
 .summary {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  list-style: none;
   cursor: pointer;
 }
 
+.summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--ring);
+}
+
 .badge {
-  padding: 1px 8px;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
   border: 1px solid var(--warning-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--warning-bg);
   color: var(--warning-fg);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .toggle {
-  color: var(--text-muted);
+  color: var(--accent-hover);
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
+}
+
+.summary:hover .toggle {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .lead,
 .note {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
 }
 
 .lines {
-  margin: 4px 0 0;
-  padding-left: 20px;
+  margin: 2px 0 0;
+  padding-left: 18px;
   color: var(--warning-fg);
 }
 
 .note {
   color: var(--text-muted);
+  font-size: 11.5px;
 }

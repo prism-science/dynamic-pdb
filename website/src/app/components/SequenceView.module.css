@@ -1,6 +1,6 @@
 /* No border of its own — the dialog around it already draws one, and a second
    reads as a window in a window. The separation between header and content is
-   carried by a tinted band instead, running the full width of its container.
+   carried by a tinted strip instead, running the full width of its container.
    The container is expected to have no padding of its own. */
 .wrap {
   display: flex;
@@ -12,31 +12,31 @@
    must not do. */
 .defline {
   min-width: 0;
-  padding: 10px 20px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-muted);
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 11px;
-  line-height: 1.7;
+  line-height: 1.6;
   word-break: break-word;
 }
 
 .separator {
   margin: 0 5px;
-  opacity: 0.5;
+  color: var(--text-faint);
 }
 
 /* The switcher is the field itself, not a control dropped next to it: same
-   type, same size, with a dashed underline and a chevron as the only hint that
-   it can be opened. */
+   type, same size, with an underline and a chevron as the only hint that it
+   can be opened. */
 .switch {
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 3px;
   color: var(--text);
-  border-bottom: 1px dashed var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
 }
 
 .switch:hover {
@@ -67,14 +67,14 @@
 }
 
 .body {
-  padding: 14px 20px 16px;
+  padding: 8px 12px 10px;
   overflow-x: auto;
 }
 
 .line {
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.95;
+  font-size: 12.5px;
+  line-height: 1.7;
   letter-spacing: 0.08em;
   white-space: pre;
 }

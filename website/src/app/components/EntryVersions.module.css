@@ -2,25 +2,27 @@
 /* Version history                                                        */
 /* ---------------------------------------------------------------------- */
 
+/* No frame: the sheet is the box, the table is ruled inside it. */
 .box {
-  border: 1px solid var(--border);
+  min-width: 0;
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .table thead th {
-  padding: 8px 14px;
+  padding: 5px 8px;
+  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   background: var(--surface-muted);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
   text-transform: uppercase;
   text-align: left;
   white-space: nowrap;
@@ -44,12 +46,20 @@
 
 .table tbody th,
 .table tbody td {
-  padding: 10px 14px;
+  height: 28px;
+  padding: 5px 8px;
   border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
   color: var(--text-secondary);
   font-weight: 400;
+  line-height: 1.4;
+}
+
+.table thead th:last-child,
+.table tbody td:last-child {
+  border-right: 0;
 }
 
 .table tbody tr:first-child th,
@@ -57,15 +67,19 @@
   border-top: 0;
 }
 
+.table tbody tr:hover {
+  background: var(--head);
+}
+
 /* Figures, so a column of versions and a column of dates read down. */
-.number,
-.date {
+.table tbody .number,
+.table tbody .date {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 
-.number {
+.table tbody .number {
   color: var(--text);
   font-weight: 600;
 }

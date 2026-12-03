@@ -1,6 +1,7 @@
+/* A table that scrolls sideways is a thing of its own, so it keeps a hairline
+   edge: square, flat. */
 .wrap {
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
   overflow: hidden;
 }
 
@@ -14,19 +15,21 @@
   width: 100%;
   min-width: 620px;
   border-collapse: collapse;
+  font-size: 12.5px;
 }
 
 .table thead th {
-  padding: 10px 14px;
+  padding: 5px 8px;
   text-align: left;
   white-space: nowrap;
+  border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   background: var(--surface-muted);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
   text-transform: uppercase;
 }
 
@@ -35,9 +38,16 @@
 }
 
 .table td {
-  padding: 10px 14px;
+  height: 30px;
+  padding: 0 8px;
   border-top: 1px solid var(--border);
+  border-right: 1px solid var(--border);
   vertical-align: middle;
+}
+
+.table thead th:last-child,
+.table td:last-child {
+  border-right: 0;
 }
 
 .nameCell {
@@ -59,7 +69,7 @@
 }
 
 .row:hover {
-  background: var(--surface-muted);
+  background: var(--head);
 }
 
 /* The name is a real button so the row is reachable by keyboard; it is drawn as
@@ -68,7 +78,7 @@
 .nameBtn {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
   width: 100%;
   padding: 0;
   border: 0;
@@ -80,9 +90,9 @@
 }
 
 .nameBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline: none;
   border-radius: var(--radius-sm);
+  box-shadow: var(--ring);
 }
 
 .icon {
@@ -90,11 +100,16 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
   background: var(--surface-muted);
-  color: var(--text-secondary);
+  color: var(--text-muted);
+}
+
+.icon svg {
+  width: 14px;
+  height: 14px;
 }
 
 .row:hover .icon {
@@ -103,30 +118,34 @@
 
 .name {
   min-width: 0;
-  font-size: 14px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 1.3;
   overflow-wrap: anywhere;
+}
+
+.row:hover .name {
+  color: var(--accent-hover);
 }
 
 .level {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
   background: var(--lvl-soft);
   color: var(--lvl);
   font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 .format {
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   white-space: nowrap;
 }
 
@@ -135,23 +154,23 @@
 .size {
   color: var(--text-secondary);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
 }
 
 .absent {
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .hash {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text-secondary);
@@ -164,9 +183,9 @@
 }
 
 .hash:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .hash:focus-visible {
@@ -177,8 +196,7 @@
 
 .hashValue {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  letter-spacing: 0.01em;
+  font-size: 11px;
 }
 
 .actionCell {
@@ -192,14 +210,19 @@
   color: var(--text-muted);
 }
 
+.download svg {
+  width: 15px;
+  height: 15px;
+}
+
 .row:hover .download {
   color: var(--accent-hover);
 }
 
 .download:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline: none;
   border-radius: var(--radius-sm);
+  box-shadow: var(--ring);
 }
 
 .srOnly {
@@ -217,40 +240,51 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
+  gap: 10px;
+  min-height: 32px;
+  padding: 4px 8px;
   border-top: 1px solid var(--border);
   background: var(--surface-muted);
 }
 
 .range {
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .pagerButtons {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .pageBtn {
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   cursor: pointer;
 }
 
 .pageBtn:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pageBtn:focus-visible {
+  outline: none;
   border-color: var(--accent);
-  color: var(--accent-hover);
+  box-shadow: var(--ring);
 }
 
 .pageBtn:disabled {
@@ -259,9 +293,10 @@
 }
 
 .pageIndicator {
-  min-width: 42px;
+  min-width: 38px;
   color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }

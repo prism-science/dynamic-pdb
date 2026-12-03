@@ -27,7 +27,7 @@ export default function Crystallography({
             <tr>
               <th scope="col">Dataset</th>
               <th scope="col">Crystal</th>
-              <th scope="col" className={styles.numHead}>
+              <th scope="col" className={styles.numHead} data-case="keep">
                 pH
               </th>
               <th scope="col" className={styles.numHead}>

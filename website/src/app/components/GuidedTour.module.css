@@ -4,16 +4,18 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 12px;
+  gap: 6px;
+  height: var(--control-height);
+  padding: 0 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-secondary);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -22,8 +24,9 @@
 }
 
 .start:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .start:focus-visible {

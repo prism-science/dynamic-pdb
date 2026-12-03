@@ -3,63 +3,84 @@
 /* ---------------------------------------------------------------------- */
 
 .block {
-  margin-top: 30px;
+  margin-top: 12px;
 }
 
+/* The title stripe. */
 .head {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-bottom: 10px;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 8px 0 10px;
+  background: var(--head);
+  box-shadow:
+    0 1px 0 var(--head-line),
+    inset 2px 0 0 var(--accent);
+  color: var(--head-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .heading {
   margin: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
 }
 
-/* The whole list lives here, however long it is: the box keeps its height and
+/* The whole list lives here, however long it is: the well keeps its height and
    the rows scroll inside it, so a hundred hits do not push the sequence
    viewer off the screen. Capped rather than fixed -- three hits should not
-   leave two thirds of a frame empty. */
+   leave two thirds of a well empty. The stripe closes it above; a hairline
+   closes it below, so a row cut off there reads as one to scroll to. */
 .body {
   max-height: 420px;
+  margin-top: 1px;
   overflow: auto;
-  border: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 /* The head stays put while the rows scroll under it -- sticky against .body,
-   which is this list's scroll container. The rule under it has to be an inset
-   shadow: in a collapsed table the border belongs to the table, so it scrolls
-   away and leaves the stuck head sitting edgeless on the rows. */
+   which is this list's scroll container. Its rules have to be inset shadows:
+   in a collapsed table the border belongs to the table, so it scrolls away
+   and leaves the stuck head sitting edgeless on the rows. */
 .table th {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 8px 12px;
+  padding: 5px 8px;
   background: var(--surface-muted);
-  box-shadow: inset 0 -1px 0 var(--border-strong);
-  color: var(--text-muted);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
+  box-shadow:
+    inset 0 -1px 0 var(--border),
+    inset -1px 0 0 var(--border);
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
   text-transform: uppercase;
   text-align: left;
   white-space: nowrap;
 }
 
+.table th:last-child {
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
 .table td {
-  padding: 9px 12px;
+  padding: 4px 8px;
+  border-right: 1px solid var(--border);
   vertical-align: middle;
 }
 
@@ -70,13 +91,14 @@
 }
 
 .row:hover {
-  background: var(--accent-soft);
+  background: var(--head);
 }
 
 /* No divider between an open row and its alignments: the row opens straight
    into them, and the detail's own bottom border closes the pair. */
 .row[data-open="true"] {
   border-bottom-color: transparent;
+  background: var(--accent-soft);
 }
 
 .detailRow {
@@ -96,7 +118,7 @@
    the width -- which is what it needs, being a picture of the chain. */
 .table th:first-child,
 .table td:first-child {
-  padding-left: 14px;
+  padding-left: 10px;
   width: 34%;
 }
 
@@ -107,7 +129,8 @@
 
 .table th:last-child,
 .table td:last-child {
-  padding-right: 14px;
+  padding-right: 8px;
+  border-right: 0;
 }
 
 /* The alignments run the full width of the list. This cell spans every column,
@@ -124,6 +147,14 @@
   text-align: right;
 }
 
+.table td.num {
+  font-size: 11.5px;
+}
+
+.table th.num {
+  text-align: right;
+}
+
 .dim {
   color: var(--text-muted);
 }
@@ -132,7 +163,7 @@
    protein, below 25% it says little on its own. Same three colours the dialog
    uses, so one number does not change meaning between the two views. */
 .num[data-grade] {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .num[data-grade="good"] {
@@ -151,7 +182,7 @@
 .protein {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -160,14 +191,29 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border: none;
   border-radius: var(--radius-sm);
   background: none;
   cursor: pointer;
   color: var(--text-muted);
   transition: transform 120ms ease;
+}
+
+.expander svg {
+  width: 10px;
+  height: 10px;
+}
+
+.expander:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.expander:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .row[data-open="true"] .expander {
@@ -180,12 +226,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   overflow: hidden;
   border-radius: var(--radius-sm);
   background: var(--surface-muted);
-  color: var(--text-muted);
+  color: var(--text-faint);
+}
+
+.thumb svg {
+  width: 16px;
+  height: 16px;
 }
 
 .thumb img {
@@ -212,14 +263,20 @@
 .name:hover {
   color: var(--accent-hover);
   text-decoration: underline;
-  text-underline-offset: 3px;
+  text-underline-offset: 2px;
+}
+
+.name:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--ring);
 }
 
 .sub {
   display: block;
-  margin-top: 1px;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.3;
 }
 
 .organism {
@@ -234,16 +291,16 @@
   display: block;
   width: 100%;
   min-width: 120px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--surface-muted);
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--border);
 }
 
 .spanBar i {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   opacity: 0.6;
 }
@@ -258,8 +315,8 @@
 
 .spanText {
   display: block;
-  margin-top: 3px;
+  margin-top: 2px;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
 }

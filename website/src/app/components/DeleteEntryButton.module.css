@@ -1,13 +1,15 @@
 /* Sits under the rail's "Edit entry" link and matches its size, in the danger
    colour, so it reads as part of the same short list of actions. */
 .delete {
-  padding: 10px 8px 0;
+  padding: 8px 10px 0;
   border: none;
   background: none;
   color: var(--danger-fg);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
@@ -19,10 +21,9 @@
 }
 
 .confirm {
-  margin: 10px 8px 0;
-  padding: 8px 10px;
-  border: 1px solid var(--danger-border);
-  border-radius: var(--radius);
+  margin: 8px 8px 0;
+  padding: 6px 8px;
+  box-shadow: inset 2px 0 0 var(--danger-fg);
   background: var(--danger-bg);
   font-size: 12px;
 }
@@ -39,11 +40,14 @@
 
 .confirmDelete,
 .cancel {
-  padding: 4px 10px;
+  height: 22px;
+  padding: 0 8px;
   border-radius: var(--radius);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   cursor: pointer;
 }
 

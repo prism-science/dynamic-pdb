@@ -3,26 +3,29 @@
 /* The primary action wherever a model is shown: opening the structure is what
    people came for. So it is the one filled accent button on the screen, with
    Download and Pipeline outlined beside it — hierarchy stated rather than
-   implied. It used to be filled with --surface-muted, which next to two white
-   buttons read as a pressed state on the least important control. */
+   implied. */
 .structureThumb {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  height: 40px;
-  padding: 0 12px;
+  height: var(--control-height);
+  padding: 0 10px;
   border: 1px solid var(--accent);
   border-radius: var(--radius);
   background: var(--accent);
   color: #fff;
-  font-weight: 600;
   cursor: pointer;
   transition:
     border-color 120ms ease,
     background 120ms ease,
     color 120ms ease;
+}
+
+.structureThumb svg {
+  width: 13px;
+  height: 13px;
 }
 
 .structureThumb:hover {
@@ -32,13 +35,16 @@
 }
 
 .structureThumb:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .structureThumbLabel {
-  font-size: 13px;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
   font-weight: 600;
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .chartOverlayBackdrop {
@@ -58,10 +64,11 @@
   width: min(var(--dialog-width-wide), 100%);
   max-height: calc(100vh - 64px);
   overflow: auto;
-  padding: 16px 20px 20px;
-  border-radius: 14px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 24px 64px rgba(26, 30, 42, 0.28);
+  box-shadow: var(--shadow-md);
 }
 
 /* A structure takes the whole window: no frame, no padding, the canvas is the
@@ -74,6 +81,7 @@
   max-height: 100%;
   overflow: hidden;
   padding: 0;
+  border: none;
   border-radius: 0;
   box-shadow: none;
 }
@@ -88,16 +96,15 @@
 .structureOverlayCard .chartOverlayHead {
   flex: none;
   margin: 0;
-  padding: 0 0 0 14px;
+  padding: 0 0 0 12px;
   border-bottom: 1px solid var(--dialog-border);
   background: var(--dialog-bg);
 }
 
 .structureOverlayCard .chartOverlayTitle {
-  font-family: "Helvetica Neue", "Segoe UI", Helvetica, "Source Sans Pro", Arial,
-    sans-serif;
-  font-size: 13px;
-  font-weight: 700;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--dialog-fg);
 }
 
@@ -107,32 +114,41 @@
   flex-shrink: 0;
 }
 
-/* Mol*'s square button shape on the tinted strip. Same values as the file
-   preview uses, so both routes into the viewer match. */
+/* The site's small outlined control on the tinted strip. Same values as the
+   file preview uses, so both routes into the viewer match. */
 .structureOverlayCard .download {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
-  margin-right: 10px;
-  padding: 0 9px;
-  border: none;
+  gap: 5px;
+  height: 22px;
+  margin-right: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   background: var(--dialog-field);
-  color: var(--dialog-fg);
-  font-family: "Helvetica Neue", "Segoe UI", Helvetica, "Source Sans Pro", Arial,
-    sans-serif;
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--dialog-fg-muted);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   text-decoration: none;
   transition:
+    border-color 120ms ease,
     background 120ms ease,
     color 120ms ease;
 }
 
 .structureOverlayCard .download:hover {
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--dialog-fg);
+}
+
+.structureOverlayCard .download:focus-visible {
   outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--dialog-ring);
 }
 
 /* Flush to the corner: no inset, no rounding, no border of its own. */
@@ -143,7 +159,7 @@
   border-radius: 0;
   background: none;
   color: var(--dialog-fg-muted);
-  font-size: 20px;
+  font-size: 18px;
 }
 
 .structureOverlayCard .closeButton:hover {
@@ -160,12 +176,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 8px;
 }
 
 .chartOverlayTitle {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -174,17 +190,18 @@
 }
 
 .closeButton {
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   display: grid;
   place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-secondary);
   cursor: pointer;
   font: inherit;
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
   transition:
     background 120ms ease,
@@ -192,8 +209,13 @@
 }
 
 .closeButton:hover {
-  background: var(--surface-muted);
+  background: var(--hover);
   color: var(--text);
+}
+
+.closeButton:focus-visible {
+  outline: none;
+  box-shadow: var(--dialog-ring);
 }
 
 @media (max-width: 720px) {
