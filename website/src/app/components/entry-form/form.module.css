@@ -355,14 +355,14 @@
 .progressTrack {
   flex: 1 1 auto;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-muted);
   overflow: hidden;
 }
 
 .progressFill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   transition: width 140ms ease;
 }
@@ -620,7 +620,7 @@
   gap: 6px;
   height: 24px;
   padding: 0 4px 0 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent-soft);
   color: var(--text-secondary);
   font-size: 12px;
@@ -634,7 +634,7 @@
   width: 16px;
   height: 16px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -672,7 +672,7 @@
   gap: 4px;
   height: 18px;
   padding: 0 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent-soft);
   color: var(--accent-hover);
   font-size: 10px;
@@ -696,7 +696,7 @@
   align-items: center;
   height: 20px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--neutral-bg);
   color: var(--text-secondary);
   font-family: var(--font-mono);
@@ -990,7 +990,7 @@
   align-items: center;
   height: 20px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--l3-soft);
   color: var(--l3);
   font-family: var(--font-mono);
@@ -1003,7 +1003,7 @@
   align-items: center;
   height: 20px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--neutral-bg);
   color: var(--text-secondary);
   font-family: var(--font-mono);
@@ -1128,7 +1128,7 @@
   height: 40px;
   padding: 0 18px;
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: #fff;
   font: inherit;
@@ -1153,7 +1153,7 @@
   height: 40px;
   padding: 0 16px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text-secondary);
   font: inherit;
@@ -1384,7 +1384,7 @@
   gap: 7px;
   padding: 4px 11px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 12px;
@@ -1498,7 +1498,7 @@
   max-width: 100%;
   padding: 3px 4px 3px 4px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-muted);
   color: var(--text-secondary);
   font-size: 12px;
@@ -1512,7 +1512,7 @@
   flex-shrink: 0;
   height: 16px;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--lvl-soft, var(--neutral-bg));
   color: var(--lvl, var(--text-secondary));
   font-family: var(--font-mono);
@@ -1532,7 +1532,7 @@
   width: 16px;
   height: 16px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -1657,7 +1657,7 @@
   height: 22px;
   padding: 0 9px;
   border: 1px dashed var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -1961,7 +1961,7 @@
   align-self: flex-start;
   padding: 2px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface);
 }
 
@@ -1969,7 +1969,7 @@
   height: 26px;
   padding: 0 12px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
@@ -2041,7 +2041,7 @@
   align-self: flex-start;
   padding: 2px 8px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text-secondary);
   font: inherit;

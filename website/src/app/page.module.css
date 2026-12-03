@@ -33,7 +33,7 @@
   width: 100%;
   height: 46px;
   margin-top: 24px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--accent);
   background: var(--accent);
   color: #fff;
