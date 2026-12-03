@@ -1,9 +1,27 @@
 /* Prism brand kit: white, #1A1E2A ink, #5F616B grey, #EAEBF4 tint, and #663BE4
-   purple used *very* sparingly — it is the only saturated colour in the neutral
-   system, reserved for the accent (links, primary buttons, focus rings) and the
-   top data-maturity level. Everything else is a cool grey stepped between the
-   ink and the tint. Status colours stay green/amber/red so approved, pending
-   and rejected remain readable at a glance, but are tuned to the cool base. */
+   purple — the only saturated colour in the neutral system, reserved for the
+   accent (links, the one primary action, focus rings, the tick on a section's
+   title stripe, what is selected) and the top data-maturity level. Everything
+   else is a cool grey stepped between the ink and the tint. Status colours
+   stay green/amber/red so approved, pending and rejected remain readable at a
+   glance, but are tuned to the cool base.
+
+   The look is Harbor Mono (crboost_server, roadmap 51) in this palette:
+
+   - Two voices of type. IBM Plex Mono in small tracked capitals for everything
+     that is a label: field names, column heads, tabs, buttons, badges, section
+     names. IBM Plex Sans for names and prose. Plain Plex Mono for values --
+     identifiers, numbers, symmetry symbols -- which never go to capitals.
+   - Geometry. Corners are 2px, panels carry no drop shadow (only a floating
+     surface -- a menu, a popover, a dialog -- has one), rules are hairlines.
+   - One box deep. A page's ground (--desk) holds its sheets; inside a sheet
+     nothing draws a box again. A section is its title stripe (--head, with the
+     accent tick) and its content, and rows are parted by hairlines. What is a
+     thing of its own keeps its edge: a field, a button, a badge, a picture.
+   - A unit or a count's noun sits a step back from its number (--text-faint).
+
+   The look is these variables: a component names a token and never spells a
+   radius, a shadow or a face of its own. */
 :root {
   --brand-ink: #1a1e2a;
   --brand-grey: #5f616b;
@@ -11,16 +29,27 @@
   --brand-purple: #663be4;
 
   --bg: #ffffff;
+  /* The ground under a page's sheets, on the pages that work like an
+     application (browse, a record). Prose pages stay on --bg. */
+  --desk: #f6f6fa;
   --surface: #ffffff;
-  --surface-muted: #f2f3f8;
-  --border: #eaebf4;
-  --border-strong: #d5d7e4;
+  --surface-muted: #f4f4f9;
+  --border: #e6e7f0;
+  --border-strong: #d0d2e0;
   --text: #1a1e2a;
   --text-secondary: #3d414f;
   --text-muted: #5f616b;
+  --text-faint: #9a9dab;
   --accent: #663be4;
   --accent-hover: #5730c7;
   --accent-soft: #f1edfd;
+  --accent-line: #d9cffa;
+  /* A section's title stripe: pale purple, a hairline under it, the accent
+     tick at its left end. --hover is the tint under the pointer. */
+  --head: #f6f4fd;
+  --head-line: #e4dff5;
+  --head-ink: #2b2648;
+  --hover: #efebfb;
   --success-bg: #e7f6f0;
   --success-fg: #0e7c57;
   --success-border: #b2e2cf;
@@ -78,30 +107,50 @@
   --l3: #663be4;
   --l3-soft: #f1edfd;
 
-  --radius-sm: 6px;
-  --radius: 8px;
-  --radius-lg: 12px;
-  --shadow-xs: 0 1px 0 rgba(26, 30, 42, 0.02);
-  --shadow-sm: 0 1px 2px rgba(26, 30, 42, 0.06);
-  --shadow-md: 0 16px 40px rgba(26, 30, 42, 0.08);
-  --ring: 0 0 0 3px rgba(102, 59, 228, 0.2);
-  --header-height: 56px;
+  --radius-sm: 2px;
+  --radius: 2px;
+  --radius-lg: 3px;
+  /* What used to be a pill or a dot: a chip, a count, a state pip. */
+  --radius-pill: 2px;
+  /* Panels are flat. --shadow-md is the floating surface's and nothing else's. */
+  --shadow-xs: none;
+  --shadow-sm: none;
+  --shadow-md: 0 6px 18px rgba(26, 30, 42, 0.1);
+  --ring: 0 0 0 2px rgba(102, 59, 228, 0.18);
+  --header-height: 48px;
+
+  /* The label voice. A module that sets a label writes these five and
+     `text-transform: uppercase`. */
+  --label-font: var(--font-mono);
+  --label-size: 10px;
+  --label-weight: 500;
+  --label-track: 0.07em;
+  --label-ink: var(--text-muted);
+  /* A control's height: buttons, selects, inputs, segmented switches. */
+  --control-height: 26px;
   /* The width of the record page, which is the widest thing on the site: it
      carries a navigation rail beside the record and needs the room. Every
      other page, the header and the footer measure to the same number so that
      moving between them does not shift the content edges. Prose keeps its own
      narrower measure (min(660px, 100%)) inside this column. */
   --content-max: 1380px;
-  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Inter",
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco,
-    Consolas, "Liberation Mono", "Courier New", monospace;
+  /* The application pages -- browse, a record -- are not read as a column:
+     they are a rail and a sheet, and take the window. The cap only stops a
+     very wide monitor from stretching a row past where the eye can follow it.
+     The header measures to this on those pages, so its edges still meet the
+     page's. */
+  --app-max: 2400px;
+  /* IBM Plex, loaded in layout.tsx (next/font), which sets the two --font-ibm-*
+     names on <html>. */
+  --font-sans: var(--font-ibm-plex-sans), ui-sans-serif, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, Menlo,
+    Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
-  /* The heterogeneity viewer was drawn against IBM Plex and reads these two
-     names, falling back to system fonts when the host leaves them unset --
-     which would put the viewer in a different typeface from the page around
-     it. Pointed at our own stacks instead, so it matches. It already shares
-     the palette: its Tailwind theme copies the tokens above. */
+  /* The heterogeneity viewer reads these two names; pointed at the page's own
+     stacks, so the viewer and the page around it are set in one typeface. It
+     shares the palette and the look too: its Tailwind theme copies the tokens
+     above. */
   --font-plex-sans: var(--font-sans);
   --font-plex-mono: var(--font-mono);
 }
@@ -118,9 +167,11 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* On body, not html: rem stays 16px for whatever measures in it. */
 body {
   display: flex;
   flex-direction: column;
+  font-size: 13px;
 }
 
 *,
@@ -156,4 +207,9 @@ a {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+/* A label whose capitals mean something ("pH") keeps them in the label voice. */
+[data-case="keep"] {
+  text-transform: none !important;
 }
