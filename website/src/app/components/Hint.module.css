@@ -1,0 +1,81 @@
+/* The asterisk: a step back from the label it follows, and no larger. */
+.mark {
+  display: inline-block;
+  margin-left: 2px;
+  padding: 0 2px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1;
+  text-transform: none;
+  vertical-align: top;
+  cursor: help;
+  user-select: none;
+}
+
+.mark:hover,
+.mark:focus-visible {
+  outline: none;
+  color: var(--accent);
+}
+
+/* A floating surface, and the same dark slip the metric scales label a dot
+   with. The note is in parts: the term in the label voice, one sentence on
+   what it is, then a ruled grid of labelled rows. */
+.note {
+  position: fixed;
+  z-index: 200;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 7px 9px;
+  border-radius: var(--radius);
+  background: var(--text);
+  box-shadow: var(--shadow-md);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.title {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.is {
+  display: block;
+  margin-top: 3px;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 9px;
+  row-gap: 2px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.key {
+  color: rgba(255, 255, 255, 0.55);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  line-height: 1.7;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
