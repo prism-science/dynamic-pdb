@@ -17,9 +17,10 @@
   width: min(var(--dialog-width), 100%);
   max-height: calc(100vh - 64px);
   overflow: hidden;
-  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 24px 64px rgba(26, 30, 42, 0.28);
+  box-shadow: var(--shadow-md);
 }
 
 /* A structure is drawn, not read, so it takes the browsing width. */
@@ -37,51 +38,30 @@
   width: 100%;
   height: 100%;
   max-height: 100%;
+  border: none;
   border-radius: 0;
   box-shadow: none;
 }
 
-/* Same tinted bar as every other dialog, just shorter: over a full-bleed canvas
-   the strip has to stay out of the way. It is one step darker than the Mol*
-   chrome directly below it, so the two sit as bar-then-panel rather than as one
-   flat field. */
+/* Same tinted bar as every other dialog, flush to the window's edges: over a
+   full-bleed canvas the strip has to stay out of the way. It is one step darker
+   than the Mol* chrome directly below it, so the two sit as bar-then-panel
+   rather than as one flat field. */
 .cardFull .head {
-  padding: 0 0 0 14px;
+  padding: 0 0 0 12px;
   border-bottom: 1px solid var(--dialog-border);
   background: var(--dialog-bg);
-}
-
-.cardFull .title {
-  font-family: "Helvetica Neue", "Segoe UI", Helvetica, "Source Sans Pro", Arial,
-    sans-serif;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--dialog-fg);
 }
 
 .cardFull .actions {
   gap: 0;
 }
 
-/* Mol*'s square button shape, since it sits on Mol*'s own bar: white fill,
-   accent on hover. */
+/* The same small outlined control the structure viewer's own window puts on
+   this strip, so both routes into the viewer match. */
 .cardFull .download {
-  height: 24px;
-  margin-right: 10px;
-  padding: 0 9px;
-  border: none;
-  border-radius: 0;
-  background: var(--dialog-field);
-  color: var(--dialog-fg);
-  font-family: "Helvetica Neue", "Segoe UI", Helvetica, "Source Sans Pro", Arial,
-    sans-serif;
-  font-size: 12px;
-}
-
-.cardFull .download:hover {
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  outline: none;
+  height: 22px;
+  margin-right: 6px;
 }
 
 /* Flush to the corner: no inset, no rounding, no border of its own. */
@@ -92,7 +72,7 @@
   border-radius: 0;
   background: none;
   color: var(--dialog-fg-muted);
-  font-size: 20px;
+  font-size: 18px;
 }
 
 .cardFull .close:hover {
@@ -106,15 +86,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 14px 20px;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 4px 0 12px;
   border-bottom: 1px solid var(--dialog-border);
   background: var(--dialog-bg);
 }
 
 .title {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--dialog-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -124,26 +105,28 @@
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
-/* White pills on the tinted strip, the same outlined control the app uses on
-   any light surface: hairline border, accent on hover. Copy and Download are
+/* White controls on the tinted strip, the same outlined control the app uses
+   on any light surface: hairline border, tint on hover. Copy and Download are
    drawn identically so they sit level -- and either can be a link or a button
    (metrics have no file to link to), so both carry the font and the cursor a
    button does not inherit on its own. */
 .download,
 .copy {
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--dialog-border);
-  border-radius: 999px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   background: var(--dialog-field);
-  color: var(--dialog-fg);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--dialog-fg-muted);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   cursor: pointer;
   transition:
     border-color 120ms ease,
@@ -154,15 +137,20 @@
 .download {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   text-decoration: none;
+}
+
+.download svg {
+  width: 12px;
+  height: 12px;
 }
 
 .download:hover,
 .copy:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--dialog-fg);
 }
 
 .copy:focus-visible,
@@ -173,17 +161,18 @@
 }
 
 .close {
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   display: grid;
   place-items: center;
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--dialog-fg-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
   transition:
     background 120ms ease,
@@ -202,11 +191,11 @@
 
 .body {
   overflow: auto;
-  padding: 18px 20px 20px;
+  padding: 6px 12px 12px;
 }
 
 .cardWide .body {
-  padding: 16px;
+  padding: 8px;
 }
 
 /* The sequence view brings its own tinted defline band, which has to reach both
@@ -229,6 +218,8 @@
   width: 100%;
   max-height: 70vh;
   object-fit: contain;
+  margin-top: 4px;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-muted);
 }
@@ -245,8 +236,8 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
+  gap: 12px;
+  padding: 5px 0;
   border-top: 1px solid var(--border);
 }
 
@@ -257,9 +248,12 @@
 
 .metricRow dt,
 .factRow dt {
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .metricRow dd,
@@ -267,14 +261,16 @@
   margin: 0;
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .note {
-  margin: 12px 0 0;
+  margin: 6px 0 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {

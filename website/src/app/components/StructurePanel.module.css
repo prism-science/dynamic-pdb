@@ -7,8 +7,8 @@
   min-height: 560px;
   margin: 0;
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: var(--surface-muted);
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12px;
 }

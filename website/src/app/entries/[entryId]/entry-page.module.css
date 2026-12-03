@@ -1,7 +1,7 @@
 .page {
   flex: 1 1 auto;
   width: 100%;
-  padding: 28px 24px 88px;
+  padding: 16px 16px 64px;
   background: var(--bg);
   color: var(--text);
 }
@@ -15,15 +15,23 @@
 /* This page only: its bottom room is spent inside .scopeGrid instead, so that
    the rail's column runs to the end of the document. .page keeps its padding
    for the three other pages that use it. */
+/* The record is laid out as the site's application pages are (globals.css):
+   the desk holds two sheets, the model rail and the record, and inside a sheet
+   nothing draws a box again -- a section is its title stripe and its content. */
 .scopePage {
+  padding-top: 12px;
   padding-bottom: 0;
+  background: var(--desk);
 }
 
 .scope {
   /* The page's top padding, the identity strip, and the space under it. The
      tabs stick directly below this, so the number lives here rather than being
      guessed twice. */
-  --scope-head-height: 96px;
+  --scope-head-height: 60px;
+  /* The record sheet's side padding; a section's title stripe pulls back out
+     through it to run edge to edge. */
+  --sheet-pad: 16px;
 
   /* The room under the record, which has to be spent INSIDE the grid.
      A sticky box holds still only for as long as its container outlasts it,
@@ -36,13 +44,12 @@
      scrolled to the end. .scopePage zeroes the page padding and .scopeBody
      spends it instead, which puts it inside the row and takes the drift to
      nothing. */
-  --scope-foot-height: 88px;
+  --scope-foot-height: 48px;
 
-  /* The site's own measure. This page is the reason it is as wide as it is --
-     it carries a navigation column the others do not -- and the header, the
-     footer and every other page now measure to the same number, so the
-     content edges line up wherever the reader goes. */
-  width: min(var(--content-max), 100%);
+  /* An application page (globals.css): the rail and the record take the
+     window, and the header measures to the same number on this page so the
+     edges still meet. */
+  width: min(var(--app-max), 100%);
   margin: 0 auto;
 }
 
@@ -57,9 +64,9 @@
   z-index: 3;
   box-sizing: border-box;
   height: var(--scope-head-height);
-  margin-top: -28px;
-  padding: 28px 0 18px;
-  background: var(--bg);
+  margin-top: -12px;
+  padding: 12px 0 10px;
+  background: var(--desk);
 }
 
 .scopeHead .identityBar {
@@ -74,12 +81,17 @@
 
 /* Only over the column they change. Sticky right under the name, for the same
    reason the name is sticky. */
+/* The record sheet's title line: flush to the sheet's edges, a hairline under
+   it. */
 .scopeTabs {
   position: sticky;
   top: calc(var(--header-height) + var(--scope-head-height));
   z-index: 2;
-  padding-bottom: 24px;
-  background: var(--bg);
+  margin: 0 calc(-1 * var(--sheet-pad)) 14px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface);
 }
 
 .scopeTabs > nav {
@@ -93,16 +105,22 @@
    needs to hold still over. */
 .scopeGrid {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  /* Wide enough for a model's five figures in columns beside nothing: the
+     rail shows them on every row instead of unfolding over the record. */
+  grid-template-columns: 328px minmax(0, 1fr);
+  column-gap: 12px;
 }
 
-/* Room under the last section so the record can scroll clear of the rail's
-   full-height column rather than ending flush against the fold, plus the
-   page's own bottom room, moved in here off .page -- see --scope-foot-height. */
+/* The record's sheet. The page's own bottom room is this grid item's margin,
+   which is inside the grid row -- see --scope-foot-height -- so the row runs
+   past the sheet's edge and the rail keeps its travel. */
 .scopeBody {
   min-width: 0;
-  padding-left: 30px;
-  padding-bottom: calc(40px + var(--scope-foot-height));
+  margin-bottom: var(--scope-foot-height);
+  padding: 0 var(--sheet-pad) 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 /* The parent record, above the model's own name: the rail says which entry we
@@ -127,8 +145,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .scopeBody {
-    padding-left: 0;
+  .scopeGrid {
+    row-gap: 12px;
   }
 }
 
@@ -163,8 +181,8 @@
 .identityBar {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-bottom: 18px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 .identityThumb {
@@ -172,12 +190,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 50px;
-  height: 50px;
+  width: 38px;
+  height: 38px;
   overflow: hidden;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface-muted);
-  color: var(--text-muted);
+  background: var(--surface);
+  color: var(--text-faint);
 }
 
 a.identityThumb {
@@ -188,6 +207,7 @@ a.identityThumb {
 a.identityThumb:hover,
 a.identityThumb:focus-visible {
   outline: none;
+  border-color: var(--accent);
   box-shadow: var(--ring);
 }
 
@@ -195,10 +215,6 @@ a.identityThumb:focus-visible {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-.identityThumb[data-empty="true"] {
-  border: 1px solid var(--border);
 }
 
 /* Two lines: the model this page is about, and under it the entry the model
@@ -211,10 +227,9 @@ a.identityThumb:focus-visible {
 .identityName {
   min-width: 0;
   margin: 0;
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.25;
-  letter-spacing: -0.012em;
   /* One line, ellipsis, full text in the tooltip -- a model title long enough
      to wrap would push the tabs out from under a head of fixed height. */
   white-space: nowrap;
@@ -226,10 +241,10 @@ a.identityThumb:focus-visible {
    together in one length of monospace they read as a single opaque string, so
    the two are set apart. */
 .identityRef {
-  margin: 3px 0 0;
+  margin: 2px 0 0;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -264,31 +279,36 @@ a.identityThumb:focus-visible {
 }
 
 .scopeSectionHead .contentHeading {
-  margin-bottom: 14px;
+  margin: 0 0 10px;
+  padding: 0;
+  min-height: 0;
+  background: none;
+  box-shadow: none;
+  font-family: var(--font-sans);
   text-transform: none;
   letter-spacing: 0;
-  font-size: 16px;
+  font-size: 14px;
   color: var(--text);
 }
 
 /* Atoms, residues, chains, on the heading's line. Not tiles -- they would
    compete with the evaluation metrics, which are the numbers worth reading. */
 .modelVitals {
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   color: var(--text-muted);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 
 .scopeInfo {
-  margin-top: 22px;
+  margin-top: 12px;
 }
 
 /* The blocks of the overview are separated by space, not by rules: each one
    already carries its own frame, and a divider on top of that is a second
    frame around the same break. */
 .scopeSection {
-  margin-top: 30px;
+  margin-top: 16px;
   padding: 0;
 }
 
@@ -297,7 +317,7 @@ a.identityThumb:focus-visible {
 .tabActions {
   display: flex;
   justify-content: flex-end;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 /* The similarity list was drawn for a 240px rail; under the sequence it keeps
@@ -358,19 +378,19 @@ a.identityThumb:focus-visible {
 }
 
 .lead {
-  margin: 0 0 22px;
-  max-width: 640px;
+  margin: 0 0 12px;
+  max-width: 78ch;
   color: var(--text-secondary);
-  font-size: 15px;
-  line-height: 1.6;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .details {
-  margin: -12px 0 22px;
-  max-width: 640px;
+  margin: -6px 0 12px;
+  max-width: 78ch;
   color: var(--text-muted);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .contentHeading + .details {
@@ -381,7 +401,7 @@ a.identityThumb:focus-visible {
    own borders, so a divider on top of them is a second frame around the same
    break. Space does the separating. */
 .contentSection {
-  padding: 0 0 34px;
+  padding: 0 0 16px;
   scroll-margin-top: calc(var(--header-height) + 20px);
 }
 
@@ -389,13 +409,23 @@ a.identityThumb:focus-visible {
   padding-bottom: 0;
 }
 
+/* A section's title stripe, edge to edge across the sheet. */
 .contentHeading {
-  margin: 0 0 14px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  margin: 0 calc(-1 * var(--sheet-pad, 0px)) 10px;
+  padding: 0 8px 0 10px;
+  background: var(--head);
+  box-shadow:
+    0 1px 0 var(--head-line),
+    inset 2px 0 0 var(--accent);
+  color: var(--head-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--text-secondary);
 }
 
 .contentSectionHead {
@@ -406,10 +436,13 @@ a.identityThumb:focus-visible {
 }
 
 .addModelLink {
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   color: var(--accent-hover);
-  font-size: 13px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -421,12 +454,9 @@ a.identityThumb:focus-visible {
 
 .modelsEmpty {
   margin: 0;
-  padding: 16px;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface-muted);
+  padding: 10px 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 @media (max-width: 820px) {
@@ -469,29 +499,29 @@ a.identityThumb:focus-visible {
 .metricGrid {
   display: flex;
   flex-wrap: wrap;
-  gap: 22px 46px;
+  gap: 12px 32px;
   width: min(720px, 100%);
 }
 
 .metricTile {
-  min-width: 96px;
+  min-width: 84px;
 }
 
 .metricLabel {
-  font-size: 10px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
   text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--text-muted);
+  letter-spacing: var(--label-track);
+  color: var(--label-ink);
 }
 
 .metricValue {
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   font-family: var(--font-mono);
-  font-size: 23px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 500;
   line-height: 1;
-  letter-spacing: -0.015em;
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
@@ -507,7 +537,7 @@ a.identityThumb:focus-visible {
 @media (max-width: 560px) {
 
 .metricGrid {
-    gap: 18px 30px;
+    gap: 12px 24px;
   }
 }
 
@@ -519,7 +549,7 @@ a.identityThumb:focus-visible {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
-  column-gap: 40px;
+  column-gap: 28px;
   width: min(720px, 100%);
 }
 
@@ -533,7 +563,7 @@ a.identityThumb:focus-visible {
 .infoColumn {
   display: grid;
   align-content: start;
-  gap: 12px;
+  gap: 5px;
   margin: 0;
   min-width: 0;
 }
@@ -541,7 +571,7 @@ a.identityThumb:focus-visible {
 @media (max-width: 700px) {
   .infoColumns {
     grid-template-columns: minmax(0, 1fr);
-    row-gap: 12px;
+    row-gap: 5px;
   }
 }
 
@@ -549,30 +579,34 @@ a.identityThumb:focus-visible {
    what lines the rows up, so they need no rules to read as a table. */
 .infoRow {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 10px;
   min-width: 0;
   align-items: baseline;
 }
 
+/* The key column in the label voice; the value in the ink. */
 .infoRow dt {
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.45;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  line-height: 1.6;
+  text-transform: uppercase;
 }
 
 .infoRow dd {
   margin: 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--text);
+  font-size: 12.5px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .infoRow dd[data-format="mono"] {
   font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .factLink {
@@ -610,14 +644,17 @@ a.identityThumb:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
+  height: var(--control-height);
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   text-decoration: none;
   transition:
     border-color 120ms ease,
@@ -636,13 +673,13 @@ a.identityThumb:focus-visible {
    of the flow, so it does not move the page under it. */
 .changeNotice {
   position: fixed;
-  right: 24px;
-  bottom: calc(24px + var(--selection-bar-space, 0px));
+  right: 16px;
+  bottom: calc(16px + var(--selection-bar-space, 0px));
   z-index: 10;
-  max-width: min(360px, calc(100vw - 48px));
+  max-width: min(360px, calc(100vw - 32px));
   margin: 0;
-  padding: 10px 14px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 0.15);
+  padding: 8px 12px;
+  box-shadow: var(--shadow-md);
   border: 1px solid var(--accent);
   border-radius: var(--radius);
   background: var(--accent-soft);
@@ -667,6 +704,6 @@ a.identityThumb:focus-visible {
 
 .altlocEnsembleNote {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-muted);
 }

@@ -121,7 +121,7 @@ export default function LineageFlow({
   return (
     <ReactFlow
       key={shape}
-      className={interactive ? undefined : styles.illustration}
+      className={interactive ? styles.flow : styles.illustration}
       nodes={nodes}
       edges={edges}
       nodeTypes={NODE_TYPES}

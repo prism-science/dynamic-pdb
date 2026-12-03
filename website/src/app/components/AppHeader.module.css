@@ -22,6 +22,12 @@
   margin: 0 auto;
 }
 
+/* On the application pages the bar takes the window with them; those pages
+   pad their sides by 16px. */
+.inner[data-wide="true"] {
+  width: min(var(--app-max), calc(100% - 32px));
+}
+
 /* Follows the page, which drops to 14px side padding at this width. */
 @media (max-width: 720px) {
   .inner {
@@ -45,9 +51,12 @@
 .nav {
   display: flex;
   align-items: center;
-  gap: 18px;
-  font-size: 13px;
-  font-weight: 500;
+  gap: 16px;
+  font-family: var(--label-font);
+  font-size: 10.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .navLink {
@@ -70,6 +79,53 @@
   }
 }
 
+/* The site notice: amber, because it is a caution, and small, because it is
+   read once. A mark and a line of the label voice on the bar itself. */
+.notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 8px;
+  height: 22px;
+  border: 1px solid rgba(255, 201, 60, 0.45);
+  border-radius: var(--radius);
+  background: rgba(255, 201, 60, 0.1);
+  color: #ffd76a;
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.noticeMark {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: #ffc93c;
+}
+
+.noticeRest {
+  color: rgba(255, 215, 106, 0.75);
+}
+
+/* The second half goes first when the bar runs short, then the notice's own
+   words: the mark and the title are what is left. */
+@media (max-width: 1180px) {
+  .noticeRest {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .notice {
+    display: none;
+  }
+}
+
 .brand {
   flex-shrink: 0;
   display: inline-flex;
@@ -88,9 +144,9 @@
   display: flex;
   align-items: center;
   width: 190px;
-  height: 34px;
+  height: 28px;
   border: 1px solid var(--header-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--header-field);
   transition:
     width 170ms ease,
@@ -142,7 +198,7 @@
   display: grid;
   place-items: center;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--header-fg-muted);
   cursor: pointer;
@@ -164,7 +220,7 @@
   display: grid;
   place-items: center;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   color: var(--header-fg-muted);
   cursor: pointer;
@@ -234,7 +290,7 @@
   height: 34px;
   padding: 0 14px 0 11px;
   border: 1px solid var(--header-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--header-field);
   color: var(--header-fg);
   font-size: 13px;
@@ -418,7 +474,7 @@
   width: 26px;
   height: 26px;
   flex-shrink: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: #fff;
   font-size: 12px;
@@ -442,7 +498,7 @@
   height: 34px;
   padding: 0 14px;
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: #fff;
   font: inherit;
@@ -552,7 +608,7 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: #fff;
   font-size: 10px;
@@ -656,7 +712,7 @@
   letter-spacing: 0.03em;
   color: var(--text-muted);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 1px 7px;
 }
 
@@ -692,7 +748,7 @@
   width: 7px;
   height: 7px;
   margin-left: auto;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
 }
 

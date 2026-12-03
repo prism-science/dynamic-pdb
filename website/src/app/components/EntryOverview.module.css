@@ -7,16 +7,15 @@
 }
 
 /* The PDB obsoleted this entry. A warning, not an error: the record is still valid history. */
+/* A tint and a tick, no box. */
 .obsolete {
-  margin: 0 0 20px;
-  padding: 8px 12px;
-  border: 1px solid var(--warning-border);
-  border-left: 3px solid var(--warning-fg);
-  border-radius: var(--radius);
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  box-shadow: inset 2px 0 0 var(--warning-fg);
   background: var(--warning-bg);
   color: var(--warning-fg);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 .obsolete a {
@@ -30,8 +29,8 @@
    frame would only be showing a larger blur. */
 .head {
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
-  gap: 28px;
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 16px;
   align-items: start;
 }
 
@@ -47,8 +46,9 @@
   aspect-ratio: 1 / 1;
   overflow: hidden;
   border: 1px solid var(--border);
-  background: var(--surface-muted);
-  color: var(--text-muted);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-faint);
 }
 
 a.shot {
@@ -77,26 +77,25 @@ a.shot:focus-visible {
    model's, and because it is the thing that changes when the rail changes. */
 .title {
   margin: 0;
-  font-size: 19px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.3;
-  letter-spacing: -0.014em;
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .subtitle {
-  margin: 5px 0 0;
+  margin: 2px 0 0;
   color: var(--text-muted);
-  font-size: 13.5px;
+  font-size: 12.5px;
 }
 
 .details {
-  margin: 14px 0 0;
-  max-width: 78ch;
+  margin: 8px 0 0;
+  max-width: 86ch;
   color: var(--text-secondary);
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 /* Two columns of plain labelled fields. No headings over them -- the labels
@@ -105,31 +104,40 @@ a.shot:focus-visible {
 .facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 44px;
-  row-gap: 18px;
-  margin-top: 22px;
+  column-gap: 28px;
+  row-gap: 5px;
+  margin-top: 12px;
 }
 
+/* A section is its title stripe and its content: no rule above it, the stripe
+   is the break. */
 .section {
-  margin-top: 32px;
-  padding-top: 26px;
-  border-top: 1px solid var(--border);
+  margin-top: 18px;
 }
 
 .sectionHint {
-  margin: -6px 0 12px;
+  margin: -4px 0 8px;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
 }
 
+/* The stripe runs edge to edge across the record's sheet. */
 .heading {
-  margin: 0 0 12px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  margin: 0 calc(-1 * var(--sheet-pad, 0px)) 10px;
+  padding: 0 8px 0 10px;
+  background: var(--head);
+  box-shadow:
+    0 1px 0 var(--head-line),
+    inset 2px 0 0 var(--accent);
+  color: var(--head-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--text-muted);
 }
 
 @media (max-width: 860px) {
@@ -138,7 +146,7 @@ a.shot:focus-visible {
   }
 
   .shot {
-    max-width: 236px;
+    max-width: 176px;
   }
 
   .facts {

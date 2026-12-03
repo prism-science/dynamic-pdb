@@ -18,62 +18,76 @@
    to survive a change to our own palette. Lilac stays where they have nothing
    to align to. */
 
+/* No frame of its own: the sheet it sits in is the box. */
 .panel {
-  border: 1px solid var(--border);
+  min-width: 0;
 }
 
-/* The chain picker and what the chain is, on one band above the viewer. */
+/* The panel's title line: the chain picker, what the chain is, and the zoom.
+   The pixel under it is left to the stripe's own hairline. */
 .head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 2px 10px;
   flex-wrap: wrap;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-muted);
+  min-height: 26px;
+  margin-bottom: 1px;
+  padding: 2px 8px 2px 10px;
+  background: var(--head);
+  box-shadow:
+    0 1px 0 var(--head-line),
+    inset 2px 0 0 var(--accent);
+  color: var(--head-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .chainField {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .chainCaption {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  font-weight: 700;
+  color: var(--head-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 /* Sized by its line box with real padding on the right: the platform arrow
    would otherwise paint over the value, and a fixed height clips the glyphs.
-   Same reasoning as the form select, one step shorter. */
+   Same reasoning as the form select, at the size of an inline control. */
 .chainSelect {
   box-sizing: border-box;
-  min-width: 82px;
-  height: 28px;
-  padding: 0 28px 0 10px;
+  min-width: 64px;
+  height: 22px;
+  padding: 0 22px 0 7px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   background-color: var(--surface);
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%235f616b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%235f616b' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 9px center;
+  background-position: right 7px center;
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 600;
-  line-height: 26px;
+  letter-spacing: 0;
+  line-height: 20px;
+  text-transform: none;
   appearance: none;
   -webkit-appearance: none;
   cursor: pointer;
 }
 
 .chainSelect:hover {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
 }
 
 .chainSelect:focus-visible {
@@ -82,61 +96,87 @@
   box-shadow: var(--ring);
 }
 
+/* Names, so they leave the stripe's capitals for the page's own face. */
 .molecule {
   color: var(--text);
-  font-size: 13.5px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .organism {
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
   font-style: italic;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 /* Pushed to the right edge: these measure the ruler below, not the name. */
 .headEnd {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   margin-left: auto;
 }
 
 .length {
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
+/* Segmented: the three buttons joined on one hairline. */
 .zoom {
   display: inline-flex;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--surface);
 }
 
 .zoomButton {
-  min-width: 28px;
-  height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-left: 1px solid var(--border-strong);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  min-width: 22px;
+  height: 22px;
+  margin-left: -1px;
+  padding: 0 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
   line-height: 1;
+  text-transform: uppercase;
   cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
 }
 
 .zoomButton:first-child {
-  border-left: 0;
+  margin-left: 0;
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.zoomButton:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+/* The minus and the plus are glyphs, not words. */
+.zoomButton:first-child,
+.zoomButton:last-child {
+  font-size: 13px;
+  letter-spacing: 0;
 }
 
 .zoomButton:hover:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .zoomButton:disabled {
@@ -145,9 +185,18 @@
 }
 
 .zoomButton[data-active="true"] {
+  position: relative;
+  z-index: 1;
+  border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-hover);
-  font-weight: 700;
+}
+
+.zoomButton:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 /* The scrollport. No horizontal padding of its own: the row label sticks to
@@ -157,7 +206,7 @@
    gesture must reach the handler rather than being turned into a page zoom
    first: hence touch-action, and preventDefault in the listener. */
 .viewer {
-  padding: 14px 0 16px;
+  padding: 0 0 8px;
   overflow-x: auto;
   touch-action: pan-x pan-y;
   overscroll-behavior-x: contain;
@@ -215,14 +264,25 @@
   align-items: center;
 }
 
-/* The air under the ruler belongs to the ruler's own row rather than sitting
-   between two rows as a margin. The row labels tile the left column with no
-   seam that way, and the held column -- which runs the height of the board --
-   has nothing to show through: a margin here put a six-pixel band of it
-   straight across the row names. */
+/* Rows are ruled, not spaced: a hairline under each, drawn inside the row so
+   the rows tile with no seam. The row labels tile the left column the same
+   way, and the held column -- which runs the height of the board -- has
+   nothing to show through: a margin between rows put a band of it straight
+   across the row names. */
+.ruler,
+.row {
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+
+/* The board's head row, on the raised ground. Its axis sits on the rule. */
 .ruler {
   height: 24px;
-  align-items: start;
+  align-items: end;
+  background: var(--surface-muted);
+}
+
+.ruler .rowLabel {
+  background: var(--surface-muted);
 }
 
 .rulerTrack {
@@ -238,17 +298,18 @@
   bottom: 4px;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-variant-numeric: tabular-nums;
   transform: translateX(-50%);
 }
 
+/* The mark runs from the number down to the axis. */
 .tick::after,
 .tickStart::after,
 .tickEnd::after {
   content: "";
   position: absolute;
-  bottom: 0;
+  bottom: -4px;
   left: 50%;
   width: 1px;
   height: 4px;
@@ -275,10 +336,12 @@
 }
 
 .row {
-  min-height: 24px;
+  min-height: 22px;
 }
 
-/* The row's name and nothing else, on one line, as RCSB writes it.
+/* The row's name and nothing else, on one line, as RCSB writes it, set from
+   the gutter's left edge. The gutter's right edge is a hairline, and the label
+   draws the row's rule across its own ground.
 
    Sticky, with a ground of its own: the labels are the only thing on the row
    that must not scroll away from the residues they name. */
@@ -288,16 +351,18 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   box-sizing: border-box;
   height: 100%;
-  padding: 0 14px 0 16px;
+  padding: 0 8px 0 10px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   background: var(--surface);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
+  color: var(--label-ink);
+  font-family: var(--label-font);
   font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
   text-transform: uppercase;
   white-space: nowrap;
   /* A row named after a model can be named after a long one, and the label
@@ -312,7 +377,7 @@
    between goes. */
 .rowLabel[data-tall="true"] {
   white-space: normal;
-  text-align: right;
+  text-align: left;
   line-height: 1.45;
 }
 
@@ -332,13 +397,13 @@
 
 /* The row that draws a quantity rather than a presence. Tall because it is a
    chart: at twelve pixels a profile is a texture, and the number its height
-   stands for has nowhere to go. */
+   stands for has nowhere to go. No frame: its top is the lane's own line, its
+   left the gutter's, and its baseline the row's rule, a pixel under it. */
 .rowTrack[data-tall="true"] {
   height: 104px;
   margin-top: 6px;
+  margin-bottom: 1px;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-right: none;
 }
 
 .laneTop,
@@ -479,11 +544,14 @@
 }
 
 /* Why the board is empty, on the models whose coordinates these rows cannot
-   be read from. The only line of prose left over the board. */
+   be read from. The only line of prose left over the board: a status line
+   between the title and the ruler. */
 .method {
-  margin: 0 0 8px;
+  margin: 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
 }
@@ -591,7 +659,6 @@
   font-weight: 600;
   line-height: 1;
   text-align: center;
-  text-transform: uppercase;
   cursor: default;
 }
 
@@ -618,7 +685,7 @@
   width: var(--dot);
   height: var(--dot);
   margin: 0 auto;
-  border-radius: 50%;
+  border-radius: var(--radius-pill);
   background: var(--text-secondary);
   opacity: 0.8;
 }
@@ -635,6 +702,6 @@
 }
 
 .residue:hover {
-  background: var(--accent-soft);
+  background: var(--hover);
   color: var(--accent-hover);
 }

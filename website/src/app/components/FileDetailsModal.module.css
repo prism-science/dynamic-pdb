@@ -22,25 +22,28 @@
   width: min(var(--dialog-width), 100%);
   max-height: calc(100vh - 64px);
   overflow: hidden;
-  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: 0 24px 64px rgba(26, 30, 42, 0.28);
+  box-shadow: var(--shadow-md);
 }
 
 .head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px 14px 20px;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 4px 0 12px;
   border-bottom: 1px solid var(--dialog-border);
   background: var(--dialog-bg);
 }
 
+/* A file name: a value, so the mono and no capitals. */
 .title {
   font-family: var(--font-mono);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--dialog-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -50,27 +53,29 @@
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
-/* White pills on the tinted strip, the same outlined control the preview
-   dialog puts there: hairline border, accent on hover. View and Download are
+/* White controls on the tinted strip, the same outlined control the preview
+   dialog puts there: hairline border, tint on hover. View and Download are
    drawn identically so they sit level -- neither is the thing to do with a
    file, that depends on what the reader came for. */
 .action {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--dialog-border);
-  border-radius: 999px;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
   background: var(--dialog-field);
-  color: var(--dialog-fg);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--dialog-fg-muted);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   text-decoration: none;
   cursor: pointer;
   transition:
@@ -79,10 +84,15 @@
     background 120ms ease;
 }
 
+.action svg {
+  width: 12px;
+  height: 12px;
+}
+
 .action:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--dialog-fg);
 }
 
 .action:focus-visible {
@@ -93,17 +103,18 @@
 
 .close {
   flex-shrink: 0;
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   display: grid;
   place-items: center;
+  padding: 0;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--dialog-fg-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
   transition:
     background 120ms ease,
@@ -123,9 +134,8 @@
 .body {
   display: flex;
   flex-direction: column;
-  gap: 18px;
   overflow: auto;
-  padding: 18px 20px 20px;
+  padding: 6px 12px 12px;
 }
 
 .facts {
@@ -138,75 +148,76 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
+  gap: 12px;
+  padding: 5px 0;
   border-top: 1px solid var(--border);
 }
 
 .factRow:first-child {
   border-top: 0;
-  padding-top: 0;
 }
 
 .factRow dt {
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.factRow dd,
-.checksumValue {
-  font-size: 13px;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .factRow dd {
   margin: 0;
   color: var(--text);
   font-family: var(--font-mono);
+  font-size: 12px;
   font-weight: 500;
   text-align: right;
 }
 
 .absent {
-  color: var(--text-muted);
+  color: var(--text-faint);
   font-weight: 500;
 }
 
+/* The next row of the list, not a card in it: a hairline, its label and the
+   copy button on one line, and the digest in a well under them. */
 .checksum {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 13px 15px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-muted);
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
 }
 
 .checksumHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .checksumKey {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
 }
 
 .copy {
-  height: 26px;
-  padding: 0 11px;
+  height: 22px;
+  padding: 0 8px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
   cursor: pointer;
   transition:
     border-color 120ms ease,
@@ -215,9 +226,9 @@
 }
 
 .copy:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  border-color: var(--accent-line);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .copy:focus-visible {
@@ -229,9 +240,15 @@
 /* Wraps rather than scrolls: a digest that has to be dragged sideways cannot be
    compared by eye against the one in a terminal. */
 .checksumValue {
+  display: block;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
   color: var(--text);
   font-family: var(--font-mono);
-  line-height: 1.55;
+  font-size: 11.5px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 

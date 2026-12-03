@@ -54,7 +54,9 @@ function Facts({ block }: { block: ExperimentFacts }) {
       <dl className={styles.facts}>
         {block.facts.map((item) => (
           <div className={styles.row} key={item.label}>
-            <dt>{item.label}</dt>
+            <dt data-case={item.label === "pH" ? "keep" : undefined}>
+              {item.label}
+            </dt>
             <dd
               data-mono={item.mono ? "true" : undefined}
               data-wrap={item.wrap ? "true" : undefined}
