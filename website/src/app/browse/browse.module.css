@@ -1,8 +1,13 @@
+/* The browse page in the site's look (globals.css): the desk holds the filter
+   panel and one sheet, the list. Inside the sheet nothing draws a box again:
+   an entry is a row, a hairline apart from the next; labels, column heads and
+   controls speak in the mono capitals. */
+
 .page {
   flex: 1 1 auto;
   width: 100%;
-  padding: 42px 24px 80px;
-  background: var(--bg);
+  padding: 12px 16px 48px;
+  background: var(--desk);
   color: var(--text);
 }
 
@@ -11,16 +16,16 @@
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
   align-items: start;
-  gap: 28px;
-  width: min(var(--content-max), 100%);
+  gap: 12px;
+  width: min(var(--app-max), 100%);
   margin: 0 auto;
 }
 
 .filters {
   position: sticky;
-  top: calc(var(--header-height, 56px) + 16px);
+  top: calc(var(--header-height, 56px) + 12px);
   /* Ends above the download bar, so its last controls (Apply filters) are never under it. */
-  max-height: calc(100vh - var(--header-height, 56px) - 32px - var(--selection-bar-space, 0px));
+  max-height: calc(100vh - var(--header-height, 56px) - 24px - var(--selection-bar-space, 0px));
   overflow-y: auto;
 }
 
@@ -30,19 +35,594 @@
 
 .textQueryNote,
 .downloadHint {
-  margin: 0 0 16px;
-  padding: 10px 14px;
+  margin: 0 0 8px;
+  padding: 6px 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--surface-muted);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: 12.5px;
 }
+
+/* Shown once after the Delete entry action lands here; same toast as the entry
+   page's "waiting for review" notice. */
+.deletedNotice {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + var(--selection-bar-space, 0px));
+  z-index: 10;
+  max-width: min(360px, calc(100vw - 32px));
+  margin: 0;
+  padding: 8px 12px;
+  box-shadow: var(--shadow-md);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------- */
+/* The entry list: one sheet, its title line, then a layout                 */
+/* ---------------------------------------------------------------------- */
+
+.sheet {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+/* Not pinned: a download menu opens upwards from its entry, and a bar stuck
+   above the first rows would cover it. */
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 4px 8px 4px 12px;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface);
+}
+
+.listTitle {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label-ink);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* The reader's own words keep their case. */
+.listQuery {
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.views {
+  display: inline-flex;
+}
+
+.viewButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-height);
+  margin-left: -1px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-family: var(--label-font);
+  font-size: var(--label-size);
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.viewButton:first-child {
+  margin-left: 0;
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.viewButton:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.viewButton:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.viewButton[data-active="true"] {
+  position: relative;
+  z-index: 1;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.viewButton:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Shared by the three layouts                                              */
+/* ---------------------------------------------------------------------- */
+
+/* A short fact about an entry: a tag, a thing of its own, so it keeps its
+   edge. */
+.fact {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.fact[data-mono="true"] {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.cardThumb img,
+.tileThumb img,
+.tableThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Cards: rows of the sheet                                                 */
+/* ---------------------------------------------------------------------- */
+
+.cards {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cards > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.card {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--text);
+  text-decoration: none;
+  transition: background 120ms ease;
+}
+
+.card:hover {
+  background: var(--head);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.card:focus-visible,
+.tile:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent), var(--ring);
+}
+
+.cardThumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-faint);
+}
+
+.cardThumb img {
+  object-fit: contain;
+}
+
+.cardBody {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cardName {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.cardId {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.cardTitle {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cardFacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.cardDate {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+/* The model a PDB ID search selected; the entry's link opens it. */
+.cardMatch {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Table: fully ruled, the head row on the raised ground                    */
+/* ---------------------------------------------------------------------- */
+
+/* Fixed layout so the title column takes whatever the others leave and
+   truncates, instead of the widest title deciding every column's width. */
+.table {
+  width: 100%;
+  min-width: 960px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th {
+  padding: 5px 8px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--label-ink);
+  text-align: left;
+  font-family: var(--label-font);
+  font-size: 9.5px;
+  font-weight: var(--label-weight);
+  letter-spacing: var(--label-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.table td {
+  height: 30px;
+  padding: 0 8px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.table th:last-child,
+.table td:last-child {
+  border-right: none;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.colThumb {
+  width: 38px;
+}
+
+.table td.colThumb {
+  padding: 0 5px;
+}
+
+.colEntry {
+  width: 84px;
+}
+
+.colMethod {
+  width: 78px;
+}
+
+.colNumber {
+  width: 68px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th.colNumber {
+  text-align: right;
+}
+
+/* Wide enough for its head; the figures stay right-aligned (colNumber). */
+.colResolution {
+  width: 112px;
+}
+
+.colSpaceGroup {
+  width: 104px;
+}
+
+.colLigands {
+  width: 136px;
+}
+
+.colDate {
+  width: 100px;
+}
+
+.table td.colDate {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.tableThumb {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text-faint);
+}
+
+.tableThumb svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.tableTitle {
+  color: var(--text);
+}
+
+/* The row is the target; the anchor in the Entry cell is stretched over it,
+   as on the landing page's depositions table. */
+.tableRow {
+  position: relative;
+}
+
+.tableRow:hover,
+.tableRow:focus-within {
+  background: var(--head);
+}
+
+.rowLink {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tableRow:hover .rowLink {
+  color: var(--accent-hover);
+}
+
+.rowLink::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.rowLink:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--ring);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Tiles                                                                    */
+/* ---------------------------------------------------------------------- */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  list-style: none;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 120ms ease;
+}
+
+.tile:hover {
+  border-color: var(--accent);
+}
+
+.tileThumb {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-faint);
+}
+
+.tileBody {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px 8px;
+}
+
+.tileName {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.tileTitle {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tileFacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* "Select" for download, beside each entry's link                          */
+/* ---------------------------------------------------------------------- */
+
+/* The menu is the download panel's own component and positions itself in the
+   bottom right corner of the nearest positioned box (data-entry-select is its
+   hook). A card and a tile are that box and keep the corner free for it; a
+   table row gives it a cell instead. */
+.cardItem,
+.tileItem {
+  position: relative;
+}
+
+.card[data-selectable="true"] .cardFacts {
+  padding-right: 132px;
+}
+
+.cardItem [data-entry-select] {
+  right: 12px;
+  bottom: 8px;
+}
+
+.tile[data-selectable="true"] .tileBody {
+  padding-bottom: 40px;
+}
+
+.tileItem [data-entry-select] {
+  right: 8px;
+  bottom: 8px;
+}
+
+.colSelect {
+  width: 124px;
+}
+
+/* Above the row's stretched link, and not clipped like the other cells: the
+   menu opens over the rows above. */
+.table td.colSelect {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+}
+
+.colSelect [data-entry-select] {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  display: inline-block;
+}
+
+.colSelect [data-entry-select] > button {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Empty and loading                                                        */
+/* ---------------------------------------------------------------------- */
+
+.empty {
+  margin: 0;
+  padding: 36px 16px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.loadSentinel {
+  display: flex;
+  justify-content: center;
+  min-height: 1px;
+  padding: 8px 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Responsive                                                               */
+/* ---------------------------------------------------------------------- */
 
 @media (max-width: 960px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
   }
 
   .filters {
@@ -52,27 +632,29 @@
   }
 }
 
-@media (max-width: 720px) {
-  .page {
-    padding: 24px 14px 64px;
+/* Below its minimum width the table scrolls sideways; wider than that nothing
+   clips it, so a row's download menu can open over the rows above. */
+@media (max-width: 1320px) {
+  .tableWrap {
+    overflow-x: auto;
   }
 }
 
-/* Shown once after the Delete entry action lands here; same toast as the entry
-   page's "waiting for review" notice. */
-.deletedNotice {
-  position: fixed;
-  right: 24px;
-  bottom: calc(24px + var(--selection-bar-space, 0px));
-  z-index: 10;
-  max-width: min(360px, calc(100vw - 48px));
-  margin: 0;
-  padding: 10px 14px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 0.15);
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  font-size: 13px;
-  font-weight: 600;
+@media (max-width: 720px) {
+  .page {
+    padding: 10px 10px 40px;
+  }
+
+  .card {
+    gap: 10px;
+  }
+
+  .cardThumb {
+    width: 56px;
+    height: 56px;
+  }
+
+  .viewLabel {
+    display: none;
+  }
 }

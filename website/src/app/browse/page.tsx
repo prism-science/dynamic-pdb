@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import Link from "next/link";
 
 import {
@@ -13,6 +14,7 @@ import { getApiBaseUrl } from "@/lib/api/baseUrl";
 import { bulkDownloadAvailable } from "@/lib/api/downloads";
 import { getAuthSession } from "@/lib/auth/session";
 import { canDeleteEntries } from "@/lib/auth/permissions";
+import { BROWSE_VIEW_COOKIE, type BrowseView, parseBrowseView, toBrowseItem } from "@/lib/browse-items";
 import {
   browseSearchHref,
   modelSearchApiUrl,
@@ -21,7 +23,6 @@ import {
   type ModelSearchCriteria,
   type SearchFailure,
 } from "@/lib/model-search";
-import EntriesBrowser from "@/app/components/EntriesBrowser";
 import DownloadSelectionProvider from "@/app/components/download-selection/DownloadSelectionProvider";
 import SelectionBar from "@/app/components/download-selection/SelectionBar";
 import SearchTracker, { ModelSearchTracker } from "@/app/components/SearchTracker";
@@ -31,6 +32,7 @@ import SearchErrorNotice from "@/app/components/model-search/SearchErrorNotice";
 
 import styles from "./browse.module.css";
 import { ENTRY_DELETED_PARAM, entryDeletedNotice } from "./deletedNotice";
+import EntryList from "./EntryList";
 
 export const dynamic = "force-dynamic";
 
@@ -45,8 +47,9 @@ type BrowseProps = {
 /**
  * Every protein in the registry, and the model search.
  *
- * Without a filter in the URL this is the list of entries it has always been,
- * which the header's text search also lands on. With one, it is the model
+ * Without a filter in the URL this is the list of entries, which the header's
+ * text search also lands on, in the layout the reader last chose (cards, table
+ * or grid). With one, it is the model
  * search: one row per model, labelled with its entry, for exactly the filters
  * in the URL (GET /v1/models with the same query string), so a shared URL
  * restores the search. Anyone may filter by review flags; searches run as the
@@ -67,6 +70,7 @@ export default async function Browse({ searchParams }: BrowseProps) {
       ? firstQueryValue(resolvedSearchParams[ENTRY_DELETED_PARAM])
       : undefined;
   const criteria = readModelSearch(resolvedSearchParams);
+  const view = parseBrowseView((await cookies()).get(BROWSE_VIEW_COOKIE)?.value);
   const bulkDownload = await bulkDownloadAvailable();
 
   const page = (
@@ -97,7 +101,7 @@ export default async function Browse({ searchParams }: BrowseProps) {
                   To download models, use Select on an entry, or pick a filter to select many at once.
                 </p>
               ) : null}
-              <Entries token={session?.token} query={query} selectable={bulkDownload} />
+              <Entries token={session?.token} query={query} selectable={bulkDownload} view={view} />
             </>
           )}
         </section>
@@ -108,16 +112,27 @@ export default async function Browse({ searchParams }: BrowseProps) {
   return bulkDownload ? <DownloadSelectionProvider>{page}</DownloadSelectionProvider> : page;
 }
 
-async function Entries({ token, query, selectable }: { token?: string; query: string; selectable: boolean }) {
+async function Entries({
+  token,
+  query,
+  selectable,
+  view,
+}: {
+  token?: string;
+  query: string;
+  selectable: boolean;
+  view: BrowseView;
+}) {
   const firstPage = await loadEntries(token, query);
   return (
     <>
-      <EntriesBrowser
-        entries={firstPage.items}
+      {/* Only the fields the layouts draw travel to the browser, not the whole entry. */}
+      <EntryList
+        items={firstPage.items.map(toBrowseItem)}
         nextCursor={firstPage.nextCursor}
-        canCreate={false}
         query={query}
         selectable={selectable}
+        initialView={view}
       />
       <SearchTracker query={query} results={firstPage.items.length} />
     </>
