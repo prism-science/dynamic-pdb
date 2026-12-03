@@ -454,6 +454,15 @@
   grid-template-areas: "badge" "heading" "examples" "description" "details" !important;
 }
 
+/* Scalar pins the example column and endpoint list (position: sticky) for its
+   two-column layout. In our single column they would float over the text. */
+.scalar :global(.examples),
+.scalar :global(.operation-example-card),
+.scalar :global(.sticky-cards),
+.scalar :global(.endpoints-card) {
+  position: static !important;
+}
+
 .scalar
   :global(
     .examples
