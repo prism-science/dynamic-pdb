@@ -23,6 +23,7 @@ RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /archive-red
 RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /model-compounds-job ./cmd/model-compounds-job
 RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /coordinate-index-job ./cmd/coordinate-index-job
 RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /archive-worker ./cmd/archive-worker
+RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /altloc-recompute ./cmd/altloc-recompute
 
 FROM ${GCR_REGISTRY}/distroless/static-debian13:nonroot
 WORKDIR /app
@@ -32,6 +33,7 @@ COPY --from=builder /archive-rederive-job /app/archive-rederive-job
 COPY --from=builder /model-compounds-job /app/model-compounds-job
 COPY --from=builder /coordinate-index-job /app/coordinate-index-job
 COPY --from=builder /archive-worker /app/archive-worker
+COPY --from=builder /altloc-recompute /app/altloc-recompute
 COPY --from=builder /src/backend/config /app/config
 EXPOSE 8080
 USER nonroot:nonroot

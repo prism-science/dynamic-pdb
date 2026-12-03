@@ -152,6 +152,66 @@ archiveRederiveJob:
   maxEntriesPerRun: 1000
 ```
 
+## altloc_fraction recompute
+
+`/app/altloc-recompute`, from the backend image, gives the active models of one type
+(`--model-type Deposited` or `Multiconformer`) the coordinate index's `altloc_fraction`: residues
+with 2 or more conformers ÷ residues of the model's primary file (`multi_conformer_residues /
+residues` of its counted set), the rule uploads use since lib/cif 1.5.1. Deposited models had no
+value; stored Multiconformer values came from older upload rules (any atom with any altloc
+letter, hydrogens included). It reads only the database and uses only the backend's database
+secret.
+
+It runs two ways:
+
+- **The `altloc-recompute-job` CronJob** (`altlocRecomputeJob`, off by default): daily, with
+  `--apply --model-type Deposited`. It gives new Deposited models their value once the coordinate
+  index has counted their file, and gives it back to a model whose file an archive sync replaced:
+  that sync's revision drops the old file's value. Each run changes at most `limit` models, but
+  reads the metadata of every active Deposited revision to compare (about 0.65 GB on prod).
+- **By hand, as a Kubernetes Job,** for the first fill of each type and for `--restore`.
+
+What a run does:
+
+- **What it writes.** A model whose stored value differs gets a new revision, made and activated
+  in one transaction as the archive sync makes one: the active revision copied with the new value,
+  its artifact, run and metric links and field sources, created by the system user, with a change
+  summary that gives the old and new values. The old revision is archived. Frozen selections keep
+  the revisions they froze. Under the entry's lock it checks again that the listed revision is
+  still active with the listed value, that its file's counts give the same value, and that no
+  revision waits for review; otherwise it leaves the model (`changed_meanwhile` or `in_review`)
+  for the next run.
+- **What it leaves.** A model whose file has no counted set of the current count version (not
+  read, failed, read without counts, an ensemble's frames such as a multi-model NMR file), counts
+  no residues, or that has a revision waiting for review, is left as it is and logged with the
+  reason. A rerun skips the models already at the index's value. Models of other types, and the
+  models of deleted entries, are not looked at.
+- **Flags.** `--model-type` is required. Without `--apply` it writes nothing and reports what it
+  would change (the first 20 changes one by one). `--limit N` changes at most N models (`0`: no
+  cap), `--rate` at most that many a second (5), `--page-size` revisions per listing (500). Only
+  one run works at a time.
+- **Logs.** `altloc recompute started`, one `altloc recompute model changed` per change (`old`,
+  `new`), `altloc recompute model left as it is` (`outcome`), and `altloc recompute finished` with
+  `model_type`, the count of each outcome, `metadata_bytes` (the stored metadata of the changed
+  models: about what their new revisions add to the database) and `change.*`, the changes
+  bucketed by new − old. A stopped run (signal, deadline, error) logs its finished line too, with
+  `stopped_by=error`.
+- **Size and WAL.** A new Deposited revision adds about 11 kB to the database and writes about
+  51 kB of WAL; a Multiconformer one about 2 kB and 42 kB. WAL is mostly full-page images of index
+  pages (measured on a clone of the prod copy, 5-minute checkpoints): about 75 MB per checkpoint
+  at 5 changes a second. `--rate` is the lever.
+- **Side effects.** The default model list is ordered by revision creation, so recomputed models
+  move to its end, as after an archive sync revision. Entry pages show one more revision per
+  model. The coordinate index's requeues look at the new revisions' files and queue none (same
+  file, entries and type).
+- **Rollback.** `--apply --restore --model-type <type>` gives each model of that type whose
+  active revision the recompute made its value from before again (the archived revision's), as a
+  new revision. Published revisions cannot be made active again, so a rollback goes forward. A
+  stopped run leaves only whole changes: each model is its own transaction. It undoes one layer:
+  a model the recompute changed twice (say, by the CronJob after a count-version change) gets the
+  value from before the latest change, and a second restore finds nothing more to undo. Switch the
+  CronJob off before a restore, or its next run sets the values again.
+
 ## Checksum job
 
 The checksum job computes the sha256 and size of every artifact's bytes and records the
