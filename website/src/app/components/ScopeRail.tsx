@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 
 import type { EntryModel } from "@/lib/entry-models";
+import { MODEL_FIGURES_HINT } from "@/lib/hints";
 import DeleteEntryButton from "./DeleteEntryButton";
+import Hint from "./Hint";
 import {
   bestMetricValues,
   formatMetric,
@@ -18,18 +20,6 @@ import styles from "./ScopeRail.module.css";
 
 /** Kept in step with the transition the rows are given below. */
 const ROW_SLIDE_MS = 320;
-
-/**
- * How long the pointer has to mean it.
- *
- * Opening waits a moment so that crossing the column on the way somewhere else
- * does nothing at all; closing waits longer, because leaving by a few pixels --
- * rounding a corner, overshooting a chip -- is not leaving. Either wait is
- * cancelled if the pointer comes back, so a hand moving in and out never starts
- * the animation, let alone reverses it half way.
- */
-const OPEN_AFTER_MS = 110;
-const CLOSE_AFTER_MS = 260;
 
 const dateFormatter = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
@@ -45,11 +35,10 @@ const dateFormatter = new Intl.DateTimeFormat("en-US", {
  * scope with no model selected would be a page with nothing to show. Landing on
  * the entry lands on a model.
  *
- * Closed it is the list it has always been. Open -- on hover, or as soon as
- * anything inside it takes focus -- it widens over the record and every row
- * unfolds the five figures the models are told apart by, with a row of chips
- * that orders the list by any one of them. The reader compares without leaving
- * the model they are on.
+ * Everything about a model that tells it from the others is on its row, all
+ * the time: its name, what made it and when, and the five figures, in columns
+ * under heads that order the list by any one of them. The reader compares
+ * without leaving the model they are on, and without opening anything.
  */
 export default function ScopeRail({
   entryId,
@@ -81,29 +70,6 @@ export default function ScopeRail({
   /** True only for sessions holding entries.delete (reviewers, on dev). */
   canDeleteEntry?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const intent = useRef<number | null>(null);
-
-  const cancelIntent = () => {
-    if (intent.current !== null) {
-      window.clearTimeout(intent.current);
-      intent.current = null;
-    }
-  };
-  const intendTo = (next: boolean) => {
-    cancelIntent();
-    intent.current = window.setTimeout(() => {
-      intent.current = null;
-      setOpen(next);
-    }, next ? OPEN_AFTER_MS : CLOSE_AFTER_MS);
-  };
-  // Keyboard has no hesitation to model: focus lands, the panel is open.
-  const settleTo = (next: boolean) => {
-    cancelIntent();
-    setOpen(next);
-  };
-  useEffect(() => cancelIntent, []);
-
   const [order, setOrder] = useState<{ spec: MetricSpec | null; ascending: boolean }>(
     () => {
       const spec = metricSpec(sort);
@@ -152,12 +118,7 @@ export default function ScopeRail({
   // into a different arrangement.
   //
   // The "where they were" is taken in the click handler, in the same frame as
-  // the click, and thrown away once it has been used. Keeping a running record
-  // of every row's position instead would mean comparing against a measurement
-  // made in some earlier state of the rail -- and the rail changes height
-  // without React rendering anything, because it opens on hover in CSS. Rows
-  // would then be flung by the difference between the closed rail and the open
-  // one, which is most of the panel.
+  // the click, and thrown away once it has been used.
   const rowRefs = useRef<Map<string, HTMLAnchorElement>>(new Map());
   const topsBeforeSort = useRef<Map<string, number> | null>(null);
   const listRef = useRef<HTMLElement | null>(null);
@@ -232,36 +193,25 @@ export default function ScopeRail({
 
   return (
     <div className={styles.column}>
-      <aside
-        className={styles.rail}
-        aria-label="Models"
-        data-tour="rail"
-        data-open={open ? "true" : undefined}
-        onPointerEnter={() => intendTo(true)}
-        onPointerLeave={() => intendTo(false)}
-        onFocus={() => settleTo(true)}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            settleTo(false);
-          }
-        }}
-      >
+      <aside className={styles.rail} aria-label="Models" data-tour="rail">
         <p className={styles.heading}>
           Models
           <span className={styles.count}>{models.length}</span>
+          <Hint label="About these figures" note={MODEL_FIGURES_HINT} />
         </p>
 
-        <div className={styles.toolbar} role="group" aria-label="Sort models">
-          <span className={styles.toolbarLabel}>Sort by</span>
+        {/* The column heads of the figures, and the way to order by one. */}
+        <div className={styles.heads} role="group" aria-label="Sort models">
           {metricSpecs.map((spec) => {
             const active = order.spec?.key === spec.key;
             return (
               <button
                 key={String(spec.key)}
                 type="button"
-                className={styles.chip}
+                className={styles.head}
                 data-active={active ? "true" : undefined}
                 aria-pressed={active}
+                title={`Order by ${spec.label}`}
                 onClick={() => pick(spec)}
               >
                 {spec.short}
@@ -274,85 +224,72 @@ export default function ScopeRail({
         </div>
 
         <nav className={styles.list} ref={listRef}>
-          {sorted.map((model, index) => {
-            const ranked =
-              order.spec !== null &&
-              typeof model.metrics[order.spec.key] === "number";
-            return (
-              <Link
-                key={model.id}
-                ref={(node) => {
-                  if (node) {
-                    rowRefs.current.set(model.id, node);
-                  } else {
-                    rowRefs.current.delete(model.id);
-                  }
-                }}
-                className={styles.row}
-                data-current={activeModelId === model.id ? "true" : undefined}
-                aria-current={activeModelId === model.id ? "page" : undefined}
-                href={`${base}/models/${encodeURIComponent(model.id)}${query(
-                  order.spec,
-                  order.ascending,
-                )}`}
-                prefetch={false}
-                scroll={false}
-              >
-                <span className={styles.rowGutter}>
-                  <span className={styles.rank} aria-hidden="true">
-                    {ranked ? index + 1 : ""}
+          {sorted.map((model) => (
+            <Link
+              key={model.id}
+              ref={(node) => {
+                if (node) {
+                  rowRefs.current.set(model.id, node);
+                } else {
+                  rowRefs.current.delete(model.id);
+                }
+              }}
+              className={styles.row}
+              data-current={activeModelId === model.id ? "true" : undefined}
+              aria-current={activeModelId === model.id ? "page" : undefined}
+              href={`${base}/models/${encodeURIComponent(model.id)}${query(
+                order.spec,
+                order.ascending,
+              )}`}
+              prefetch={false}
+              scroll={false}
+            >
+              <span className={styles.rowTop}>
+                <span
+                  className={styles.thumb}
+                  data-empty={model.thumbnailImageURL ? undefined : "true"}
+                >
+                  {model.thumbnailImageURL ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={model.thumbnailImageURL} alt="" />
+                  ) : null}
+                </span>
+                <span className={styles.rowText}>
+                  <span className={styles.name} title={model.title}>
+                    {model.title}
                   </span>
-                  <span
-                    className={styles.thumb}
-                    data-empty={model.thumbnailImageURL ? undefined : "true"}
-                  >
-                    {model.thumbnailImageURL ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={model.thumbnailImageURL} alt="" />
-                    ) : null}
+                  <span className={styles.meta}>
+                    {[model.software, formatDate(model.createdAt)]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                 </span>
+              </span>
 
-                <span className={styles.rowBody}>
-                  <span className={styles.rowText}>
-                    <span className={styles.name} title={model.title}>
-                      {model.title}
+              <span className={styles.strip}>
+                {metricSpecs.map((spec) => {
+                  const value = model.metrics[spec.key];
+                  const has = typeof value === "number";
+                  return (
+                    <span
+                      key={String(spec.key)}
+                      className={styles.stripCell}
+                      data-status={has ? spec.status(value) : "none"}
+                      data-sorted={order.spec?.key === spec.key ? "true" : undefined}
+                      data-best={has && value === best.get(spec.key) ? "true" : undefined}
+                      title={
+                        has
+                          ? `${spec.label} ${formatMetric(spec, value)}`
+                          : `${spec.label} not recorded for this model`
+                      }
+                    >
+                      {has ? formatMetric(spec, value) : "—"}
                     </span>
-                    <span className={styles.meta}>
-                      {[model.software, formatDate(model.createdAt)]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  </span>
-
-                  <span className={styles.strip}>
-                  {metricSpecs.map((spec) => {
-                    const value = model.metrics[spec.key];
-                    const has = typeof value === "number";
-                    return (
-                      <span
-                        key={String(spec.key)}
-                        className={styles.stripCell}
-                        data-status={has ? spec.status(value) : "none"}
-                        data-sorted={
-                          order.spec?.key === spec.key ? "true" : undefined
-                        }
-                        data-best={
-                          has && value === best.get(spec.key) ? "true" : undefined
-                        }
-                      >
-                        <span className={styles.stripLabel}>{spec.short}</span>
-                        <span className={styles.stripValue}>
-                          {has ? formatMetric(spec, value) : "—"}
-                        </span>
-                      </span>
-                      );
-                    })}
-                  </span>
-                </span>
-              </Link>
-            );
-          })}
+                  );
+                })}
+              </span>
+            </Link>
+          ))}
         </nav>
 
         {addModelHref ? (
