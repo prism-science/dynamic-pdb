@@ -73,3 +73,35 @@ export function failArchiveEntry(pdbId: string, status = 403) {
 export function restoreArchiveEntry(pdbId: string) {
   return call("DELETE", `/__fake/entries/${pdbId}/fail`);
 }
+
+/** A re-refinement or other related entry, as RCSB's pdbx_database_related lists it. */
+export type RelatedEntry = { db_name: string; db_id: string; content_type: string; details: string };
+
+/**
+ * RCSB's GraphQL summary of a released X-ray entry with structure factors at
+ * resolution Å, as the archive import job reads it to judge the entry.
+ */
+export function releasedSummary(pdbId: string, resolution: number, related: RelatedEntry[] = []) {
+  return {
+    rcsb_id: pdbId,
+    rcsb_accession_info: {
+      initial_release_date: "2026-11-25T00:00:00Z",
+      has_released_experimental_data: "Y",
+      status_code: "REL",
+    },
+    exptl: [{ method: "X-RAY DIFFRACTION" }],
+    rcsb_entry_info: { resolution_combined: [resolution] },
+    pdbx_database_related: related,
+  };
+}
+
+/**
+ * Makes RCSB Search list exactly released, and serves each summary, with the
+ * entry's FASTA file and mmCIF, to the archive import job.
+ */
+export function setArchiveReleases(
+  released: string[],
+  summaries: Record<string, ReturnType<typeof releasedSummary>>,
+) {
+  return call("PUT", "/__fake/releases", { released, summaries });
+}
