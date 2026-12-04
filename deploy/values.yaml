@@ -341,7 +341,12 @@ archiveRederiveJob:
       memory: 512Mi
 
 altlocRecomputeJob:
-  enabled: false
+  # The CronJob exists only where enabled is true and the environment (backend.configProfile:
+  # dev or production) is listed in environments. Dev and production share this file, so the
+  # list is what keeps it on for dev and off for production until production's own switch-on.
+  # See deploy/README.md, "altloc_fraction recompute".
+  enabled: true
+  environments: [dev]
   # Daily at 03:15, away from the mmseqs job (00:00), the checksum job (every hour at :00) and the
   # archive re-derivation (every hour at :30).
   schedule: "15 3 * * *"
