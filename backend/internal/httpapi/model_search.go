@@ -48,6 +48,10 @@ type ModelSearchPolicy struct {
 	// RelatedDatasetFiltersEnabled also turns on the related dataset filters
 	// (has_related_datasets, related_dataset_relation). Merged dark: off, either gets 400.
 	RelatedDatasetFiltersEnabled bool
+	// MetadataFiltersEnabled also turns on the filters over stored entry and model metadata
+	// (space_group, collection_temperature, growth_ph, altloc_fraction, refinement_software,
+	// author). Merged dark: off, any of them gets 400.
+	MetadataFiltersEnabled bool
 	// CountCap is where the total stops counting.
 	CountCap int
 	// Requests and InternalRequests cap counted searches per client per Window, for clients
@@ -74,6 +78,11 @@ var errResidueFiltersOff = errors.New("residue filters are not enabled on this s
 // both refuse such a search.
 var errRelatedDatasetFiltersOff = errors.New("related dataset filters are not enabled on this server yet")
 
+// errMetadataFiltersOff marks a search with metadata filters where they are off: they are merged
+// dark and switched on per environment, dev first. GET /v1/models and saved selections both refuse
+// such a search.
+var errMetadataFiltersOff = errors.New("metadata filters are not enabled on this server yet")
+
 // modelSearch is the server's model search setup; the zero value has the filters off.
 type modelSearch struct {
 	enabled         bool
@@ -81,8 +90,10 @@ type modelSearch struct {
 	residuesEnabled bool
 	// relatedDatasetsEnabled turns on has_related_datasets and related_dataset_relation.
 	relatedDatasetsEnabled bool
-	countCap               int
-	limiter                *routeRateLimiter
+	// metadataEnabled turns on the filters parsedModelSearch.metadataParameters lists.
+	metadataEnabled bool
+	countCap        int
+	limiter         *routeRateLimiter
 }
 
 // WithModelSearch configures the search filters of GET /v1/models.
@@ -92,6 +103,7 @@ func (s *Server) WithModelSearch(policy ModelSearchPolicy) *Server {
 		chainsEnabled:          policy.ChainFiltersEnabled,
 		residuesEnabled:        policy.ResidueFiltersEnabled,
 		relatedDatasetsEnabled: policy.RelatedDatasetFiltersEnabled,
+		metadataEnabled:        policy.MetadataFiltersEnabled,
 		countCap:               policy.CountCap,
 		limiter:                newModelSearchLimiter(policy),
 	}
@@ -160,6 +172,11 @@ func (s *Server) ListModelsAcrossEntries(
 	if search != nil && len(search.relatedDatasetParameters) > 0 && !s.modelSearch.relatedDatasetsEnabled {
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST",
 			errRelatedDatasetFiltersOff.Error()+"; remove "+strings.Join(search.relatedDatasetParameters, ", "))
+		return
+	}
+	if search != nil && len(search.metadataParameters) > 0 && !s.modelSearch.metadataEnabled {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST",
+			errMetadataFiltersOff.Error()+"; remove "+strings.Join(search.metadataParameters, ", "))
 		return
 	}
 
@@ -381,6 +398,8 @@ type parsedModelSearch struct {
 	residueParameters []string
 	// relatedDatasetParameters are the related dataset filters the search uses.
 	relatedDatasetParameters []string
+	// metadataParameters are the metadata filters the search uses.
+	metadataParameters []string
 }
 
 // modelSearchParamError is a search parameter the request got wrong.
@@ -471,6 +490,9 @@ func modelSearchFromParams(params ListModelsAcrossEntriesParams) (*parsedModelSe
 		return nil, err
 	}
 	if err := search.relatedDatasets(params); err != nil {
+		return nil, err
+	}
+	if err := search.metadataFilters(params); err != nil {
 		return nil, err
 	}
 	if params.Flagged != nil {
@@ -871,5 +893,38 @@ func (search *parsedModelSearch) relatedDatasets(params ListModelsAcrossEntriesP
 	}
 	search.parameters = append(search.parameters, parameter)
 	search.relatedDatasetParameters = append(search.relatedDatasetParameters, parameter)
+	return nil
+}
+
+// metadataFilters reads the filters over stored entry and model metadata, which share one switch:
+// space_group, collection_temperature, growth_ph, altloc_fraction, refinement_software and author.
+func (search *parsedModelSearch) metadataFilters(params ListModelsAcrossEntriesParams) error {
+	before := len(search.parameters)
+	var err error
+	if search.filters.SpaceGroups, err = search.texts("space_group", params.SpaceGroup); err != nil {
+		return err
+	}
+	if search.filters.CollectionTemperatureMin, search.filters.CollectionTemperatureMax, err = search.bounds(
+		"collection_temperature", params.CollectionTemperatureMin, params.CollectionTemperatureMax,
+	); err != nil {
+		return err
+	}
+	if search.filters.GrowthPHMin, search.filters.GrowthPHMax, err = search.bounds(
+		"growth_ph", params.GrowthPhMin, params.GrowthPhMax,
+	); err != nil {
+		return err
+	}
+	if search.filters.AltlocFractionMin, search.filters.AltlocFractionMax, err = search.bounds(
+		"altloc_fraction", params.AltlocFractionMin, params.AltlocFractionMax,
+	); err != nil {
+		return err
+	}
+	if search.filters.RefinementSoftware, err = search.texts("refinement_software", params.RefinementSoftware); err != nil {
+		return err
+	}
+	if search.filters.Authors, err = search.texts("author", params.Author); err != nil {
+		return err
+	}
+	search.metadataParameters = slices.Clone(search.parameters[before:])
 	return nil
 }

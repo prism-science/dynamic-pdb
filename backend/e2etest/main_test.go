@@ -249,6 +249,7 @@ func TestMain(m *testing.M) {
 			ChainFiltersEnabled:          options.modelSearch,
 			ResidueFiltersEnabled:        options.modelSearch,
 			RelatedDatasetFiltersEnabled: options.modelSearch,
+			MetadataFiltersEnabled:       options.modelSearch,
 			CountCap:                     10000,
 			Requests:                     1000,
 			InternalRequests:             1000,
