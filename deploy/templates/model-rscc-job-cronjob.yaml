@@ -1,0 +1,90 @@
+{{- if .Values.modelRsccJob.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "dynamic-pdb.modelRsccJobName" . }}
+  labels:
+    {{- include "dynamic-pdb.labels" . | nindent 4 }}
+    {{- include "dynamic-pdb.modelRsccJob.selectorLabels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.modelRsccJob.schedule | quote }}
+  {{- if .Values.modelRsccJob.timeZone }}
+  timeZone: {{ .Values.modelRsccJob.timeZone | quote }}
+  {{- end }}
+  concurrencyPolicy: {{ .Values.modelRsccJob.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ .Values.modelRsccJob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.modelRsccJob.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      # A work queue: the pods share the model_computations rows, and each pod stops when nothing
+      # is due or its claiming time is over. No completions count, so the Job is done when its
+      # pods are.
+      parallelism: {{ .Values.modelRsccJob.parallelism }}
+      backoffLimit: {{ .Values.modelRsccJob.backoffLimit }}
+      activeDeadlineSeconds: {{ .Values.modelRsccJob.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "dynamic-pdb.labels" . | nindent 12 }}
+            {{- include "dynamic-pdb.modelRsccJob.selectorLabels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: model-rscc-job
+              image: "{{ .Values.modelRsccJob.image.repository }}:{{ .Values.modelRsccJob.image.tag }}"
+              imagePullPolicy: {{ .Values.modelRsccJob.image.pullPolicy }}
+              command: ["/app/model-rscc-job"]
+              envFrom:
+                - secretRef:
+                    name: {{ include "dynamic-pdb.s3SecretName" . }}
+              env:
+                - name: DYNAMIC_PDB_ENV
+                  value: {{ .Values.backend.configProfile | quote }}
+                - name: DYNAMIC_PDB_DB_HOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: host
+                - name: DYNAMIC_PDB_DB_PORT
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: port
+                - name: DYNAMIC_PDB_DB_NAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: database
+                - name: DYNAMIC_PDB_DB_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: username
+                - name: DYNAMIC_PDB_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: password
+                - name: DYNAMIC_PDB_DB_STATEMENT_TIMEOUT
+                  value: {{ .Values.modelRsccJob.statementTimeout | quote }}
+                - name: DYNAMIC_PDB_MODEL_RSCC_MAX_MODELS_PER_RUN
+                  value: {{ .Values.modelRsccJob.maxModelsPerRun | quote }}
+                - name: DYNAMIC_PDB_MODEL_RSCC_MAX_WRITES_PER_SECOND
+                  value: {{ .Values.modelRsccJob.maxWritesPerSecond | quote }}
+                - name: DYNAMIC_PDB_MODEL_RSCC_MMTBX_TIMEOUT
+                  value: {{ .Values.modelRsccJob.modelTimeout | quote }}
+                - name: DYNAMIC_PDB_MODEL_RSCC_MMTBX_MEMORY_LIMIT_MB
+                  value: {{ .Values.modelRsccJob.modelMemoryLimitMB | quote }}
+                - name: DYNAMIC_PDB_MODEL_RSCC_WORK_DIR
+                  value: /work
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+              resources:
+                {{- toYaml .Values.modelRsccJob.resources | nindent 16 }}
+          volumes:
+            # One model's files at a time: the largest Ensemble file is about 0.5 GB unzipped.
+            - name: work
+              emptyDir:
+                sizeLimit: {{ .Values.modelRsccJob.workDirSizeLimit }}
+{{- end }}

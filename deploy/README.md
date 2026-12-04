@@ -414,6 +414,127 @@ The parser runs (`runs` named `modeled compound read`) stay. Nothing points at t
 sets are gone, and deleting them is slow: `metrics.run_id` and `model_revision_runs.run_id` have
 no index, so each deleted run scans both tables (1,000 runs took 49 s on the prod copy).
 
+## Model RSCC job
+
+The model RSCC job gives every X-ray model a whole-model RSCC (`metrics.rscc`, CC_mask): the
+correlation, over the grid points inside the model's mask, of the model's 2mFo-DFc map (from its
+own Fmodel against the measured data, missing reflections filled, map isotropized) and its Fc
+map. It runs `/app/model-rscc-job` from the mmtbx job image (`backend/mmtbx/Dockerfile`: the
+pinned `cctbx-base` from `backend/mmtbx/environment.yml`, the scripts in `backend/mmtbx/scripts`)
+every hour, on `modelRsccJob.parallelism` pods that share one queue. Each pod scores one model at
+a time with `backend/mmtbx/scripts/model_rscc.py`, in a subprocess with a time limit and a memory
+cap (`modelTimeout`, `modelMemoryLimitMB`), so one huge or stuck model fails alone. A pod refuses
+to start when the image's cctbx is not the pinned version.
+
+A model is scored when it is active, its entry is active with structure method `X-ray
+crystallography`, and its active revision has a coordinate file and links the entry's deposited
+structure factors (`https://files.rcsb.org/download/<PDB ID>-sf.cif`, read from the checksum job's
+copy). Each value is stored in a new revision of the model, written like the data sync writes
+one, with change summary `Added whole-model RSCC (CC_mask) computed with cctbx <version>`:
+
+- one run `model RSCC (CC_mask)`, software `cctbx` and its version, the exact command, and the
+  parameters the script recorded (map type, mask rule and radii, mask point count, resolution
+  range, reflections, data block and labels, atoms included (with the protein, water and ligand
+  counts), Ensemble members, script SHA-256);
+- the run's inputs: the coordinate file and the structure-factor file;
+- the run's output: the script's JSON report, `model_rscc.json` next to the model's files in our
+  bucket (an L3 `other` artifact), since the provenance rules ask every run for an output;
+- one `rscc` metric with the run's software and run id. The revision keeps every other link.
+
+A model's `rscc` is current when it has the pinned software (`software_name` `cctbx`,
+`software_version` the pinned version) and its run read both the active revision's coordinate file
+and the deposited structure-factor file the revision links. Any other `rscc` is scored again and the
+new value replaces it (`Recomputed whole-model RSCC (CC_mask) with cctbx <version>`): one from an
+older coordinate file, another program or cctbx version, or without a run. A model whose new
+coordinate file gives no value keeps the old file's value on its active revision until a later
+revision drops it: the job writes no revision for a model without a value. Dropping computed values
+when the coordinate file changes belongs to the data sync and is a follow-up.
+
+To count the active models by why they are scored or not (read-only; `scored` are the ones the job
+queues once their value is not current):
+
+```sql
+select case
+         when entry.metadata ->> 'method' is distinct from 'X-ray crystallography' then 'not_xray'
+         when revision.primary_artifact_id is null then 'no_model_file'
+         when not exists (
+           select 1
+           from model_revision_artifacts link
+           join artifacts data on data.id = link.artifact_id
+           where link.model_revision_id = revision.id
+             and data.type = 'structure_factors'
+             and lower(data.uri) = lower('https://files.rcsb.org/download/'
+                 || btrim(entry.metadata -> 'external_refs' ->> 'pdb') || '-sf.cif')
+         ) then 'no_deposited_structure_factors'
+         else 'scored'
+       end as reason,
+       count(*)
+from models
+join model_revisions revision on revision.model_id = models.id and revision.state = 'active'
+join entries on entries.id = models.entry_id and entries.state = 'active'
+join entry_revisions entry on entry.entry_id = entries.id and entry.state = 'active'
+where models.state = 'active'
+group by 1 order by 1;
+```
+
+The queue is `model_computations` (`kind = 'model_rscc'`). Each run queues the models that need a
+value, then its pods claim them one at a time. A row ends `done`, `no_value` (the files cannot
+give a value: `model_file_not_stored`, `data_file_not_stored`,
+`model_file_not_a_structure`, the script's own reasons such as `no_usable_data`, or, for a model
+that changed after it was queued, `entry_not_active`, `model_not_active`, `not_xray`,
+`no_model_file` and `no_deposited_structure_factors`) or `failed`
+(`timeout`, `memory_limit`, `script_error`, or `download_failed`, `upload_failed`,
+`write_failed`, `changed_while_scored`, `input_not_linked` after three attempts, `lost` after three
+claims that never came back). A model waits without spending an attempt while a revision of it is
+in review (6 hours) or while the checksum job has not read one of its files (1 hour). A model that
+got a current value while its row waited (an approved edit brought one) ends `done` with no new
+revision; the run's outcomes count it as `already_current`. Each claim carries a `claim_id`, and a
+pod records its result only while the row still has it: a pod whose row was reset (the coordinate
+file changed) or claimed again (its lease ran out) drops its result, counted as `superseded`, and
+the newer claim records the row. Count with:
+
+```sql
+select status, reason, count(*) from model_computations where kind = 'model_rscc' group by 1, 2 order by 1, 2;
+```
+
+A `no_value` or `failed` row stays as it is until the model's coordinate file changes. To score a
+model again, even when its value is current (for example after a script change), set its row to
+`rescore`; the job then replaces the value, and the finished row clears the flag:
+
+```sql
+update model_computations set status = 'pending', reason = null, detail = null, finished_at = null,
+  model_revision_id = null, attempts = 0, next_attempt_at = now(), claim_id = null, rescore = true
+where kind = 'model_rscc' and model_id = '<model id>';
+```
+
+### Switching it on
+
+The job was merged off (`modelRsccJob.enabled: false`), and `backend/config/dev.yml` and
+`backend/config/production.yml` keep it in dry runs (`model_rscc.dry_run: true`): a dry run logs
+`model rscc dry run` with how many models it would queue and the queue's counts, and writes
+nothing.
+
+1. Re-apply `deploy/appset.yaml` (`kubectl apply -f deploy/appset.yaml`), so each environment
+   deploys the commit's `dynamic-pdb-mmtbx-job` tag instead of `latest`.
+2. Job-on PR: `modelRsccJob.enabled: true`. Both environments run dry.
+3. Dev PR: `model_rscc.dry_run: false` in `backend/config/dev.yml`. Check the counts above, a few
+   values against the pilot report, and the run's parameters through the API.
+4. Production PR, by daytime with deploy watching, once the database has room: each new revision
+   takes about 4–5 kB (9.3 kB more for a Deposited model), about 1.7 GB for every X-ray model.
+
+Stop it with `modelRsccJob.enabled: false`, and until that deploys:
+
+```sh
+kubectl -n dynamicpdb patch cronjob dynamic-pdb-model-rscc-job -p '{"spec":{"suspend":true}}'
+```
+
+A run's log ends with `model rscc job finished` and its outcomes by status and reason. To run it
+manually:
+
+```sh
+kubectl -n dynamicpdb create job --from=cronjob/dynamic-pdb-model-rscc-job dynamic-pdb-model-rscc-job-manual-$(date +%s)
+```
+
 ## Coordinate index job
 
 The coordinate index job reads every model file in our bucket, and the checksum job's copy of

@@ -1,0 +1,487 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+
+	"dynamic-pdb/backend/internal/models"
+)
+
+// ErrModelComputationClaimSuperseded means the claim no longer holds its row: the row is gone or
+// finished, the queue fill reset it for another coordinate file, or another run claimed it again
+// after the claim's lease ran out. The newer claim records the row's result.
+var ErrModelComputationClaimSuperseded = errors.New("db: model computation claim is superseded")
+
+// ModelComputationsRepository is the model_computations work queue.
+type ModelComputationsRepository struct {
+	db       *sqlx.DB
+	queriers *QuerierProvider
+}
+
+func NewModelComputationsRepository(database *sqlx.DB, queriers *QuerierProvider) *ModelComputationsRepository {
+	return &ModelComputationsRepository{db: database, queriers: queriers}
+}
+
+// lostComputationReason and lostComputationDetail finish a row whose claims never came back: the
+// job's run ended (out of memory, over its time limit) before it recorded a result.
+const (
+	lostComputationReason = "lost"
+	lostComputationDetail = "the computation stopped without a result %d times: the job ran out of memory or time"
+)
+
+// AddModelRSCCDue gives a pending model_rscc row to every model that needs a whole-model RSCC from
+// software (modelRSCCDue). A model that already has a row gets it back as pending when the row is
+// done (its value has gone or is no longer current) or when the row is about another coordinate
+// file; a reset ends the row's claim, if it has one. A no_value or failed row about the same file
+// stays as it is. It returns how many rows it added or reset.
+func (r *ModelComputationsRepository) AddModelRSCCDue(
+	ctx context.Context,
+	software models.ComputationSoftware,
+	now time.Time,
+) (int64, error) {
+	if err := software.Validate(); err != nil {
+		return 0, fmt.Errorf("add due model rscc computations: %w", err)
+	}
+	query := `insert into model_computations (model_id, kind, model_artifact_id, next_attempt_at)
+			  select due.model_id, $2, due.model_artifact_id, $3
+			  from (` + modelRSCCDue("$1", "$4", "$5") + `) due
+			  on conflict (model_id, kind) do update
+			  set status = 'pending', reason = null, detail = null, model_revision_id = null,
+			      attempts = 0, finished_at = null, claim_id = null, rescore = false,
+			      next_attempt_at = excluded.next_attempt_at,
+			      model_artifact_id = excluded.model_artifact_id
+			  where ` + modelComputationRequeued("model_computations", "excluded")
+	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query,
+		string(models.StructureMethodXRayCrystallography), string(models.ModelComputationKindRSCC), now,
+		software.Name, software.Version)
+	if err != nil {
+		return 0, fmt.Errorf("add due model rscc computations: %w", err)
+	}
+	added, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count added model rscc computations: %w", err)
+	}
+	return added, nil
+}
+
+// DueModelRSCCCount is how many rows AddModelRSCCDue would add or reset now, without writing: what
+// a dry run reports.
+func (r *ModelComputationsRepository) DueModelRSCCCount(ctx context.Context, software models.ComputationSoftware) (int64, error) {
+	if err := software.Validate(); err != nil {
+		return 0, fmt.Errorf("count due model rscc computations: %w", err)
+	}
+	query := `select count(*)
+			  from (` + modelRSCCDue("$1", "$3", "$4") + `) due
+			  left join model_computations queued on queued.model_id = due.model_id and queued.kind = $2
+			  where queued.model_id is null or ` + modelComputationRequeued("queued", "due")
+	var count int64
+	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &count, query,
+		string(models.StructureMethodXRayCrystallography), string(models.ModelComputationKindRSCC),
+		software.Name, software.Version); err != nil {
+		return 0, fmt.Errorf("count due model rscc computations: %w", err)
+	}
+	return count, nil
+}
+
+// modelRSCCDue selects (model_id, model_artifact_id) of every model that needs a whole-model RSCC:
+// an active model of an active entry whose structure method is the placeholder method (X-ray),
+// whose active revision has a primary (coordinate) file and links the entry's deposited
+// structure-factor file, and has no current rscc metric (currentRSCCCondition, with the software
+// placeholders).
+func modelRSCCDue(method string, softwareName string, softwareVersion string) string {
+	return `select models.id as model_id, revision.primary_artifact_id as model_artifact_id
+			  from models
+			  join model_revisions revision on revision.model_id = models.id and revision.state = 'active'
+			  join entries on entries.id = models.entry_id and entries.state = 'active'
+			  join entry_revisions entry on entry.entry_id = entries.id and entry.state = 'active'
+			  where models.state = 'active'
+			    and entry.metadata ->> 'method' = ` + method + `
+			    and revision.primary_artifact_id is not null
+			    and exists (
+			      select 1
+			      from model_revision_artifacts link
+			      join artifacts data on data.id = link.artifact_id
+			      where link.model_revision_id = revision.id
+			        and ` + depositedStructureFactorsCondition + `
+			    )
+			    and not exists (
+			      select 1
+			      from model_revision_metrics held
+			      join metrics on metrics.id = held.metric_id
+			      where held.model_revision_id = revision.id
+			        and ` + currentRSCCCondition(softwareName, softwareVersion) + `
+			    )`
+}
+
+// currentRSCCCondition holds for the metric "metrics" of the model revision "revision" (of the
+// active entry revision "entry") when it is a current rscc: from the software the placeholders
+// softwareName and softwareVersion name (the job's pinned cctbx), by a run that read the
+// revision's coordinate file and the entry's deposited structure-factor file the revision links.
+// Any other rscc is replaced: one from another program or version, or without a run, is not the
+// one method the issue asks for, and one from other files describes other coordinates or data.
+func currentRSCCCondition(softwareName string, softwareVersion string) string {
+	return `metrics.key = 'rscc'
+			        and metrics.software_name = ` + softwareName + `
+			        and metrics.software_version = ` + softwareVersion + `
+			        and exists (
+			          select 1 from run_artifacts input
+			          where input.run_id = metrics.run_id
+			            and input.direction = 'input'
+			            and input.artifact_id = revision.primary_artifact_id
+			        )
+			        and exists (
+			          select 1
+			          from run_artifacts input
+			          join model_revision_artifacts link
+			            on link.artifact_id = input.artifact_id and link.model_revision_id = revision.id
+			          join artifacts data on data.id = input.artifact_id
+			          where input.run_id = metrics.run_id
+			            and input.direction = 'input'
+			            and ` + depositedStructureFactorsCondition + `
+			        )`
+}
+
+// modelComputationRequeued holds when the existing row "queued" goes back to pending for the due
+// model "due": its value has gone or is no longer current (done), or it is about another
+// coordinate file.
+func modelComputationRequeued(queued string, due string) string {
+	return queued + `.status = 'done' or ` + queued + `.model_artifact_id <> ` + due + `.model_artifact_id`
+}
+
+// depositedStructureFactorsCondition holds for the artifact "data" when it is the structure-factor
+// file the PDB deposited for the active entry revision "entry": files.rcsb.org/download/<PDB ID>-sf.cif.
+// A computed value against any other file would not be against the measured data.
+const depositedStructureFactorsCondition = `data.type = 'structure_factors'
+			        and lower(data.uri) = lower('https://files.rcsb.org/download/'
+			            || btrim(entry.metadata -> 'external_refs' ->> 'pdb') || '-sf.cif')`
+
+type modelComputationClaimRow struct {
+	ModelID             string         `db:"model_id"`
+	ClaimID             uuid.UUID      `db:"claim_id"`
+	Attempts            int            `db:"attempts"`
+	QueuedArtifactID    uuid.UUID      `db:"queued_artifact_id"`
+	EntryID             string         `db:"entry_id"`
+	EntryState          string         `db:"entry_state"`
+	ModelState          string         `db:"model_state"`
+	Method              sql.NullString `db:"method"`
+	PDBID               sql.NullString `db:"pdb_id"`
+	RevisionID          uuid.NullUUID  `db:"revision_id"`
+	ModelArtifactID     uuid.NullUUID  `db:"model_artifact_id"`
+	ModelName           sql.NullString `db:"model_name"`
+	ModelFormat         sql.NullString `db:"model_format"`
+	ModelURI            sql.NullString `db:"model_uri"`
+	ModelCopyStatus     sql.NullString `db:"model_copy_status"`
+	ModelStoredURI      sql.NullString `db:"model_stored_uri"`
+	DataArtifactID      uuid.NullUUID  `db:"data_artifact_id"`
+	DataName            sql.NullString `db:"data_name"`
+	DataFormat          sql.NullString `db:"data_format"`
+	DataURI             sql.NullString `db:"data_uri"`
+	DataCopyStatus      sql.NullString `db:"data_copy_status"`
+	DataStoredURI       sql.NullString `db:"data_stored_uri"`
+	RSCCMetricID        uuid.NullUUID  `db:"rscc_metric_id"`
+	CurrentRSCCMetricID uuid.NullUUID  `db:"current_rscc_metric_id"`
+	Rescore             bool           `db:"rescore"`
+	Kind                string         `db:"kind"`
+}
+
+// ClaimDue claims up to limit due pending rows of kind, oldest first: it moves each one's
+// next_attempt_at ahead by lease and gives it a new claim_id. A row already claimed maxAttempts
+// times is failed (reason "lost") instead of claimed. Each claim carries the model as it is now,
+// with its current value from software, if it has one.
+func (r *ModelComputationsRepository) ClaimDue(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+	software models.ComputationSoftware,
+	now time.Time,
+	limit int,
+	lease time.Duration,
+	maxAttempts int,
+) ([]models.ModelComputationClaim, error) {
+	if err := kind.Validate(); err != nil {
+		return nil, fmt.Errorf("claim model computations: %w", err)
+	}
+	if err := software.Validate(); err != nil {
+		return nil, fmt.Errorf("claim model computations: %w", err)
+	}
+	switch {
+	case limit <= 0:
+		return nil, errors.New("claim limit must be positive")
+	case lease <= 0:
+		return nil, errors.New("claim lease must be positive")
+	case maxAttempts <= 0:
+		return nil, errors.New("claim attempts must be positive")
+	}
+	query := `with lost as (
+			    update model_computations
+			    set status = 'failed', reason = $6, detail = $7, finished_at = $2, claim_id = null
+			    where kind = $1 and status = 'pending' and next_attempt_at <= $2 and attempts >= $5
+			  ), picked as (
+			    select model_id
+			    from model_computations
+			    where kind = $1 and status = 'pending' and next_attempt_at <= $2 and attempts < $5
+			    order by next_attempt_at, model_id
+			    limit $3
+			    for update skip locked
+			  ), claimed as (
+			    update model_computations computation
+			    set next_attempt_at = $4, attempts = computation.attempts + 1, claim_id = $8
+			    from picked
+			    where computation.kind = $1 and computation.model_id = picked.model_id
+			    returning computation.model_id, computation.kind, computation.claim_id, computation.attempts,
+			              computation.model_artifact_id, computation.rescore
+			  )
+			  select claimed.model_id, claimed.kind, claimed.claim_id, claimed.attempts, claimed.rescore,
+			         claimed.model_artifact_id as queued_artifact_id,
+			         models.entry_id, entries.state as entry_state, models.state as model_state,
+			         entry.metadata ->> 'method' as method,
+			         nullif(btrim(entry.metadata -> 'external_refs' ->> 'pdb'), '') as pdb_id,
+			         revision.id as revision_id,
+			         model_file.id as model_artifact_id, model_file.name as model_name,
+			         model_file.format as model_format, model_file.uri as model_uri,
+			         model_check.copy_status as model_copy_status, model_check.stored_uri as model_stored_uri,
+			         data.id as data_artifact_id, data.name as data_name, data.format as data_format,
+			         data.uri as data_uri, data.copy_status as data_copy_status, data.stored_uri as data_stored_uri,
+			         rscc.id as rscc_metric_id, current_rscc.id as current_rscc_metric_id
+			  from claimed
+			  join models on models.id = claimed.model_id
+			  join entries on entries.id = models.entry_id
+			  left join entry_revisions entry on entry.entry_id = entries.id and entry.state = 'active'
+			  left join model_revisions revision on revision.model_id = models.id and revision.state = 'active'
+			  left join artifacts model_file on model_file.id = revision.primary_artifact_id
+			  left join artifact_checksums model_check on model_check.artifact_id = model_file.id
+			  left join lateral (
+			    select data.id, data.name, data.format, data.uri, data_check.copy_status, data_check.stored_uri
+			    from model_revision_artifacts link
+			    join artifacts data on data.id = link.artifact_id
+			    left join artifact_checksums data_check on data_check.artifact_id = data.id
+			    where link.model_revision_id = revision.id
+			      and ` + depositedStructureFactorsCondition + `
+			    order by data.id
+			    limit 1
+			  ) data on true
+			  left join lateral (
+			    select metrics.id
+			    from model_revision_metrics held
+			    join metrics on metrics.id = held.metric_id
+			    where held.model_revision_id = revision.id and metrics.key = 'rscc'
+			    order by metrics.id
+			    limit 1
+			  ) rscc on true
+			  left join lateral (
+			    select metrics.id
+			    from model_revision_metrics held
+			    join metrics on metrics.id = held.metric_id
+			    where held.model_revision_id = revision.id
+			      and ` + currentRSCCCondition("$9", "$10") + `
+			    order by metrics.id
+			    limit 1
+			  ) current_rscc on true
+			  order by claimed.model_id`
+	rows := make([]modelComputationClaimRow, 0)
+	if err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows, query,
+		string(kind), now, limit, now.Add(lease), maxAttempts,
+		lostComputationReason, fmt.Sprintf(lostComputationDetail, maxAttempts), uuid.New(),
+		software.Name, software.Version,
+	); err != nil {
+		return nil, fmt.Errorf("claim due model computations: %w", err)
+	}
+	claims := make([]models.ModelComputationClaim, 0, len(rows))
+	for _, row := range rows {
+		claim, err := row.toModel()
+		if err != nil {
+			return nil, fmt.Errorf("claim of model %s: %w", row.ModelID, err)
+		}
+		claims = append(claims, claim)
+	}
+	return claims, nil
+}
+
+func (row modelComputationClaimRow) toModel() (models.ModelComputationClaim, error) {
+	kind := models.ModelComputationKind(row.Kind)
+	if err := kind.Validate(); err != nil {
+		return models.ModelComputationClaim{}, fmt.Errorf("kind: %w", err)
+	}
+	modelFile, err := computationFile(row.ModelArtifactID, row.ModelName, row.ModelFormat, row.ModelURI,
+		row.ModelCopyStatus, row.ModelStoredURI)
+	if err != nil {
+		return models.ModelComputationClaim{}, fmt.Errorf("model file: %w", err)
+	}
+	dataFile, err := computationFile(row.DataArtifactID, row.DataName, row.DataFormat, row.DataURI,
+		row.DataCopyStatus, row.DataStoredURI)
+	if err != nil {
+		return models.ModelComputationClaim{}, fmt.Errorf("structure-factor file: %w", err)
+	}
+	return models.ModelComputationClaim{
+		ModelID:             row.ModelID,
+		Kind:                kind,
+		ClaimID:             row.ClaimID,
+		Attempts:            row.Attempts,
+		QueuedFileID:        row.QueuedArtifactID,
+		EntryID:             row.EntryID,
+		EntryActive:         row.EntryState == string(models.EntryStateActive),
+		ModelActive:         row.ModelState == string(models.ModelStateActive),
+		Method:              stringPtrFromSQL(row.Method),
+		PDBID:               stringPtrFromSQL(row.PDBID),
+		RevisionID:          uuidPtrFromSQL(row.RevisionID),
+		ModelFile:           modelFile,
+		DataFile:            dataFile,
+		RSCCMetricID:        uuidPtrFromSQL(row.RSCCMetricID),
+		CurrentRSCCMetricID: uuidPtrFromSQL(row.CurrentRSCCMetricID),
+		Rescore:             row.Rescore,
+	}, nil
+}
+
+func computationFile(
+	id uuid.NullUUID,
+	name, format, uri, copyStatus, storedURI sql.NullString,
+) (*models.ComputationFile, error) {
+	if !id.Valid {
+		return nil, nil //nolint:nilnil // no file is a valid answer: the job says which file is missing
+	}
+	file := &models.ComputationFile{
+		ArtifactID: id.UUID,
+		Name:       name.String,
+		Format:     stringPtrFromSQL(format),
+		URI:        stringPtrFromSQL(uri),
+		StoredURI:  stringPtrFromSQL(storedURI),
+	}
+	if copyStatus.Valid {
+		status := models.CopyStatus(copyStatus.String)
+		if err := status.Validate(); err != nil {
+			return nil, fmt.Errorf("copy status: %w", err)
+		}
+		file.CopyStatus = &status
+	}
+	return file, nil
+}
+
+// Finish records the result of the claim claimID of the model's row and ends the claim. The claim
+// must still hold the row (ErrModelComputationClaimSuperseded).
+func (r *ModelComputationsRepository) Finish(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+	modelID string,
+	claimID uuid.UUID,
+	result models.ModelComputationResult,
+) error {
+	if err := kind.Validate(); err != nil {
+		return fmt.Errorf("finish model computation: %w", err)
+	}
+	if err := result.Validate(); err != nil {
+		return fmt.Errorf("finish model computation of model %s: %w", modelID, err)
+	}
+	query := `update model_computations
+			  set status = $4, reason = nullif($5, ''), detail = nullif($6, ''), model_artifact_id = $7,
+			      model_revision_id = $8, finished_at = $9, claim_id = null, rescore = false
+			  where ` + heldByClaim
+	outcome, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query,
+		string(kind), modelID, claimID, string(result.Status), result.Reason, result.Detail,
+		result.ModelArtifactID, result.ModelRevisionID, result.FinishedAt)
+	if err != nil {
+		return fmt.Errorf("finish model computation of model %s: %w", modelID, err)
+	}
+	return requireHeldRow(outcome, modelID)
+}
+
+// Retry ends the claim claimID of the model's row and keeps the row pending until retryAt, with
+// detail saying why. The claim must still hold the row (ErrModelComputationClaimSuperseded).
+func (r *ModelComputationsRepository) Retry(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+	modelID string,
+	claimID uuid.UUID,
+	retryAt time.Time,
+	detail string,
+) error {
+	if err := kind.Validate(); err != nil {
+		return fmt.Errorf("retry model computation: %w", err)
+	}
+	query := `update model_computations
+			  set next_attempt_at = $4, detail = nullif($5, ''), claim_id = null
+			  where ` + heldByClaim
+	outcome, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query, string(kind), modelID, claimID, retryAt, detail)
+	if err != nil {
+		return fmt.Errorf("retry model computation of model %s: %w", modelID, err)
+	}
+	return requireHeldRow(outcome, modelID)
+}
+
+// Defer ends the claim claimID of the model's row, keeps the row pending until retryAt, with
+// detail saying why, and gives back the attempt the claim took: the computation waits for
+// something else (an edit under review, the checksum job), so the wait must not fail the row as
+// lost. The claim must still hold the row (ErrModelComputationClaimSuperseded).
+func (r *ModelComputationsRepository) Defer(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+	modelID string,
+	claimID uuid.UUID,
+	retryAt time.Time,
+	detail string,
+) error {
+	if err := kind.Validate(); err != nil {
+		return fmt.Errorf("defer model computation: %w", err)
+	}
+	query := `update model_computations
+			  set next_attempt_at = $4, detail = nullif($5, ''), attempts = greatest(attempts - 1, 0),
+			      claim_id = null
+			  where ` + heldByClaim
+	outcome, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query, string(kind), modelID, claimID, retryAt, detail)
+	if err != nil {
+		return fmt.Errorf("defer model computation of model %s: %w", modelID, err)
+	}
+	return requireHeldRow(outcome, modelID)
+}
+
+// Counts are how many rows of kind have each status and reason, for the job's summary and the
+// rollout report.
+func (r *ModelComputationsRepository) Counts(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+) ([]models.ModelComputationCount, error) {
+	if err := kind.Validate(); err != nil {
+		return nil, fmt.Errorf("count model computations: %w", err)
+	}
+	var rows []struct {
+		Status string `db:"status"`
+		Reason string `db:"reason"`
+		Count  int64  `db:"count"`
+	}
+	query := `select status, coalesce(reason, '') as reason, count(*) as count
+			  from model_computations
+			  where kind = $1
+			  group by status, reason
+			  order by status, reason`
+	if err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows, query, string(kind)); err != nil {
+		return nil, fmt.Errorf("count model computations: %w", err)
+	}
+	counts := make([]models.ModelComputationCount, 0, len(rows))
+	for _, row := range rows {
+		status := models.ModelComputationStatus(row.Status)
+		if err := status.Validate(); err != nil {
+			return nil, fmt.Errorf("count model computations: %w", err)
+		}
+		counts = append(counts, models.ModelComputationCount{Status: status, Reason: row.Reason, Count: row.Count})
+	}
+	return counts, nil
+}
+
+// heldByClaim holds for the row of kind $1 and model $2 while the claim $3 holds it. Finish,
+// Retry and Defer put their own values after these three.
+const heldByClaim = `kind = $1 and model_id = $2 and status = 'pending' and claim_id = $3`
+
+func requireHeldRow(result sql.Result, modelID string) error {
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count changed rows: %w", err)
+	}
+	if changed != 1 {
+		return fmt.Errorf("model %s: %w", modelID, ErrModelComputationClaimSuperseded)
+	}
+	return nil
+}

@@ -21,6 +21,9 @@ env:
   # integration test and the deploy build.
   DYNAMIC_PDB_MMSEQS_GO_IMAGE: golang:1.26-alpine
   DYNAMIC_PDB_MMSEQS_RUNTIME_IMAGE: debian:bookworm-slim
+  # The mmtbx job image's (backend/mmtbx/Dockerfile), shared the same way.
+  DYNAMIC_PDB_MMTBX_GO_IMAGE: golang:1.26-alpine
+  DYNAMIC_PDB_MMTBX_RUNTIME_IMAGE: mambaorg/micromamba:2.10.0-debian13-slim
   BACKEND_COVERAGE_THRESHOLD: "30"
   WEBSITE_COVERAGE_THRESHOLD: "45"
   GOLANGCI_LINT_VERSION: "v2.11"
@@ -487,6 +490,20 @@ jobs:
             -t "${IMAGE}:${DEV_DEPLOY_IMAGE_TAG}" \
             -t "${IMAGE}:${DEV_MOVING_IMAGE_TAG}" \
             -f backend/cmd/mmseqs-job/Dockerfile backend
+
+      - name: Build and push mmtbx job image
+        run: |
+          set -euo pipefail
+          IMAGE="${REGISTRY}/${IMAGE_PREFIX}/dynamic-pdb-mmtbx-job"
+          docker buildx build --push \
+            --build-context lib=lib \
+            --build-arg GO_IMAGE="${DYNAMIC_PDB_MMTBX_GO_IMAGE}" \
+            --build-arg RUNTIME_IMAGE="${DYNAMIC_PDB_MMTBX_RUNTIME_IMAGE}" \
+            -t "${IMAGE}:${DEPLOY_IMAGE_TAG}" \
+            -t "${IMAGE}:${MOVING_IMAGE_TAG}" \
+            -t "${IMAGE}:${DEV_DEPLOY_IMAGE_TAG}" \
+            -t "${IMAGE}:${DEV_MOVING_IMAGE_TAG}" \
+            -f backend/mmtbx/Dockerfile backend
 
       - name: Build and push production website image
         run: |
