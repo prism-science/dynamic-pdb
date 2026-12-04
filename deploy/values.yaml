@@ -380,6 +380,38 @@ altlocRecomputeJob:
       cpu: 500m
       memory: 256Mi
 
+archiveImportJob:
+  # Adds newly released PDB entries that meet the inclusion rule (backend/config/<env>.yml,
+  # archive_import), each as an active entry with its Deposited model. A CronJob renders only when
+  # its mode is enabled here; a rendered one whose mode is off in backend/config/<env>.yml logs
+  # "archive import disabled" and exits. See README.md, "Archive import job".
+  weekly:
+    enabled: false
+    # Wednesdays 02:15 UTC, after the PDB's weekly release (Wednesday 00:00 UTC), away from the
+    # checksum job (:00), the re-derivation job (:30) and the mmseqs job (00:00).
+    schedule: "15 2 * * 3"
+  backfill:
+    enabled: false
+    # Nightly 23:15 UTC, off-peak; each run adds at most max_entries_per_run entries.
+    schedule: "15 23 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  backoffLimit: 0
+  # A run takes no new page after run_for (110 minutes by default); this ends one that hangs, and
+  # a backfill run before the Wednesday weekly run starts.
+  activeDeadlineSeconds: 7800
+  # Replaces the backend's 10s statement_timeout for the job only.
+  statementTimeout: 30s
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
 ingress:
   className: traefik
   annotations:

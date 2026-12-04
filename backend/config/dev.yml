@@ -113,3 +113,24 @@ downloads:
   # IDs are known, so dev archives call every deposited file "Reuse terms not yet confirmed by the
   # depositor"; PDB archive files are CC0 either way.
   cc0_depositors: []
+archive_import:
+  # The archive import job adds newly released PDB entries that meet the rule, each as an active
+  # entry with its Deposited model. See deploy/README.md, "Archive import job". To stop a mode, set
+  # its enabled: false.
+  weekly:
+    enabled: false
+    # The first release date the weekly run looks at (YYYY-MM-DD), required when weekly is on:
+    # its first window starts here, so the weekly run never backfills.
+    first_release_date: ""
+  backfill:
+    enabled: false
+    # The release window to backfill (YYYY-MM-DD, both included), required when backfill is on.
+    released_from: ""
+    released_to: ""
+  # The inclusion rule recovered from the entries Dynamic PDB holds. A changed rule judges the
+  # entries it skipped again when a run lists them.
+  rule:
+    methods:
+      - X-RAY DIFFRACTION
+    require_structure_factors: true
+    resolution_below: 2.0

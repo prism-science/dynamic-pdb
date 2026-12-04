@@ -2,7 +2,8 @@
 
 This chart deploys the Dynamic PDB backend, website, Flyway migrations, the S3
 proxy that serves CLI release artifacts, the MMseqs similarity job, the
-artifact checksum job, the model compounds job, and the archive re-derivation job.
+artifact checksum job, the model compounds job, the archive re-derivation job, and the archive
+import job.
 
 ## Environments and secrets
 
@@ -238,6 +239,105 @@ kubectl -n dev-dynamicpdb patch cronjob dev-dynamic-pdb-altloc-recompute-job -p 
 ```
 
 The lasting stop is a PR that removes the environment from the list; the CronJob is then pruned.
+
+## Archive import job
+
+The archive import job adds PDB entries released after the initial load. Each run lists the
+entries RCSB released in a window (RCSB Search, all methods), reads their method, structure-factor
+flag, resolution, status and related entries (RCSB GraphQL, 100 at a time), and judges each
+against the inclusion rule in `backend/config/<env>.yml` (`archive_import.rule`; by default X-ray
+diffraction, structure factors deposited, resolution below 2.0 Å). It runs
+`/app/archive-import-job -mode weekly|backfill` from the backend image with the database secret
+and the S3 secret (each new entry's thumbnail is copied into the bucket).
+
+- An entry that qualifies and is not held is created as an **active entry with its active
+  Deposited model**, as the system user, from the same builders the 7–14 day sync uses, so its
+  values are what a sync would give. Its FASTA file, polymer entities, residue data, metrics and
+  search rows are written in one transaction with its ledger row, and the entry and its model are
+  scheduled for the sync with the RCSB version they were built from. The checksum, coordinate
+  index, model compounds and mmseqs jobs pick the new files up on their own.
+- A re-refinement of an entry we hold (`_pdbx_database_related` content type `re-refinement`) is
+  filed as an **in-review Deposited model of that entry**, whatever the rule says. It shows in
+  `/review`; approving it is refused until the grouping rules ship, rejecting it works. When the
+  same run adds the original, the re-refinement is decided after it (an original listed later is
+  moved into the re-refinement's page of 100 IDs, along a chain of re-refinements too), and filed
+  under it. While the original's import fails and is tried again, the re-refinement is `failed`
+  too and is tried again with it.
+- An entry an active or in-review entry or model already names is never written
+  (`already_held`), so values a depositor typed are never changed. One held only by a revision in
+  review is judged again by the next run that lists it, since a reviewer may reject that revision.
+- An entry RCSB no longer serves as released is `skipped_rule` with reason `not_released`.
+
+Every decision is a row in `archive_import_items` (one per PDB ID, the latest decision), and every
+run a row in `archive_import_runs`, plus one `archive import finished` log line with the same
+counts. A PDB ID is decided once: added, filed, held by an active entry or model, or skipped by
+the same rule. A failure is tried on the next runs, three times in all, even when the run's window
+no longer lists it (so `listed` and `previously_decided` leave those out). A changed rule judges
+again the skipped entries a run lists. The weekly run lists only its own window, so after a rule
+change, entries released before it are judged again by a backfill over their release window
+(capped per night, like any backfill).
+
+Two modes, each its own CronJob in `values.yaml` (`archiveImportJob`) and its own switch in
+`backend/config/<env>.yml`:
+
+- **weekly**: Wednesdays 02:15 UTC, after the PDB's release. Its window runs from 14 days before
+  the end of the last complete weekly window to today, never before `first_release_date` (the
+  switch-on date), so it never backfills. It has no entry cap; a run takes no new page after
+  `run_for` (110 minutes) and the next run goes on.
+- **backfill**: nightly 23:15 UTC over `released_from`..`released_to`, oldest first, at most
+  `max_entries_per_run` (1,000) new entries a run. On for the planned backfill only.
+
+The two modes share one database lock, so they never run at once. Both are off in every
+environment. A CronJob that is rendered while its mode is off in the env config logs
+`archive import disabled` and exits. Switch-on order: dev weekly, then production weekly, then the
+backfill, each in its own PR. A first run on an environment is a dry run (`dry_run: true`), which
+writes ledger rows marked `dry_run` and nothing else. It decides as the real run would: a
+re-refinement of an entry it would add is `held_rerefinement`, with no `entry_id` yet:
+
+```yaml
+archive_import:
+  weekly:
+    enabled: true
+    dry_run: true
+    first_release_date: "YYYY-MM-DD"
+```
+
+Read the runs and the decisions:
+
+```sql
+select mode, dry_run, released_from, released_to, status, listed, previously_decided,
+       added, skipped_rule, held_rerefinement, already_held, failed, error, started_at, finished_at
+from archive_import_runs order by started_at desc limit 10;
+
+select outcome, reason, count(*) from archive_import_items
+where not dry_run group by outcome, reason order by outcome, reason;
+
+select pdb_id, attempts, error from archive_import_items where outcome = 'failed' order by pdb_id;
+```
+
+Stop a run's mode when any of these happens while it runs; the storage alarm fires at 5 GB free:
+
+- RDS `FreeStorageSpace` falls below 5.5 GB, or `TransactionLogsDiskUsage` passes 1.5 GB;
+- the API's p95 latency or its 5xx rate goes up;
+- the job log shows RCSB answering 429.
+
+The production backfill waits for the larger database disk. To stop a mode at once, before the
+config change reaches the cluster: suspend its CronJob (`weekly` or `backfill`) so no new run
+starts, delete the running Job (the one with `0/1` completions), then set the mode's
+`enabled: false`. A run reads its config only when it starts, so the config change alone does not
+stop it. The deleted Job's run stops on SIGTERM: the entry it was writing rolls back, and the run
+is recorded `failed`.
+
+```sh
+kubectl -n dynamicpdb patch cronjob dynamic-pdb-archive-import-backfill -p '{"spec":{"suspend":true}}'
+kubectl -n dynamicpdb get jobs | grep archive-import-backfill
+kubectl -n dynamicpdb delete job <the running job's name>
+```
+
+Rollback: `enabled: false` for the mode in `backend/config/<env>.yml`. Entries the job added stay;
+they are archive entries like the others and the sync keeps them current. `archive_import_items`
+names each one (`outcome = 'added'`, `entry_id`, `model_id`). The two tables are new and nothing
+references them, so they can stay when the code is rolled back.
 
 ## Checksum job
 
