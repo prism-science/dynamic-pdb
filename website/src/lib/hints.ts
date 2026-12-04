@@ -27,7 +27,7 @@ const LEVEL_IS_A_ROLE = [
   "A file's role in the workflow, set when the file is deposited. Not a measure of quality.",
 ] as const;
 
-/** docs/schema/dynamic-pdb-schema-v0.2.0.md and content/docs/data-organization.md. */
+/** docs/schema/dynamic-pdb-schema-v0.3.0.md and content/docs/data-organization.md. */
 export const LEVEL_HINTS = {
   L0: {
     title: "L0 Source",
@@ -93,17 +93,17 @@ export const MODEL_FACT_HINTS: Record<string, HintNote> = {
       ["not", "A measure of quality."],
     ],
   },
-  // Schema v0.2.0, StructureModelType.
+  // Schema v0.3.0, StructureModelType.
   "Model type": {
     title: "Model type",
     is: "How the coordinates represent the structure.",
     rows: [
-      ["values", "Single Conformer, Multiconformer, Ensemble."],
+      ["values", "Single Conformer, Multiconformer, Ensemble, Deposited."],
       ["Ensemble", "Holds several whole-model states."],
       ["Deposited", "An unchanged import from the PDB."],
     ],
   },
-  // Schema v0.2.0, ModelPurpose.
+  // Schema v0.3.0, ModelPurpose.
   Purpose: {
     title: "Purpose",
     is: "What the model was made for.",
@@ -121,7 +121,7 @@ export const EVALUATIONS_HINT: HintNote = {
   rows: [
     ["purple mark", "This model."],
     ["grey marks", "The entry's other models."],
-    ["R-work, R-free", "Good below 0.25, poor from 0.30."],
+    ["R-work, R-free", "Good below 0.25, poor from 0.30, regardless of resolution."],
     ["RSCC", "Good from 0.90, poor below 0.80."],
     ["Clashscore", "Good below 10, poor from 20."],
     ["MolProbity", "Good below 2, poor from 3."],
@@ -135,7 +135,7 @@ export const MODEL_FIGURES_HINT: HintNote = {
   is: "Each model's validation figures as the catalogue stores them, not recomputed here.",
   rows: [
     ["amber, red", "A value past the two fixed thresholds below."],
-    ["R-work, R-free", "0.25 and 0.30."],
+    ["R-work, R-free", "0.25 and 0.30, regardless of resolution."],
     ["RSCC", "0.90 and 0.80."],
     ["Clashscore", "10 and 20."],
     ["MolProbity", "2 and 3."],
