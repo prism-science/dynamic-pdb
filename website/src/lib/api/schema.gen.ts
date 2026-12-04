@@ -380,7 +380,7 @@ export interface paths {
          * List and search models
          * @description Lists models from their current active revisions across active entries, oldest first. Each result is one model. Search filters narrow the list: entry filters apply to the model's entry (its active revision), model filters to that same model, never to another model of the entry. Different filters must all match; several values of one filter mean any of them. A missing value (no resolution, unknown Ligands and Cofactors, no metric value) never matches a filter that asks for a value or a range; metric_missing finds missing metric values.
          *
-         *     Search filters, meta.total, and the entry, flagged_for_review, review_flags and compounds_needing_review fields are available only where the server enables model search; elsewhere a filter parameter gets 400 and the response has none of them. The protein chain filters (protein_chains_min, protein_chain_length_min, protein_chain_length_max, protein_chain_mode) have a switch of their own.
+         *     Search filters, meta.total, and the entry, flagged_for_review, review_flags and compounds_needing_review fields are available only where the server enables model search; elsewhere a filter parameter gets 400 and the response has none of them. The protein chain filters (protein_chains_min, protein_chain_length_min, protein_chain_length_max, protein_chain_mode) have a switch of their own, and so do the metadata filters (space_group, collection_temperature_min, collection_temperature_max, growth_ph_min, growth_ph_max, altloc_fraction_min, altloc_fraction_max, refinement_software, author).
          *
          *     Review flags: every caller sees whether a result is flagged for review (flagged_for_review) and may filter by it (flagged). The open issues (review_flags) are only for signed-in users with the reviewer or admin role; signing in alone grants neither.
          */
@@ -3786,12 +3786,30 @@ export interface operations {
                 uniprot?: string[];
                 /** @description Entry filter. Models whose entry lists one of these chemical component IDs (for example ADP) in its curated Ligands or its Cofactors, ignoring case. An entry whose lists are unknown (absent) never matches. Compounds found in a model's coordinate file are the separate compound filter. */
                 ligand_or_cofactor?: string[];
+                /** @description Entry filter. Models whose entry's space group is one of these Hermann–Mauguin symbols, ignoring case and spaces: "P212121" matches "P 21 21 21". Settings are not folded: "P 1 21 1" and "P 21" are different values. An entry with no space group never matches. Available only where the server enables the metadata filters (model_search.metadata_filters_enabled); elsewhere 400. */
+                space_group?: string[];
+                /** @description Entry filter. Models whose entry has a diffraction experiment collected at this temperature or above, in kelvin (inclusive; crystallography.crystals[].diffractions[].temperature_kelvin). With collection_temperature_max, one diffraction experiment must be within both. An entry with no collection temperature never matches. Available only where the server enables the metadata filters; elsewhere 400. */
+                collection_temperature_min?: number;
+                /** @description Entry filter. Models whose entry has a diffraction experiment collected at this temperature or below, in kelvin (inclusive). See collection_temperature_min. */
+                collection_temperature_max?: number;
+                /** @description Entry filter. Models whose entry has a crystal grown at this pH or above (inclusive; crystallography.crystals[].growth.ph). With growth_ph_max, one crystal must be within both. An entry with no growth pH never matches. Available only where the server enables the metadata filters; elsewhere 400. */
+                growth_ph_min?: number;
+                /** @description Entry filter. Models whose entry has a crystal grown at this pH or below (inclusive). See growth_ph_min. */
+                growth_ph_max?: number;
                 /** @description Model filter. Models of one of these types. */
                 model_type?: components["schemas"]["StructureModelType"][];
                 /** @description Model filter. Models with one of these purposes. */
                 purpose?: components["schemas"]["ModelPurpose"][];
                 /** @description Model filter. Where the model comes from: pdb_archive is a model taken unchanged from a PDB deposition (model type Deposited, or origin archive, which includes re-refinements filed under the entry of their experimental data); dynamic_pdb_deposit is every other model. */
                 source?: components["schemas"]["ModelSearchSource"][];
+                /** @description Model filter. Models whose altloc_fraction (the fraction of the first model's polymer residues with two or more conformers, 0 to 1) is at least this value (inclusive). A model with no altloc_fraction never matches. Available only where the server enables the metadata filters; elsewhere 400. */
+                altloc_fraction_min?: number;
+                /** @description Model filter. Models whose altloc_fraction is at most this value (inclusive). See altloc_fraction_min. */
+                altloc_fraction_max?: number;
+                /** @description Model filter. Models whose r_work or r_free value names one of these programs as its software (the metric's software_name), ignoring case. The name is matched whole, as stored: "SHELXL" does not match "SHELXL-97", so give each spelling wanted. A model whose R-factors name no software never matches. Available only where the server enables the metadata filters; elsewhere 400. */
+                refinement_software?: string[];
+                /** @description Model filter. Models listing one of these names among their authors, ignoring case. The name is matched whole, as the model states it (archive models: "Surname, I.N.", for example "Fraser, J.S."). A model with no authors never matches. Available only where the server enables the metadata filters; elsewhere 400. */
+                author?: string[];
                 /** @description Model filter. Models whose own PDB ID (external_refs.pdb) is one of these, ignoring case: a deposited model, or a re-refinement filed under the entry of its experimental data. Each result is that model with its entry, so searching any PDB ID of an entry that holds several depositions selects the model with that PDB ID. Computed models carry no PDB ID and never match. */
                 pdb_id?: string[];
                 /** @description Model filter. Models with at least one file of one of these levels attached to the model. Levels belong to files, not to models. */
