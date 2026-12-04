@@ -34,6 +34,7 @@ type DB struct {
 	MigrationReviews            *MigrationReviewsRepository
 	Selections                  *SelectionsRepository
 	Downloads                   *DownloadsRepository
+	AltlocFractions             *AltlocFractionsRepository
 
 	sqlx *sqlx.DB
 	// probe is a separate single-connection pool for Ping, so health checks never queue
@@ -108,6 +109,7 @@ func NewDB(cfg Config) (*DB, error) {
 		MigrationReviews:            NewMigrationReviewsRepository(sqlxDB, queriers),
 		Selections:                  NewSelectionsRepository(sqlxDB, queriers),
 		Downloads:                   NewDownloadsRepository(sqlxDB, queriers),
+		AltlocFractions:             NewAltlocFractionsRepository(sqlxDB, queriers),
 		sqlx:                        sqlxDB,
 		probe:                       probe,
 		txManager:                   txManager,

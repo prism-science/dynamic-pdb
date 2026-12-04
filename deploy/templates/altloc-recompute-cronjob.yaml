@@ -1,0 +1,73 @@
+{{- if .Values.altlocRecomputeJob.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "dynamic-pdb.altlocRecomputeJobName" . }}
+  labels:
+    {{- include "dynamic-pdb.labels" . | nindent 4 }}
+    {{- include "dynamic-pdb.altlocRecomputeJob.selectorLabels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.altlocRecomputeJob.schedule | quote }}
+  {{- if .Values.altlocRecomputeJob.timeZone }}
+  timeZone: {{ .Values.altlocRecomputeJob.timeZone | quote }}
+  {{- end }}
+  concurrencyPolicy: {{ .Values.altlocRecomputeJob.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ .Values.altlocRecomputeJob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.altlocRecomputeJob.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: {{ .Values.altlocRecomputeJob.backoffLimit }}
+      activeDeadlineSeconds: {{ .Values.altlocRecomputeJob.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "dynamic-pdb.labels" . | nindent 12 }}
+            {{- include "dynamic-pdb.altlocRecomputeJob.selectorLabels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: altloc-recompute-job
+              image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
+              imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+              command: ["/app/altloc-recompute"]
+              args:
+                - {{ printf "--model-type=%s" .Values.altlocRecomputeJob.modelType | quote }}
+                - {{ printf "--limit=%v" .Values.altlocRecomputeJob.limit | quote }}
+                - {{ printf "--rate=%v" .Values.altlocRecomputeJob.rate | quote }}
+                - {{ printf "--page-size=%v" .Values.altlocRecomputeJob.pageSize | quote }}
+                {{- if not .Values.altlocRecomputeJob.dryRun }}
+                - "--apply"
+                {{- end }}
+              env:
+                - name: DYNAMIC_PDB_ENV
+                  value: {{ .Values.backend.configProfile | quote }}
+                - name: DYNAMIC_PDB_DB_HOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: host
+                - name: DYNAMIC_PDB_DB_PORT
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: port
+                - name: DYNAMIC_PDB_DB_NAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: database
+                - name: DYNAMIC_PDB_DB_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: username
+                - name: DYNAMIC_PDB_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: password
+                - name: DYNAMIC_PDB_DB_STATEMENT_TIMEOUT
+                  value: {{ .Values.altlocRecomputeJob.statementTimeout | quote }}
+              resources:
+                {{- toYaml .Values.altlocRecomputeJob.resources | nindent 16 }}
+{{- end }}

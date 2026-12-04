@@ -379,6 +379,9 @@ func (s *modelSyncStrategy) saveModelUpdate(
 		revision.PrimaryArtifactID = coordinatePrimaryArtifact(
 			currentRevision.PrimaryArtifactID, change.previous.ID, change.replacement.ID,
 		)
+		revision.Metadata.AltLocFraction = coordinateAltlocFraction(
+			currentRevision.Metadata.AltLocFraction, currentRevision.PrimaryArtifactID, change.previous.ID,
+		)
 	}
 
 	if err := s.database.Do(ctx, func(ctx context.Context) error {

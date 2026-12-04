@@ -295,6 +295,41 @@ archiveRederiveJob:
       cpu: "1"
       memory: 512Mi
 
+altlocRecomputeJob:
+  enabled: false
+  # Daily at 03:15, away from the mmseqs job (00:00), the checksum job (every hour at :00) and the
+  # archive re-derivation (every hour at :30).
+  schedule: "15 3 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  backoffLimit: 0
+  # A run of `limit` changes at `rate` a second takes about 10 minutes; this ends a stuck one.
+  activeDeadlineSeconds: 3300
+  # The daily run gives new Deposited models their altloc_fraction once their file is counted, and
+  # gives it back after an archive sync replaced a model's file. The first fill of each type runs
+  # by hand (see deploy/README.md).
+  modelType: Deposited
+  # true logs what the run would change and writes nothing.
+  dryRun: false
+  # Caps the models one run changes; 0 means no cap. A run still reads the metadata of every
+  # active Deposited revision to compare values (about 0.65 GB on prod).
+  limit: 3000
+  # Models changed a second: each change writes about 50 kB of WAL.
+  rate: 5
+  # Revisions one listing reads.
+  pageSize: 500
+  # Replaces the backend's 10s statement_timeout for the job only.
+  statementTimeout: 30s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
 ingress:
   className: traefik
   annotations:
