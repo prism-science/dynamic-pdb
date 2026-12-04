@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +90,11 @@ type ComputedChange struct {
 	ChangeSummary string
 	// Metadata are the metadata values the new revision gets, at most one per field.
 	Metadata []ComputedMetadataValue
+	// Runs are the runs the new revision gets, each with the files it read and the files it made.
+	Runs []ComputedRun
+	// Metrics are the metrics the new revision gets, at most one per key, each made by one of Runs.
+	// The new revision keeps the base revision's other metrics.
+	Metrics []ComputedMetric
 	// Recheck, when set, runs in the write's transaction under the entry lock, after the other
 	// checks, with the base revision as the transaction reads it. It lets the caller check again
 	// that what it computed from still holds. False writes nothing (ComputedPreconditionFailed).
@@ -113,6 +120,49 @@ type ComputedMetadataValue struct {
 	Previous any
 }
 
+// ComputedRun is one run of a program that computed values of the change. The provenance rules
+// (validation.ModelRuns) ask every run of a computed model for its software, its version, an
+// input file and an output file, so every ComputedRun has them all.
+type ComputedRun struct {
+	// Ref names the run inside the change; a metric names the run that made it by its Ref.
+	Ref             string
+	Name            string
+	SoftwareName    string
+	SoftwareVersion string
+	Command         string
+	Parameters      map[string]any
+	StartedAt       time.Time
+	FinishedAt      time.Time
+	// Inputs are files the run read. Each must be linked to the base revision.
+	Inputs []uuid.UUID
+	// Outputs are files the run made, already stored at their URI. Write creates them and links
+	// them to the new revision.
+	Outputs []ComputedFile
+}
+
+// ComputedFile is a file a run made.
+type ComputedFile struct {
+	ID        uuid.UUID
+	Name      string
+	Level     models.ArtifactLevel
+	Type      models.ArtifactType
+	Format    string
+	URI       string
+	SHA256    string
+	SizeBytes int64
+}
+
+// ComputedMetric is one metric value a run made.
+type ComputedMetric struct {
+	Key   models.MetricKey
+	Value float64
+	// RunRef is the Ref of the run in the change that made the value.
+	RunRef string
+	// Replaces is the metric with this key the caller saw in the base revision; nil when it saw
+	// none. Write writes nothing when the base revision holds another.
+	Replaces *uuid.UUID
+}
+
 // ComputedStatus is what a Write did.
 type ComputedStatus string
 
@@ -128,9 +178,11 @@ const (
 	// ComputedRevisionInReview: a revision of the model waits for review. A new active revision
 	// would make it unapprovable, since its parent would no longer be active.
 	ComputedRevisionInReview ComputedStatus = "revision_in_review"
-	// ComputedPreconditionFailed: a metadata value's Previous no longer matches the base
-	// revision, or Recheck returned false.
+	// ComputedPreconditionFailed: a metadata value's Previous or a metric's Replaces no longer
+	// matches the base revision, or Recheck returned false.
 	ComputedPreconditionFailed ComputedStatus = "precondition_failed"
+	// ComputedInputNotLinked: a run's input file is not linked to the base revision.
+	ComputedInputNotLinked ComputedStatus = "input_not_linked"
 )
 
 // ComputedOutcome is the result of a Write.
@@ -138,6 +190,10 @@ type ComputedOutcome struct {
 	Status ComputedStatus
 	// RevisionID is the new revision, set when Status is ComputedWritten.
 	RevisionID uuid.UUID
+	// RunIDs and MetricIDs are the new runs and metrics, in the change's order, set when Status
+	// is ComputedWritten.
+	RunIDs    []uuid.UUID
+	MetricIDs []uuid.UUID
 }
 
 // Write checks change, then in one transaction checks it again against the model as the
@@ -191,6 +247,13 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 			return ComputedOutcome{Status: ComputedPreconditionFailed}, nil
 		}
 	}
+	status, err = w.checkRunsAndMetrics(ctx, *base, change)
+	if err != nil {
+		return ComputedOutcome{}, fmt.Errorf("check runs and metrics: %w", err)
+	}
+	if status != "" {
+		return ComputedOutcome{Status: status}, nil
+	}
 	if change.Recheck != nil {
 		holds, err := change.Recheck(ctx, *base)
 		if err != nil {
@@ -215,8 +278,13 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 	if err := w.database.Runs.CopyModelRevisionLinks(ctx, base.ID, created.ID); err != nil {
 		return ComputedOutcome{}, fmt.Errorf("copy run links: %w", err)
 	}
-	if err := w.database.Metrics.CopyModelRevisionLinks(ctx, base.ID, created.ID); err != nil {
+	if err := w.database.Metrics.CopyModelRevisionLinksExcludingKeys(ctx, base.ID, created.ID, change.metricKeys()); err != nil {
 		return ComputedOutcome{}, fmt.Errorf("copy metric links: %w", err)
+	}
+	// Links go on before activation: a published revision refuses new run links and run files.
+	runIDs, metricIDs, err := w.addRunsAndMetrics(ctx, created.ID, change)
+	if err != nil {
+		return ComputedOutcome{}, fmt.Errorf("add runs and metrics: %w", err)
 	}
 	activated, err := w.database.Models.ActivateRevision(ctx, created.ID)
 	if err != nil {
@@ -228,7 +296,178 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 	if err := w.database.EntrySearch.IndexModelRevision(ctx, *activated); err != nil {
 		return ComputedOutcome{}, fmt.Errorf("index active model revision: %w", err)
 	}
-	return ComputedOutcome{Status: ComputedWritten, RevisionID: activated.ID}, nil
+	return ComputedOutcome{Status: ComputedWritten, RevisionID: activated.ID, RunIDs: runIDs, MetricIDs: metricIDs}, nil
+}
+
+// checkRunsAndMetrics checks the change's runs and metrics against the base revision: every run
+// input is linked to it, and for every metric key it holds the metric the caller saw (Replaces),
+// or none when the caller saw none.
+func (w *ComputedRevisionWriter) checkRunsAndMetrics(
+	ctx context.Context,
+	base models.ModelRevision,
+	change ComputedChange,
+) (ComputedStatus, error) {
+	if len(change.Runs) > 0 {
+		linked, err := w.database.Artifacts.ModelRevisionArtifactIDs(ctx, base.ID)
+		if err != nil {
+			return "", fmt.Errorf("list artifacts of the base revision: %w", err)
+		}
+		for _, run := range change.Runs {
+			for _, input := range run.Inputs {
+				if !slices.Contains(linked, input) {
+					return ComputedInputNotLinked, nil
+				}
+			}
+		}
+	}
+	if len(change.Metrics) == 0 {
+		return "", nil
+	}
+	held, err := w.database.Metrics.List(ctx, db.MetricFilters{ModelRevisionID: &base.ID, Keys: change.metricKeys()})
+	if err != nil {
+		return "", fmt.Errorf("list metrics of the base revision: %w", err)
+	}
+	for _, metric := range change.Metrics {
+		var heldIDs []uuid.UUID
+		for _, heldMetric := range held {
+			if heldMetric.Key == metric.Key {
+				heldIDs = append(heldIDs, heldMetric.ID)
+			}
+		}
+		seen := len(heldIDs) == 0
+		if metric.Replaces != nil {
+			seen = len(heldIDs) == 1 && heldIDs[0] == *metric.Replaces
+		}
+		if !seen {
+			return ComputedPreconditionFailed, nil
+		}
+	}
+	return "", nil
+}
+
+// addRunsAndMetrics creates the change's output files, runs and metrics and links them to the new
+// revision. It returns the new run and metric IDs in the change's order.
+func (w *ComputedRevisionWriter) addRunsAndMetrics(
+	ctx context.Context,
+	revisionID uuid.UUID,
+	change ComputedChange,
+) ([]uuid.UUID, []uuid.UUID, error) {
+	now := w.now()
+	systemUserID := uuid.MustParse(models.SystemUserID)
+	runs := make(map[string]models.Run, len(change.Runs))
+	// Nil, not empty, when the change has no runs or metrics: the outcome then says nothing new.
+	var runIDs []uuid.UUID
+	for _, computed := range change.Runs {
+		for _, output := range computed.Outputs {
+			if _, err := w.database.Artifacts.Create(ctx, output.artifact(systemUserID, now)); err != nil {
+				return nil, nil, fmt.Errorf("create output file %s of run %s: %w", output.ID, computed.Ref, err)
+			}
+			if err := w.database.Artifacts.AttachToModelRevision(ctx, revisionID, output.ID); err != nil {
+				return nil, nil, fmt.Errorf("link output file %s: %w", output.ID, err)
+			}
+		}
+		run, err := computed.run(systemUserID, now)
+		if err != nil {
+			return nil, nil, fmt.Errorf("run %s: %w", computed.Ref, err)
+		}
+		created, err := w.database.Runs.Create(ctx, run)
+		if err != nil {
+			return nil, nil, fmt.Errorf("create run %s: %w", computed.Ref, err)
+		}
+		if err := w.database.Runs.AttachToModelRevision(ctx, revisionID, created.ID); err != nil {
+			return nil, nil, fmt.Errorf("link run %s: %w", computed.Ref, err)
+		}
+		for _, input := range computed.Inputs {
+			if err := w.database.Runs.AttachArtifact(ctx, created.ID, input, models.RunArtifactDirectionInput); err != nil {
+				return nil, nil, fmt.Errorf("link input %s of run %s: %w", input, computed.Ref, err)
+			}
+		}
+		for _, output := range computed.Outputs {
+			if err := w.database.Runs.AttachArtifact(ctx, created.ID, output.ID, models.RunArtifactDirectionOutput); err != nil {
+				return nil, nil, fmt.Errorf("link output %s of run %s: %w", output.ID, computed.Ref, err)
+			}
+		}
+		runs[computed.Ref] = *created
+		runIDs = append(runIDs, created.ID)
+	}
+
+	var metricIDs []uuid.UUID
+	for _, computed := range change.Metrics {
+		run := runs[computed.RunRef]
+		id, err := uuid.NewV7()
+		if err != nil {
+			return nil, nil, fmt.Errorf("new metric id: %w", err)
+		}
+		created, err := w.database.Metrics.Create(ctx, models.Metric{
+			ID:              id,
+			Key:             computed.Key,
+			Value:           computed.Value,
+			SoftwareName:    run.SoftwareName,
+			SoftwareVersion: run.SoftwareVersion,
+			RunID:           new(run.ID),
+			CreatedAt:       now,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("create %s metric: %w", computed.Key, err)
+		}
+		if err := w.database.Metrics.AttachToModelRevision(ctx, revisionID, created.ID); err != nil {
+			return nil, nil, fmt.Errorf("link %s metric: %w", computed.Key, err)
+		}
+		metricIDs = append(metricIDs, created.ID)
+	}
+	return runIDs, metricIDs, nil
+}
+
+// run is the run as stored, with a new time-ordered ID.
+func (computed ComputedRun) run(createdBy uuid.UUID, now time.Time) (models.Run, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return models.Run{}, fmt.Errorf("new run id: %w", err)
+	}
+	parameters := computed.Parameters
+	if parameters == nil {
+		parameters = map[string]any{}
+	}
+	return models.Run{
+		ID:              id,
+		Name:            computed.Name,
+		SoftwareName:    new(computed.SoftwareName),
+		SoftwareVersion: new(computed.SoftwareVersion),
+		Command:         new(computed.Command),
+		Parameters:      parameters,
+		Metadata:        map[string]any{},
+		StartedAt:       new(computed.StartedAt),
+		FinishedAt:      new(computed.FinishedAt),
+		CreatedBy:       createdBy,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}, nil
+}
+
+// artifact is the output file as stored.
+func (file ComputedFile) artifact(createdBy uuid.UUID, now time.Time) models.Artifact {
+	return models.Artifact{
+		ID:        file.ID,
+		Name:      file.Name,
+		Level:     file.Level,
+		Type:      file.Type,
+		URI:       new(file.URI),
+		SHA256:    new(file.SHA256),
+		Format:    new(file.Format),
+		SizeBytes: new(file.SizeBytes),
+		Metadata:  map[string]any{},
+		CreatedBy: createdBy,
+		CreatedAt: now,
+	}
+}
+
+// metricKeys are the keys the change writes.
+func (change ComputedChange) metricKeys() []models.MetricKey {
+	keys := make([]models.MetricKey, 0, len(change.Metrics))
+	for _, metric := range change.Metrics {
+		keys = append(keys, metric.Key)
+	}
+	return keys
 }
 
 // checkBase returns the base revision when the entry is active, the model is not deleted, the
@@ -354,8 +593,14 @@ func (change ComputedChange) validate() error {
 		return errors.New("base revision ID is empty")
 	case strings.TrimSpace(change.ChangeSummary) == "":
 		return errors.New("change summary is empty")
-	case len(change.Metadata) == 0:
+	case len(change.Metadata) == 0 && len(change.Metrics) == 0:
 		return errors.New("no computed value to write")
+	}
+	if err := change.validateRuns(); err != nil {
+		return fmt.Errorf("runs: %w", err)
+	}
+	if err := change.validateMetrics(); err != nil {
+		return fmt.Errorf("metrics: %w", err)
 	}
 	fields := map[ComputedMetadataField]bool{}
 	for _, value := range change.Metadata {
@@ -376,6 +621,98 @@ func (change ComputedChange) validate() error {
 	}
 	if err := writtenFieldErrors(alone, change.Metadata); err != nil {
 		return fmt.Errorf("check the written values: %w", err)
+	}
+	return nil
+}
+
+// validateRuns checks each run in itself: a unique Ref, a name, software and version, and at least
+// one input and one output file, each file once.
+func (change ComputedChange) validateRuns() error {
+	refs := map[string]bool{}
+	files := map[uuid.UUID]bool{}
+	for _, run := range change.Runs {
+		switch {
+		case strings.TrimSpace(run.Ref) == "":
+			return errors.New("a run has no ref")
+		case refs[run.Ref]:
+			return fmt.Errorf("run ref %s is used twice", run.Ref)
+		case strings.TrimSpace(run.Name) == "":
+			return fmt.Errorf("run %s has no name", run.Ref)
+		case strings.TrimSpace(run.SoftwareName) == "" || strings.TrimSpace(run.SoftwareVersion) == "":
+			return fmt.Errorf("run %s does not name its software and version", run.Ref)
+		case len(run.Inputs) == 0 || len(run.Outputs) == 0:
+			return fmt.Errorf("run %s needs at least one input and one output file", run.Ref)
+		}
+		refs[run.Ref] = true
+		for _, input := range run.Inputs {
+			if input == uuid.Nil || files[input] {
+				return fmt.Errorf("run %s: input file %s is empty or listed twice", run.Ref, input)
+			}
+			files[input] = true
+		}
+		for _, output := range run.Outputs {
+			if output.ID == uuid.Nil || files[output.ID] {
+				return fmt.Errorf("run %s: output file %s is empty or listed twice", run.Ref, output.ID)
+			}
+			files[output.ID] = true
+			if err := output.validate(); err != nil {
+				return fmt.Errorf("run %s: output file %s: %w", run.Ref, output.ID, err)
+			}
+		}
+	}
+	return nil
+}
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func (file ComputedFile) validate() error {
+	if err := file.Level.Validate(); err != nil {
+		return fmt.Errorf("level: %w", err)
+	}
+	if err := file.Type.Validate(); err != nil {
+		return fmt.Errorf("type: %w", err)
+	}
+	switch {
+	case strings.TrimSpace(file.Name) == "":
+		return errors.New("has no name")
+	case strings.TrimSpace(file.URI) == "":
+		return errors.New("has no URI")
+	case strings.TrimSpace(file.Format) == "":
+		return errors.New("has no format")
+	case !sha256Hex.MatchString(file.SHA256):
+		return fmt.Errorf("SHA-256 %q is not 64 lowercase hex digits", file.SHA256)
+	case file.SizeBytes < 0:
+		return fmt.Errorf("size %d is negative", file.SizeBytes)
+	}
+	return nil
+}
+
+// validateMetrics checks each metric in itself: a known key that is not an archive metric (those
+// come from RCSB, with their field sources), once per change, a finite value, and the Ref of a run
+// in the change.
+func (change ComputedChange) validateMetrics() error {
+	refs := map[string]bool{}
+	for _, run := range change.Runs {
+		refs[run.Ref] = true
+	}
+	keys := map[models.MetricKey]bool{}
+	for _, metric := range change.Metrics {
+		if err := metric.Key.Validate(); err != nil {
+			return fmt.Errorf("metric: %w", err)
+		}
+		switch {
+		case slices.Contains(models.ArchiveMetricKeys, metric.Key):
+			return fmt.Errorf("metric %s is an archive metric, which only the archive sync writes", metric.Key)
+		case keys[metric.Key]:
+			return fmt.Errorf("metric %s is set twice", metric.Key)
+		case math.IsNaN(metric.Value) || math.IsInf(metric.Value, 0):
+			return fmt.Errorf("metric %s value %v is not a finite number", metric.Key, metric.Value)
+		case !refs[metric.RunRef]:
+			return fmt.Errorf("metric %s names run %q, which is not in the change", metric.Key, metric.RunRef)
+		case metric.Replaces != nil && *metric.Replaces == uuid.Nil:
+			return fmt.Errorf("metric %s replaces an empty metric ID", metric.Key)
+		}
+		keys[metric.Key] = true
 	}
 	return nil
 }

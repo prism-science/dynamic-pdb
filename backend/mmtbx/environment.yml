@@ -1,0 +1,9 @@
+# Python environment of the mmtbx job image. lock.sh turns it into the explicit lockfiles
+# (conda-linux-64.lock, conda-linux-aarch64.lock) that the Dockerfile installs, so every build
+# gets the same packages. The cctbx version here is the one every computed value records.
+name: mmtbx
+channels:
+  - conda-forge
+dependencies:
+  - cctbx-base=2026.10=*_1
+  - python=3.12.*

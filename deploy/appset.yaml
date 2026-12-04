@@ -82,6 +82,9 @@ spec:
             mmseqsJob:
               image:
                 tag: "{{ .imageTagPrefix }}sha-{{ .sha }}"
+            modelRsccJob:
+              image:
+                tag: "{{ .imageTagPrefix }}sha-{{ .sha }}"
       destination:
         server: https://kubernetes.default.svc
         namespace: "{{ .namespace }}"

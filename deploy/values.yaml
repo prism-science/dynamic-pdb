@@ -183,6 +183,51 @@ modelCompoundsJob:
       cpu: "1"
       memory: 1Gi
 
+# Computes the whole-model RSCC (CC_mask) of every X-ray model with its entry's deposited
+# structure factors, with the pinned cctbx (backend/mmtbx), and stores each value in a new
+# revision of the model with the run that computed it. Off: dev and production switch it on in
+# their own PRs, and backend/config/<env>.yml keeps a switched-on job in dry runs (counts only)
+# until model_rscc.dry_run is false there. See the README, "Model RSCC job".
+modelRsccJob:
+  enabled: false
+  schedule: "0 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  backoffLimit: 0
+  # Pods that share the queue; each scores one model at a time on one CPU.
+  parallelism: 1
+  # A pod claims models for 50 minutes (backend config claim_for); its last model may take
+  # modelTimeout plus two downloads and an upload (10 minutes each at most). This ends a run that
+  # hangs after all of that.
+  activeDeadlineSeconds: 7200
+  image:
+    repository: harbor.astera.sh/dynamicpdb/dynamic-pdb-mmtbx-job
+    # deploy/appset.yaml sets the deployed commit's tag once it is applied with this job in it.
+    tag: latest
+    pullPolicy: IfNotPresent
+  # Caps the models one pod claims a run; 0 means no cap.
+  maxModelsPerRun: 0
+  # Caps the new revisions each pod writes a second.
+  maxWritesPerSecond: "2"
+  # One model's run: a run over either limit is recorded as failed (timeout, memory_limit), and
+  # the model gets no value. The pilot's largest model, a 67-member Ensemble of 144k atoms, took
+  # 20 s and 0.7 GB on one CPU.
+  modelTimeout: 30m
+  modelMemoryLimitMB: 6144
+  # The largest statement claims one model or writes one revision.
+  statementTimeout: 30s
+  workDirSizeLimit: 2Gi
+  # The memory limit leaves room above modelMemoryLimitMB for the Go process and the page cache.
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 7Gi
+
 # Reads every model file in our bucket (and the checksum job's copy of each archive model file)
 # and stores its chains: author chain, entity, deposited length, modeled residues and whether it
 # is a protein (S2), one file at a time, outside the API pods. The model search's chain filters

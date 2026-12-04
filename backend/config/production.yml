@@ -79,6 +79,10 @@ compounds:
   # the queue up each run (archive_fill). See deploy/README.md, "Archive model files".
   archive_files: true
   archive_fill: false
+model_rscc:
+  # Once deploy/values.yaml switches the model-rscc job on, its runs only count the models they
+  # would score until this is false. See deploy/README.md, "Model RSCC job".
+  dry_run: true
 coordinate_index:
   # The coordinate-index job (S2) also reads archive model files, from the checksum job's copies,
   # through its recent window and its fill. See deploy/README.md, "Coordinate index job".

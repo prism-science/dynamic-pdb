@@ -30,6 +30,7 @@ type DB struct {
 	InteractionSets             *InteractionSetsRepository
 	ArchiveRederivations        *ArchiveRederivationsRepository
 	ModeledCompounds            *ModeledCompoundsRepository
+	ModelComputations           *ModelComputationsRepository
 	CoordinateIndex             *CoordinateIndexRepository
 	MigrationReviews            *MigrationReviewsRepository
 	Selections                  *SelectionsRepository
@@ -105,6 +106,7 @@ func NewDB(cfg Config) (*DB, error) {
 		InteractionSets:             NewInteractionSetsRepository(sqlxDB, queriers),
 		ArchiveRederivations:        NewArchiveRederivationsRepository(sqlxDB, queriers),
 		ModeledCompounds:            NewModeledCompoundsRepository(sqlxDB, queriers),
+		ModelComputations:           NewModelComputationsRepository(sqlxDB, queriers),
 		CoordinateIndex:             NewCoordinateIndexRepository(sqlxDB, queriers),
 		MigrationReviews:            NewMigrationReviewsRepository(sqlxDB, queriers),
 		Selections:                  NewSelectionsRepository(sqlxDB, queriers),

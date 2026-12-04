@@ -38,6 +38,10 @@
 {{- printf "%s-model-compounds-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "dynamic-pdb.modelRsccJobName" -}}
+{{- printf "%s-model-rscc-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
 {{- define "dynamic-pdb.coordinateIndexJobName" -}}
 {{- printf "%s-coordinate-index-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -113,6 +117,11 @@ app.kubernetes.io/component: altloc-recompute-job
 {{- define "dynamic-pdb.modelCompoundsJob.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "dynamic-pdb.modelCompoundsJobName" . }}
 app.kubernetes.io/component: model-compounds-job
+{{- end -}}
+
+{{- define "dynamic-pdb.modelRsccJob.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "dynamic-pdb.modelRsccJobName" . }}
+app.kubernetes.io/component: model-rscc-job
 {{- end -}}
 
 {{- define "dynamic-pdb.coordinateIndexJob.selectorLabels" -}}
