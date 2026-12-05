@@ -783,12 +783,12 @@ func Test_should_leave_metadata_filters_off_unless_config_or_env_var_sets_them(t
 	assert.True(t, withEnv.ModelSearch.MetadataFiltersEnabled)
 }
 
-func Test_should_turn_metadata_filters_on_only_locally_until_their_switch_on(t *testing.T) {
+func Test_should_turn_metadata_filters_on_in_every_environment(t *testing.T) {
 	// given
 	t.Chdir(filepath.Join("..", ".."))
 	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
 	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
-	expected := map[string]bool{"local": true, "dev": false, "production": false}
+	expected := map[string]bool{"local": true, "dev": true, "production": true}
 
 	for name, enabled := range expected {
 		// when

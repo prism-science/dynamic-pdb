@@ -110,10 +110,10 @@ model_search:
   # either parameter then gets 400.
   related_dataset_filters_enabled: true
   # The metadata filters (space_group, collection_temperature, growth_ph, altloc_fraction,
-  # refinement_software, author) stay off until their switch-on PR, after dev. Off, any of them
-  # gets 400. Rollback after the switch-on: false here, or
-  # DYNAMIC_PDB_MODEL_SEARCH_METADATA_FILTERS_ENABLED=false.
-  metadata_filters_enabled: false
+  # refinement_software, author): on since their switch-on PR, with the website's controls for
+  # them. Rollback: false here, in a PR (ArgoCD's self-heal undoes an env var set on the
+  # Deployment by hand); any of them then gets 400.
+  metadata_filters_enabled: true
 selections:
   # Frozen selections (/v1/selections, B1) are on. Rollback: false here, or
   # DYNAMIC_PDB_SELECTIONS_ENABLED=false (downloads off first). The limits keep their defaults.
