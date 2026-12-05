@@ -29,6 +29,9 @@ func TestModelSearchIndexExpressions(t *testing.T) {
 		{"V20261109120600__polymer_entities_source_organisms_idx.sql", "polymer_entities", sourceOrganismsExpression},
 		{"V20261109120700__polymer_entities_uniprot_mappings_idx.sql", "polymer_entities", uniProtMappingsExpression},
 		{"V20261105120200__model_revisions_active_pdb_ref_idx.sql", "model_revisions", modelPDBIDExpression},
+		{"V20261204120000__entry_revisions_active_space_group_idx.sql", "entry_revisions", entrySpaceGroupExpression},
+		{"V20261204120100__model_revisions_active_altloc_fraction_idx.sql", "model_revisions", modelAltlocFractionExpression},
+		{"V20261204120200__model_revisions_active_authors_idx.sql", "model_revisions", modelAuthorsExpression},
 	}
 	for _, tc := range cases {
 		t.Run(tc.migration, func(t *testing.T) {
