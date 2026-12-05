@@ -40,24 +40,13 @@ export type ModelSearchParameter = Exclude<
 
 /**
  * GET /v1/models filters the panel does not offer yet: the related dataset
- * filters, which are on, but whose panel controls are not built yet, and the
- * metadata filters (space group, collection temperature, growth pH, altloc
- * fraction, refinement software, author), whose server switch is still off. A
- * filter with a server switch of its own answers 400 until it is on, so it
- * waits here until its switch-on PR adds its controls.
+ * filters, which are on, but whose panel controls are not built yet. A filter
+ * with a server switch of its own answers 400 until it is on, so it waits here
+ * until its switch-on PR adds its controls.
  */
 export const MODEL_SEARCH_PARAMETERS_NOT_OFFERED = [
   "has_related_datasets",
   "related_dataset_relation",
-  "space_group",
-  "collection_temperature_min",
-  "collection_temperature_max",
-  "growth_ph_min",
-  "growth_ph_max",
-  "altloc_fraction_min",
-  "altloc_fraction_max",
-  "refinement_software",
-  "author",
 ] as const satisfies readonly ModelSearchParameter[];
 
 export type FilterGroupId = "entry" | "model" | "scores" | "review";
@@ -73,11 +62,18 @@ export type FilterChoice = { value: string; label: string };
 
 /**
  * Filters that work together and show as one block inside their group, under
- * the block's label: the protein chain filters, the residue filters.
+ * the block's label: the crystal filters, the protein chain filters, the
+ * residue filters.
  */
-export type FilterBlockId = "protein_chains" | "residues";
+export type FilterBlockId = "crystal" | "protein_chains" | "residues";
 
 export const FILTER_BLOCKS: Readonly<Record<FilterBlockId, { label: string; help: string }>> = {
+  crystal: {
+    label: "Crystal",
+    help:
+      "As the entry records its crystals. With several crystals or diffraction datasets, one within both " +
+      "ends of a range is enough. An entry without the value never matches.",
+  },
   protein_chains: {
     label: "Protein chains",
     help:
@@ -258,6 +254,27 @@ function metricRange(key: Schemas["MetricKey"]): RangeFilter {
 /** Archive entries keep the archive's own text for the method. */
 const ARCHIVE_METHOD_SUGGESTIONS = ["ELECTRON CRYSTALLOGRAPHY", "NEUTRON DIFFRACTION"];
 
+/**
+ * Space groups offered while typing: those of 100 entries or more in the
+ * catalogue of November 2026, most frequent first. Any other symbol can be typed.
+ */
+const SPACE_GROUP_SUGGESTIONS = [
+  "P 21 21 21", "P 1 21 1", "C 1 2 1", "C 2 2 21", "P 21 21 2", "P 43 21 2", "P 1", "P 32 2 1",
+  "P 41 21 2", "P 31 2 1", "I 2 2 2", "H 3", "P 61 2 2", "P 65 2 2", "P 43", "H 3 2", "P 61", "P 65",
+  "P 2 21 21", "P 63", "P 41", "P 31", "I 4 2 2", "I 4", "I 2 3", "P 42 21 2", "I 41 2 2", "P 21 3",
+  "P 63 2 2", "I 1 2 1", "P 32", "P 21 2 21", "P 3 2 1", "F 4 3 2", "P 4 21 2", "P 6", "I 41", "I 21 3",
+  "P 43 2 2", "C 2 2 2", "P 41 2 2", "P 1 2 1", "P 62", "P 62 2 2", "P 3", "P 64 2 2", "P 64",
+];
+
+/**
+ * Refinement programs offered while typing: the names on 100 models or more in
+ * the same catalogue, as stored. Spellings of one program are separate values
+ * to the API, so each is listed.
+ */
+const REFINEMENT_SOFTWARE_SUGGESTIONS = [
+  "REFMAC", "PHENIX", "CNS", "BUSTER", "SHELXL-97", "X-PLOR", "BUSTER-TNT", "TNT", "CNX", "SHELX", "SHELXL",
+];
+
 /** Every filter of the panel, in the order the panel shows them and the URL lists them. */
 export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
   {
@@ -307,6 +324,36 @@ export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
     placeholder: "ADP",
   },
   {
+    kind: "text_list",
+    id: "space_group",
+    parameter: "space_group",
+    group: "entry",
+    block: "crystal",
+    label: "Space group",
+    help: "The whole symbol, ignoring case and spaces.",
+    placeholder: "P 21 21 21",
+    suggestions: SPACE_GROUP_SUGGESTIONS,
+  },
+  {
+    kind: "range",
+    id: "collection_temperature",
+    minParameter: "collection_temperature_min",
+    maxParameter: "collection_temperature_max",
+    group: "entry",
+    block: "crystal",
+    label: "Collection temperature",
+    unit: "K",
+  },
+  {
+    kind: "range",
+    id: "growth_ph",
+    minParameter: "growth_ph_min",
+    maxParameter: "growth_ph_max",
+    group: "entry",
+    block: "crystal",
+    label: "Growth pH",
+  },
+  {
     kind: "choice_list",
     id: "model_type",
     parameter: "model_type",
@@ -341,6 +388,27 @@ export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
     placeholder: "7KR0",
   },
   {
+    kind: "text_list",
+    id: "author",
+    parameter: "author",
+    group: "model",
+    label: "Author",
+    help: "The whole name as the model lists it, ignoring case. Models that list no authors never match.",
+    placeholder: "Fraser, J.S.",
+  },
+  {
+    kind: "text_list",
+    id: "refinement_software",
+    parameter: "refinement_software",
+    group: "model",
+    label: "Refinement software",
+    help:
+      "The program named on the model's R-work or R-free; the whole name, ignoring case " +
+      "(SHELXL does not match SHELXL-97). Models whose R-factors name none never match.",
+    placeholder: "PHENIX",
+    suggestions: REFINEMENT_SOFTWARE_SUGGESTIONS,
+  },
+  {
     kind: "choice_list",
     id: "data_level",
     parameter: "data_level",
@@ -367,6 +435,17 @@ export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
     label: "Leave out compounds marked “needs review”",
     help: "Only copies the file reader is sure of count. Off by default.",
     needsValueHint: "Add a compound first.",
+  },
+  {
+    kind: "range",
+    id: "altloc_fraction",
+    minParameter: "altloc_fraction_min",
+    maxParameter: "altloc_fraction_max",
+    group: "model",
+    label: "Altloc fraction",
+    help:
+      "Share of the first model's polymer residues with two or more conformers, from 0 to 1. " +
+      "Models without the value never match.",
   },
   {
     kind: "number",
