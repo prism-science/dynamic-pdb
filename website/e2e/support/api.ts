@@ -14,6 +14,23 @@ type CreateModelResult = {
 };
 
 /** A model the tests create through the API; see BackendClient.createModel. */
+/** An entry's crystals as the entry form records them: growth conditions and diffraction datasets. */
+export type TestCrystallography = {
+  crystals: {
+    id: string;
+    growth?: { ph?: number };
+    diffractions: { id: string; temperature_kelvin?: number }[];
+  }[];
+};
+
+/** What a test may set on an entry beyond its title. */
+export type TestEntryFields = {
+  resolution?: number;
+  external_refs?: Record<string, string>;
+  space_group?: string;
+  crystallography?: TestCrystallography;
+};
+
 export type TestModel = {
   title: string;
   modelType: "Single Conformer" | "Multiconformer" | "Ensemble" | "Deposited";
@@ -155,13 +172,7 @@ export class BackendClient {
     });
   }
 
-  async createEntry(entry: {
-    title: string;
-    method: string;
-    details?: string;
-    resolution?: number;
-    external_refs?: Record<string, string>;
-  }) {
+  async createEntry(entry: { title: string; method: string; details?: string } & TestEntryFields) {
     const response = await this.post("/v1/entries", {
       entry: { ...entry, artifacts: [] },
       model_operations: [],
@@ -341,7 +352,7 @@ export async function createActiveEntry(
   submitter: BackendClient,
   reviewer: BackendClient,
   title: string,
-  fields: { resolution?: number; external_refs?: Record<string, string> } = {},
+  fields: TestEntryFields = {},
 ): Promise<string> {
   const { entryId, revisionId } = await submitter.createEntry({
     title,
