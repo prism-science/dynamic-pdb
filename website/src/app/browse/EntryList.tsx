@@ -7,31 +7,25 @@ import {
   BROWSE_VIEW_COOKIE,
   BROWSE_VIEW_LABELS,
   BROWSE_VIEWS,
-  type BrowseEntry,
   type BrowseItem,
   type BrowseView,
-  toBrowseItem,
 } from "@/lib/browse-items";
 
 import { EntryCards, EntryTable, EntryTiles } from "./EntryLayouts";
 import styles from "./browse.module.css";
+import { loadFeedPage } from "./feedPage";
 
-const pageSize = 50;
 const oneYearSeconds = 60 * 60 * 24 * 365;
-
-type FeedPage = {
-  items: BrowseEntry[];
-  nextCursor: string | null;
-};
 
 /**
  * The plain entry list of /browse: every entry, or those a text search found,
  * in the catalogue's own order and in one of three layouts.
  *
  * The first page is rendered on the server; the scroll asks /browse/feed for
- * each page after it. The layout is the reader's own choice, kept in a cookie
- * rather than the URL: the URL of this page is the search, and the filter
- * panel and the header's search both rewrite it.
+ * each page after it. A page that fails says so and offers Retry; it never
+ * reads as the end of the list. The layout is the reader's own choice, kept
+ * in a cookie rather than the URL: the URL of this page is the search, and
+ * the filter panel and the header's search both rewrite it.
  */
 export default function EntryList({
   items,
@@ -53,6 +47,7 @@ export default function EntryList({
   const [more, setMore] = useState<BrowseItem[]>([]);
   const [cursor, setCursor] = useState(nextCursor);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const hasMore = cursor !== null;
 
@@ -60,6 +55,7 @@ export default function EntryList({
     setMore([]);
     setCursor(nextCursor);
     setLoading(false);
+    setFailed(false);
   }, [nextCursor, query]);
 
   const chooseView = useCallback((next: BrowseView) => {
@@ -72,30 +68,20 @@ export default function EntryList({
       return;
     }
     setLoading(true);
-    try {
-      const params = new URLSearchParams({ limit: String(pageSize), cursor });
-      if (query.trim()) {
-        params.set("query", query.trim());
-      }
-      const response = await fetch(`/browse/feed?${params.toString()}`, {
-        cache: "no-store",
-      });
-      // An error the scroll cannot act on reads as the end of the list.
-      if (!response.ok) {
-        setCursor(null);
-        return;
-      }
-      const page = (await response.json()) as FeedPage;
-      setMore((current) => [...current, ...page.items.map(toBrowseItem)]);
+    setFailed(false);
+    const page = await loadFeedPage(cursor, query);
+    if (page === null) {
+      setFailed(true);
+    } else {
+      setMore((current) => [...current, ...page.items]);
       setCursor(page.nextCursor);
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, [cursor, loading, query]);
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (sentinel == null || !hasMore) {
+    if (sentinel == null || !hasMore || failed) {
       return;
     }
     const observer = new IntersectionObserver(
@@ -108,7 +94,7 @@ export default function EntryList({
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, loadMore]);
+  }, [failed, hasMore, loadMore]);
 
   const shown = more.length > 0 ? [...items, ...more] : items;
 
@@ -151,7 +137,15 @@ export default function EntryList({
         </p>
       )}
 
-      {hasMore ? (
+      {hasMore && failed ? (
+        <p className={styles.loadFailure} role="status">
+          Couldn&apos;t load more results.{" "}
+          <button type="button" className={styles.retryButton} onClick={() => void loadMore()}>
+            Retry
+          </button>
+        </p>
+      ) : null}
+      {hasMore && !failed ? (
         <div ref={sentinelRef} className={styles.loadSentinel}>
           {loading ? <PrismLoader size={20} label="Loading more entries" /> : null}
         </div>
