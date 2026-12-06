@@ -31,6 +31,17 @@ const QUICK_START = [
   },
 ];
 
+/** Cards that link outside the docs, shown after a group's pages on this landing page only. */
+const GROUP_LINKS: Record<string, { title: string; body: string; href: string }[]> = {
+  Overview: [
+    {
+      title: "Dynamic PDB Schema",
+      body: "Field definitions and validation rules applied to all submissions (v0.3.0).",
+      href: "https://github.com/prism-science/dynamic-pdb/blob/main/docs/schema/dynamic-pdb-schema-v0.3.0.md",
+    },
+  ],
+};
+
 const API_EXAMPLE = `curl -H 'Accept: application/vnd.api+json' \\
   'https://dynamicpdb.com/api/v1/entries?pdb_id=7C24'`;
 
@@ -103,6 +114,12 @@ export default async function Docs({ searchParams }: Props) {
                     <span className={styles.cardTitle}>{page.title}</span>
                     <span className={styles.cardBody}>{page.description}</span>
                   </Link>
+                ))}
+                {(GROUP_LINKS[group] ?? []).map((link) => (
+                  <a key={link.href} href={link.href} className={styles.card}>
+                    <span className={styles.cardTitle}>{link.title}</span>
+                    <span className={styles.cardBody}>{link.body}</span>
+                  </a>
                 ))}
               </div>
             </section>
