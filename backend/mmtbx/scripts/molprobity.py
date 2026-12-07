@@ -1,4 +1,4 @@
-"""MolProbity clashscore and MolProbity score of one model, with mmtbx's validation modules.
+"""MolProbity clashscore and MolProbity score of a model, with mmtbx's validation modules.
 
 The values are the ones molprobity.molprobity reports, computed with the modules it calls,
 without the geometry restraints it also builds (they need a monomer library for every residue
@@ -18,8 +18,13 @@ diffraction) or "nuclear" (for neutron diffraction).
 Alternate conformers follow mmtbx: Probe counts no clash between atoms of different altlocs,
 rotalyze scores every altloc, ramalyze only altloc blank or A.
 
-A file with several MODEL records (an Ensemble, an NMR-style file) gets no value: one pass would
-mix the first model's clashscore with rotamer and Ramachandran figures pooled over all models.
+A file with several MODEL records gets no value from one pass: it would mix the first model's
+clashscore with rotamer and Ramachandran figures pooled over all models. --per-member scores an
+Ensemble instead: each MODEL record alone, with the same rules, and the model's values are the
+means over its members with equal weights. Ensemble refinement writes every member at occupancy
+1/N, and Probe ignores contacts whose occupancies sum to 1 or less, so a member whose atoms share
+one occupancy is scored at occupancy 1. The result then also carries each member's values, keyed
+by its PDB model number, and the spread of the two MolProbity values over the members.
 
 Prints one JSON object on stdout. Exit code 0 means the JSON says what happened: "ok" with the
 values (a value the model cannot have is null, with its reason in "unavailable"), or "no_value"
@@ -35,7 +40,9 @@ from __future__ import absolute_import, division, print_function
 import argparse
 import hashlib
 import json
+import math
 import os
+import re
 import resource
 import shutil
 import subprocess
@@ -67,11 +74,18 @@ STANDARD_RESIDUES = frozenset((
 REASON_MODEL_FILE_UNREADABLE = "model_file_unreadable"
 REASON_NO_ATOMS = "no_atoms"
 REASON_MULTIPLE_MODELS = "multiple_models"
+REASON_ENSEMBLE_WITHOUT_MODEL_RECORDS = "ensemble_without_model_records"
+REASON_MEMBER_OCCUPANCY_MIXED = "member_occupancy_mixed"
 
 # Reasons a single value is null. The Go job lists the same set.
 UNAVAILABLE_NO_PROBE_ATOMS = "no_probe_atoms"
 UNAVAILABLE_NO_ROTAMER_RESIDUES = "no_rotamer_residues"
 UNAVAILABLE_NO_RAMACHANDRAN_RESIDUES = "no_ramachandran_residues"
+UNAVAILABLE_MEMBER_VALUES_MISSING = "member_values_missing"
+
+VALUE_KEYS = ("clashscore", "molprobity_score", "rotamer_outliers_percent", "ramachandran_favored_percent")
+# The values whose spread over an Ensemble's members the result reports.
+SPREAD_KEYS = ("clashscore", "molprobity_score")
 
 # Settings recorded in every result. Changing one changes what the values mean: bump
 # SCRIPT_VERSION with it.
@@ -79,6 +93,14 @@ EXISTING_HYDROGENS = "rebuilt with Reduce"
 ALTLOC_RULES = ("no clash between atoms of different altlocs; every altloc scored for rotamers; "
                 "only altloc blank or A for Ramachandran")
 PROBE_OCCUPANCY_RULE = "atoms with occupancy <= 0.01 are left out of Probe's contacts"
+MEMBER_OCCUPANCY_RULE = ("a member whose atoms share one occupancy (Ensemble refinement writes 1/N, "
+                         "which a PDB file's two decimals make 0.00 above 200 members) is scored at "
+                         "occupancy 1; a member with mixed occupancies gives no value")
+SPREAD_RULE = "population standard deviation over the members (divides by N)"
+# Occupancies closer than this are one occupancy (PDB files keep two decimals).
+OCCUPANCY_TOLERANCE = 1e-6
+# A PDB model number as members are keyed: a positive integer without a sign or leading zeros.
+MODEL_NUMBER = re.compile(r"[1-9][0-9]*")
 
 
 class NoValue(Exception):
@@ -254,20 +276,103 @@ def score(hierarchy, nuclear):
   return values, unavailable, counts
 
 
+def member_hierarchies(hierarchy):
+  """Each MODEL record of an Ensemble as a hierarchy of its own, at occupancy 1
+  (MEMBER_OCCUPANCY_RULE): a list of (PDB model number, hierarchy, occupancy in the file)."""
+  import iotbx.pdb.hierarchy
+  from scitbx.array_family import flex
+  members = []
+  for model in hierarchy.models():
+    number = model.id.strip()
+    if not MODEL_NUMBER.fullmatch(number):
+      raise NoValue(REASON_MODEL_FILE_UNREADABLE, "MODEL record %r is not a model number" % number)
+    member = iotbx.pdb.hierarchy.root()
+    member.append_model(model.detached_copy())
+    atoms = member.atoms()
+    if atoms.size() == 0:
+      raise NoValue(REASON_NO_ATOMS, "member %s has no atoms" % number)
+    occupancies = atoms.extract_occ()
+    lowest, highest = flex.min(occupancies), flex.max(occupancies)
+    if highest - lowest > OCCUPANCY_TOLERANCE:
+      raise NoValue(REASON_MEMBER_OCCUPANCY_MIXED,
+                    "member %s has occupancies from %.3f to %.3f" % (number, lowest, highest))
+    atoms.set_occ(flex.double(atoms.size(), 1.0))
+    members.append((number, member, highest))
+  numbers = [number for number, _, _ in members]
+  if len(set(numbers)) != len(numbers):
+    raise NoValue(REASON_MODEL_FILE_UNREADABLE, "two MODEL records share a model number")
+  return members
+
+
+def score_members(members, nuclear):
+  """Each member's values, unavailable values and counts, keyed by its PDB model number."""
+  scored = {}
+  for number, member, occupancy in members:
+    started = time.time()
+    values, unavailable, counts = score(member, nuclear)
+    counts["atoms"] = member.atoms_size()
+    scored[number] = {
+      "values": values,
+      "unavailable": unavailable,
+      "counts": counts,
+      "occupancy_in_file": occupancy,
+      "seconds": round(time.time() - started, 2),
+    }
+  return scored
+
+
+def ensemble_values(members):
+  """An Ensemble's values from its members': each value's mean over the members with equal
+  weights, when every member has it. When none has it for one reason, the model lacks it for that
+  reason; otherwise for UNAVAILABLE_MEMBER_VALUES_MISSING. Also the spread of SPREAD_KEYS and the
+  members' counts summed."""
+  values, unavailable, spread = {}, {}, {}
+  for key in VALUE_KEYS:
+    present = [member["values"][key] for member in members.values() if member["values"][key] is not None]
+    if len(present) == len(members):
+      mean = math.fsum(present) / len(present)
+      values[key] = mean
+      if key in SPREAD_KEYS:
+        spread[key] = {
+          "n": len(present),
+          "mean": mean,
+          "sd": math.sqrt(math.fsum((value - mean) ** 2 for value in present) / len(present)),
+          "min": min(present),
+          "max": max(present),
+        }
+      continue
+    values[key] = None
+    reasons = set(member["unavailable"][key] for member in members.values() if key in member["unavailable"])
+    if not present and len(reasons) == 1:
+      unavailable[key] = reasons.pop()
+    else:
+      unavailable[key] = UNAVAILABLE_MEMBER_VALUES_MISSING
+  counts = {}
+  for member in members.values():
+    for name, count in member["counts"].items():
+      counts[name] = counts.get(name, 0) + count
+  return values, unavailable, spread, counts
+
+
 def compute(args):
   started = time.time()
   hydrogen_positions = args.hydrogen_positions
+  nuclear = hydrogen_positions == "nuclear"
   found_tools = tools()
   het_names = het_dictionary_names()
   model_path = os.path.abspath(args.model)
   hierarchy = read_model(model_path)
   models = hierarchy.models()
-  if len(models) > 1:
+  if len(models) > 1 and not args.per_member:
     raise NoValue(REASON_MULTIPLE_MODELS,
                   "the file has %d MODEL records; one pass would mix the first model's clashscore "
                   "with figures pooled over all of them" % len(models))
   if len(models) == 0 or hierarchy.atoms_size() == 0:
     raise NoValue(REASON_NO_ATOMS, "the model file has no atoms")
+  if len(models) == 1 and args.per_member:
+    raise NoValue(REASON_ENSEMBLE_WITHOUT_MODEL_RECORDS,
+                  "the file has one MODEL record, so its members are not MODEL records")
+  members = member_hierarchies(hierarchy) if args.per_member else None
 
   # Reduce and Probe write scratch files into the working directory, which the job may mount
   # read-only.
@@ -275,30 +380,40 @@ def compute(args):
   previous = os.getcwd()
   os.chdir(scratch)
   try:
-    values, unavailable, counts = score(hierarchy, nuclear=hydrogen_positions == "nuclear")
+    if members is None:
+      values, unavailable, counts = score(hierarchy, nuclear)
+    else:
+      scored = score_members(members, nuclear)
+      values, unavailable, spread, counts = ensemble_values(scored)
   finally:
     os.chdir(previous)
     shutil.rmtree(scratch, ignore_errors=True)
 
   counts["atoms"] = hierarchy.atoms_size()
   counts["hydrogen_atoms_in_file"] = hydrogen_count(hierarchy)
+  parameters = {
+    "hydrogen_positions": hydrogen_positions,
+    "existing_hydrogens": EXISTING_HYDROGENS,
+    "altlocs": ALTLOC_RULES,
+    "probe_occupancy": PROBE_OCCUPANCY_RULE,
+    "tools": found_tools,
+    "counts": counts,
+    "ligands_without_hydrogen_rules": ligands_without_hydrogen_rules(hierarchy, het_names),
+    "model_sha256": file_sha256(model_path),
+  }
   result = {"status": "ok", "reason": "", "detail": ""}
   result.update(identity())
-  result.update({
-    "values": values,
-    "unavailable": unavailable,
-    "parameters": {
-      "hydrogen_positions": hydrogen_positions,
-      "existing_hydrogens": EXISTING_HYDROGENS,
-      "altlocs": ALTLOC_RULES,
-      "probe_occupancy": PROBE_OCCUPANCY_RULE,
-      "tools": found_tools,
-      "counts": counts,
-      "ligands_without_hydrogen_rules": ligands_without_hydrogen_rules(hierarchy, het_names),
-      "model_sha256": file_sha256(model_path),
-    },
-    "seconds": round(time.time() - started, 2),
-  })
+  result.update({"values": values, "unavailable": unavailable, "parameters": parameters})
+  if members is not None:
+    parameters["ensemble"] = {
+      "members": len(members),
+      "aggregation": "mean over %d members, equal weights" % len(members),
+      "member_occupancy": MEMBER_OCCUPANCY_RULE,
+      "spread": SPREAD_RULE,
+    }
+    result["members"] = scored
+    result["spread"] = spread
+  result["seconds"] = round(time.time() - started, 2)
   return result
 
 
@@ -312,7 +427,10 @@ def main(argv):
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--version", action="store_true",
                       help="print the cctbx and script versions and exit")
-  parser.add_argument("--model", help="coordinate file (PDB or mmCIF), one MODEL")
+  parser.add_argument("--model", help="coordinate file (PDB or mmCIF)")
+  parser.add_argument("--per-member", action="store_true",
+                      help="score an Ensemble: each MODEL record alone, then the means over the "
+                           "members with equal weights")
   parser.add_argument("--hydrogen-positions", choices=HYDROGEN_POSITIONS,
                       help="where Reduce puts hydrogens: electron (X-ray, electron diffraction) "
                            "or nuclear (neutron diffraction)")

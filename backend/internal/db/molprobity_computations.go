@@ -74,9 +74,9 @@ func (r *ModelComputationsRepository) DueMolProbityCount(ctx context.Context, so
 }
 
 // molProbityDue selects (model_id, revision_id, model_artifact_id) of every model that needs a
-// MolProbity value: an active model of an active entry, not an Ensemble (their values wait for the
-// researchers' rule on members), whose active revision has a primary (coordinate) file and lacks a
-// kept molprobity_score, or lacks a kept clashscore that the calculator writes (writesClashscore).
+// MolProbity value: an active model of an active entry, of any type (an Ensemble is scored per
+// member), whose active revision has a primary (coordinate) file and lacks a kept
+// molprobity_score, or lacks a kept clashscore that the calculator writes (writesClashscore).
 // $1 is models.MolProbityRunName; softwareName and softwareVersion are the placeholders of the
 // job's pinned cctbx.
 func molProbityDue(softwareName string, softwareVersion string) string {
@@ -86,7 +86,6 @@ func molProbityDue(softwareName string, softwareVersion string) string {
 			  join model_revisions revision on revision.model_id = models.id and revision.state = 'active'
 			  join entries on entries.id = models.entry_id and entries.state = 'active'
 			  where models.state = 'active'
-			    and coalesce(revision.metadata ->> 'model_type', '') <> 'Ensemble'
 			    and revision.primary_artifact_id is not null
 			    and (not exists (` + keptMolProbityMetric(models.MetricKeyMolProbityScore, softwareName, softwareVersion) + `)
 			      or (` + writesClashscore + `

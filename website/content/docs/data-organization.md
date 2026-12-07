@@ -41,3 +41,11 @@ The Dynamic PDB builds on PDB records by organizing alternative models around sh
 Metrics for comparing models of structural variation across experimental techniques are in active development. The Dynamic PDB currently reports established measures of model quality and agreement with experimental data as the best available proxies for evaluating these models.
 
 These measures capture specific aspects of model performance. They do not fully establish how accurately a model represents molecular motion or conformational diversity. Compare scores only when the underlying data and evaluation methods are comparable.
+
+### MolProbity score and clashscore
+
+When The Dynamic PDB computes a MolProbity score or a clashscore itself, it uses the MolProbity tools in cctbx (mmtbx). Each value records its software and version and links to the run that made it.
+
+- **Clashscore:** serious atomic overlaps (0.4 Å or more) per 1,000 atoms, hydrogens included, found by Probe after Reduce rebuilds every hydrogen. Hydrogens sit at electron-cloud positions for X-ray, electron and cryo-EM data, and at nuclear positions for neutron data. A deposited model keeps the clashscore of its wwPDB validation report.
+- **MolProbity score:** The Dynamic PDB's definition; the wwPDB validation dictionary has no item for it. It is mmtbx's formula of three values the same run computes: 0.426 · ln(1 + clashscore) + 0.33 · ln(1 + max(0, rotamer outliers % − 1)) + 0.25 · ln(1 + max(0, Ramachandran not-favoured % − 2)) + 0.5. Lower is better. The formula uses the run's own clashscore, on deposited models too.
+- **Ensembles:** each member is scored on its own, and the model's clashscore and MolProbity score are the means over its members with equal weights. The run's report file lists every member's values by PDB model number, with their standard deviation, minimum and maximum. Do not rank an Ensemble's mean against a single model's value.

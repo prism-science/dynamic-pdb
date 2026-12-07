@@ -190,6 +190,12 @@ func Test_should_write_a_computed_archive_metric_only_when_the_model_is_not_an_a
 			},
 			written: true,
 		},
+		"ensemble model": {
+			model: func(t *testing.T, fixture *revisionFixture) fixtureModel {
+				return fixture.typedModel(t, models.StructureModelTypeEnsemble, nil)
+			},
+			written: true,
+		},
 		"deposited model": {
 			model: func(t *testing.T, fixture *revisionFixture) fixtureModel {
 				return fixture.typedModel(t, models.StructureModelTypeDeposited, nil)

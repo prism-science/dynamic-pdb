@@ -140,7 +140,7 @@ func (f *computationsTestDB) finishMolProbity(t *testing.T, claim models.ModelCo
 		claim.ModelID, claim.ClaimID, result))
 }
 
-func Test_should_queue_every_model_but_ensembles_when_it_lacks_a_kept_molprobity_score_or_a_clashscore_the_job_may_write(t *testing.T) {
+func Test_should_queue_every_model_ensembles_too_when_it_lacks_a_kept_molprobity_score_or_a_clashscore_the_job_may_write(t *testing.T) {
 	// given
 	fixture := newComputationsTestDB(t)
 	xray := xrayModel()
@@ -181,6 +181,10 @@ func Test_should_queue_every_model_but_ensembles_when_it_lacks_a_kept_molprobity
 	fixture.metric(t, archiveOriginWithScore, models.MetricKeyMolProbityScore, ours(archiveOriginWithScore.file))
 	ensemble := fixture.model(t, xray)
 	fixture.setModelType(t, ensemble, "Ensemble")
+	ensembleCurrent := fixture.model(t, xray)
+	fixture.setModelType(t, ensembleCurrent, "Ensemble")
+	fixture.metric(t, ensembleCurrent, models.MetricKeyClashscore, ours(ensembleCurrent.file))
+	fixture.metric(t, ensembleCurrent, models.MetricKeyMolProbityScore, ours(ensembleCurrent.file))
 	cryoEM := fixture.multiconformer(t, modelSpec{method: string(models.StructureMethodCryoEM)})
 	deleted := fixture.model(t, modelSpec{method: string(models.StructureMethodXRayCrystallography), deleted: true})
 
@@ -190,7 +194,7 @@ func Test_should_queue_every_model_but_ensembles_when_it_lacks_a_kept_molprobity
 
 	// then
 	queued := []computationModel{missingBoth, missingScore, missingClashscore, oursOnOldFile, oursFromOtherCCTBX,
-		noModelType, depositedMissingBoth, cryoEM}
+		noModelType, depositedMissingBoth, cryoEM, ensemble}
 	assert.Equal(t, int64(len(queued)), dueBefore)
 	assert.Equal(t, int64(len(queued)), added)
 	assert.Equal(t, int64(0), fixture.dueMolProbityCount(t))
@@ -202,11 +206,11 @@ func Test_should_queue_every_model_but_ensembles_when_it_lacks_a_kept_molprobity
 		assert.Equal(t, model.file, rows[model.id].File)
 	}
 	assert.ElementsMatch(t, queuedIDs, keys(rows),
-		"an ensemble waits for the researchers' rule; a value from elsewhere or a current one is kept; "+
+		"an ensemble is scored per member; a value from elsewhere or a current one is kept; "+
 			"an archive model's clashscore is the archive sync's")
 	assert.Empty(t, fixture.rows(t), "the molprobity rows are not the model_rscc kind's")
 	for _, skipped := range []computationModel{oursCurrent, fromElsewhere, otherRunOnOldFile, uploadNamedLikeOurs, depositedWithScore,
-		archiveOriginWithScore, ensemble, deleted} {
+		archiveOriginWithScore, ensembleCurrent, deleted} {
 		assert.NotContains(t, rows, skipped.id)
 	}
 }

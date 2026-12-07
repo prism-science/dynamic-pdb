@@ -10,6 +10,7 @@ import Hint from "./Hint";
 import {
   bestMetricValues,
   formatMetric,
+  isBestMetricValue,
   metricSpec,
   metricSpecs,
   sortModelsByMetric,
@@ -276,7 +277,7 @@ export default function ScopeRail({
                       className={styles.stripCell}
                       data-status={has ? spec.status(value) : "none"}
                       data-sorted={order.spec?.key === spec.key ? "true" : undefined}
-                      data-best={has && value === best.get(spec.key) ? "true" : undefined}
+                      data-best={isBestMetricValue(model, spec.key, best) ? "true" : undefined}
                       title={
                         has
                           ? `${spec.label} ${formatMetric(spec, value)}`

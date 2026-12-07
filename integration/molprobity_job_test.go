@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -37,9 +38,9 @@ func Test_should_add_molprobity_scores_and_missing_clashscores_and_keep_other_va
 	}
 
 	// given: the mmtbx job image; X-ray models of 4QO4 (two Deposited, one with an archive
-	// clashscore, two Multiconformer, one with a depositor's clashscore, an Ensemble) and a neutron
-	// one; and a Multiconformer synthetic helix with its entry's deposited structure factors, due for
-	// the RSCC too
+	// clashscore, two Multiconformer, one with a depositor's clashscore, an Ensemble of three 4QO4
+	// members) and a neutron one; and a Multiconformer synthetic helix with its entry's deposited
+	// structure factors, due for the RSCC too
 	root := repoRoot(t)
 	image := buildMMTBXJobImage(t, root)
 	backendBinaryPath := buildBackend(t, root)
@@ -51,7 +52,9 @@ func Test_should_add_molprobity_scores_and_missing_clashscores_and_keep_other_va
 	defer s3.Close()
 	backend := startBackendWithEnv(t, root, backendBinaryPath, s3.URL(), schemaEnv)
 
-	modelText := mmCIFFromPDB(t, image, filepath.Join(root, "backend", "mmtbx", "scripts", "tests", "data", "4qo4.pdb"))
+	fixture4QO4 := filepath.Join(root, "backend", "mmtbx", "scripts", "tests", "data", "4qo4.pdb")
+	modelText := mmCIFFromPDB(t, image, fixture4QO4)
+	ensembleText := ensembleMMCIFFromPDB(t, image, fixture4QO4, 3)
 	seed := &archiveSeed{
 		t: t, database: database, s3: s3, userID: auth.UserID,
 		clock: time.Now().UTC().Add(-time.Hour), content: map[uuid.UUID]string{},
@@ -73,7 +76,9 @@ func Test_should_add_molprobity_scores_and_missing_clashscores_and_keep_other_va
 	seed.exec(`insert into metrics (id, key, value) values ($1, 'clashscore', $2)`, archiveMetric, archiveClashscore)
 	seed.exec(`insert into model_revision_metrics (model_revision_id, metric_id) values ($1, $2)`,
 		withArchive.revisionID, archiveMetric)
-	ensemble := seed.model(xray, 3, map[string]any{"model_type": "Ensemble"}, modelFile(), nil, nil, nil)
+	ensembleFile := seed.file("seed", "ensemble.cif", "model", "L0", "upload", "", ensembleText)
+	ensemble := seed.model(xray, 3, map[string]any{"model_type": "Ensemble"}, ensembleFile,
+		nil, []uuid.UUID{ensembleFile}, []uuid.UUID{ensembleFile})
 	scored := computed(xray, 4, modelFile())
 	withDepositor := computed(xray, 5, modelFile())
 	depositorMetric := uuid.New()
@@ -102,7 +107,7 @@ func Test_should_add_molprobity_scores_and_missing_clashscores_and_keep_other_va
 
 	// then: the dry run counted without writing, and the second run found nothing to do
 	assert.Contains(t, dryRun, "model rscc dry run models_to_queue=1 ")
-	assert.Contains(t, dryRun, "molprobity dry run models_to_queue=6 ", "an Ensemble waits for the researchers' rule")
+	assert.Contains(t, dryRun, "molprobity dry run models_to_queue=7 ")
 	assert.Contains(t, output, "molprobity job finished")
 	assert.Contains(t, again, "model rscc job started models_queued=0 ")
 	assert.Contains(t, again, "molprobity job started models_queued=0 ",
@@ -125,13 +130,7 @@ func Test_should_add_molprobity_scores_and_missing_clashscores_and_keep_other_va
 	inputs := textRows(t, database,
 		`select artifact_id::text from run_artifacts where run_id = $1 and direction = 'input'`, score.runID)
 	assert.Equal(t, []string{seededPrimaryFile(t, database, scored.revisionID)}, inputs)
-	var reportURI string
-	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
-		`select artifacts.uri from run_artifacts join artifacts on artifacts.id = run_artifacts.artifact_id
-		 where run_artifacts.run_id = $1 and run_artifacts.direction = 'output'`, score.runID).Scan(&reportURI))
-	report, stored := s3.body(strings.TrimPrefix(reportURI, s3.URL()))
-	require.True(t, stored, "the run's report is in our bucket at %s", reportURI)
-	assert.Contains(t, string(report), `"rotamer_outliers_percent"`)
+	assert.Contains(t, string(reportOf(t, database, s3, score.runID)), `"rotamer_outliers_percent"`)
 
 	// then: the archive models get only the MolProbity score: their clashscore is the archive
 	// sync's, kept where they have one
@@ -184,13 +183,45 @@ func Test_should_add_molprobity_scores_and_missing_clashscores_and_keep_other_va
 		`select detail from model_computations where model_id = $1 and kind = 'molprobity'`, both.id).Scan(&detail))
 	assert.Equal(t, "molprobity_score: no_rotamer_residues", detail)
 
-	// then: the Ensemble got no row and no value, and the model search tells them apart
-	var ensembleRows int
+	// then: the Ensemble's values are its members' means with equal weights. Each member is 4QO4,
+	// written at occupancy 1/3 and scored at 1, so the means are 4QO4's own values; the run states
+	// the weighting, and its report holds each member's values by PDB model number with the spread.
+	ensembleRevision := writtenRevision(t, database, ensemble.id, "molprobity")
+	assert.Equal(t, "Added MolProbity score and clashscore with cctbx 2026.10 "+
+		"(Reduce and Probe, electron hydrogen positions; mean over 3 members, equal weights)",
+		changeSummaryOf(t, database, ensembleRevision))
+	ensembleScore := metricOf(t, database, ensembleRevision, "molprobity_score")
+	assert.InDelta(t, molProbity4QO4Score, ensembleScore.value, 1e-9)
+	assert.InDelta(t, molProbity4QO4Clashscore, metricOf(t, database, ensembleRevision, "clashscore").value, 1e-9)
+	var aggregation string
+	var members int
 	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
-		`select count(*) from model_computations where model_id = $1`, ensemble.id).Scan(&ensembleRows))
-	assert.Zero(t, ensembleRows)
+		`select parameters -> 'ensemble' ->> 'aggregation', (parameters -> 'ensemble' ->> 'members')::int
+		 from runs where id = $1`, ensembleScore.runID).Scan(&aggregation, &members))
+	assert.Equal(t, "mean over 3 members, equal weights", aggregation)
+	assert.Equal(t, 3, members)
+	var ensembleReport struct {
+		Members map[string]struct {
+			Values struct {
+				Clashscore float64 `json:"clashscore"`
+			} `json:"values"`
+		} `json:"members"`
+		Spread map[string]struct {
+			SD float64 `json:"sd"`
+		} `json:"spread"`
+	}
+	require.NoError(t, json.Unmarshal(reportOf(t, database, s3, ensembleScore.runID), &ensembleReport))
+	require.Len(t, ensembleReport.Members, 3)
+	for _, number := range []string{"1", "2", "3"} {
+		assert.InDelta(t, molProbity4QO4Clashscore, ensembleReport.Members[number].Values.Clashscore, 1e-9)
+	}
+	assert.InDelta(t, 0, ensembleReport.Spread["clashscore"].SD, 1e-9)
+
+	// then: the model search finds the new values, and a model that cannot have a score stays
+	// missing one
 	missing := searchModelIDs(t, backend.URL, auth.AccessToken, "/v1/models?metric_missing=molprobity_score")
-	assert.Contains(t, missing, ensemble.id)
+	assert.Contains(t, missing, both.id)
+	assert.NotContains(t, missing, ensemble.id)
 	assert.NotContains(t, missing, scored.id)
 	assert.Contains(t, searchModelIDs(t, backend.URL, auth.AccessToken, "/v1/models?clashscore_min=16&clashscore_max=16.02"),
 		scored.id)
@@ -281,20 +312,58 @@ func seededPrimaryFile(t *testing.T, database integrationDB, revisionID uuid.UUI
 // mmCIF.
 func mmCIFFromPDB(t *testing.T, image string, pdbPath string) string {
 	t.Helper()
+	return convertInImage(t, image, pdbPath, "import iotbx.pdb\n"+
+		"source = iotbx.pdb.input(file_name='model.pdb')\n"+
+		"hierarchy = source.construct_hierarchy()\n"+
+		"open('model.cif', 'w').write(hierarchy.as_mmcif_string(crystal_symmetry=source.crystal_symmetry()))\n")
+}
+
+// ensembleMMCIFFromPDB is an mmCIF Ensemble of members copies of the PDB file's model, numbered
+// from 1, each at occupancy 1/members, as Ensemble refinement writes its members.
+func ensembleMMCIFFromPDB(t *testing.T, image string, pdbPath string, members int) string {
+	t.Helper()
+	return convertInImage(t, image, pdbPath, fmt.Sprintf("import iotbx.pdb\n"+
+		"import iotbx.pdb.hierarchy\n"+
+		"from scitbx.array_family import flex\n"+
+		"source = iotbx.pdb.input(file_name='model.pdb')\n"+
+		"model = source.construct_hierarchy().models()[0]\n"+
+		"ensemble = iotbx.pdb.hierarchy.root()\n"+
+		"for number in range(1, %[1]d + 1):\n"+
+		"  member = model.detached_copy()\n"+
+		"  member.id = str(number)\n"+
+		"  ensemble.append_model(member)\n"+
+		"atoms = ensemble.atoms()\n"+
+		"atoms.set_occ(flex.double(atoms.size(), 1.0 / %[1]d))\n"+
+		"open('model.cif', 'w').write(ensemble.as_mmcif_string(crystal_symmetry=source.crystal_symmetry()))\n",
+		members))
+}
+
+// convertInImage runs script, Python in the image, in a directory holding the PDB file as
+// model.pdb, and returns the model.cif it writes.
+func convertInImage(t *testing.T, image string, pdbPath string, script string) string {
+	t.Helper()
 	dir := t.TempDir()
 	pdb, err := os.ReadFile(pdbPath)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "model.pdb"), pdb, 0o600))
 	output, err := exec.Command(dockerCommand(), "run", "--rm",
 		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"-v", dir+":/data", "-w", "/data", image,
-		"python", "-c", "import iotbx.pdb\n"+
-			"source = iotbx.pdb.input(file_name='model.pdb')\n"+
-			"hierarchy = source.construct_hierarchy()\n"+
-			"open('model.cif', 'w').write(hierarchy.as_mmcif_string(crystal_symmetry=source.crystal_symmetry()))\n",
+		"-v", dir+":/data", "-w", "/data", image, "python", "-c", script,
 	).CombinedOutput()
 	require.NoError(t, err, string(output))
 	model, err := os.ReadFile(filepath.Join(dir, "model.cif"))
 	require.NoError(t, err)
 	return string(model)
+}
+
+// reportOf is the report file the run wrote to our bucket.
+func reportOf(t *testing.T, database integrationDB, s3 *s3Stub, runID uuid.UUID) []byte {
+	t.Helper()
+	var reportURI string
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select artifacts.uri from run_artifacts join artifacts on artifacts.id = run_artifacts.artifact_id
+		 where run_artifacts.run_id = $1 and run_artifacts.direction = 'output'`, runID).Scan(&reportURI))
+	report, stored := s3.body(strings.TrimPrefix(reportURI, s3.URL()))
+	require.True(t, stored, "the run's report is in our bucket at %s", reportURI)
+	return report
 }

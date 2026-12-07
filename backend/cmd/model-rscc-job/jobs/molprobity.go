@@ -15,10 +15,11 @@ import (
 	"dynamic-pdb/backend/internal/models"
 )
 
-// The MolProbity calculator gives every model but Ensembles a MolProbity score, and a clashscore
-// where the model has none, computed with the pinned cctbx by backend/mmtbx/scripts/molprobity.py
-// (Reduce and Probe). A value from elsewhere (an archive, a depositor, an upload) is never
-// replaced; one the calculator computed from another coordinate file or cctbx version is. An
+// The MolProbity calculator gives every model a MolProbity score, and a clashscore where the model
+// has none, computed with the pinned cctbx by backend/mmtbx/scripts/molprobity.py (Reduce and
+// Probe). An Ensemble's values are the means over its members, each scored alone, with equal
+// weights (the researchers' rule). A value from elsewhere (an archive, a depositor, an upload) is
+// never replaced; one the calculator computed from another coordinate file or cctbx version is. An
 // archive model's clashscore is the archive sync's to write, so it gets only the score.
 
 const (
@@ -32,8 +33,6 @@ const (
 // (modelcomputation.Reason…), the script's (mmtbx.MolProbityNoValueReasons and
 // mmtbx.MolProbityUnavailableReasons) and these complete the list the job's summary counts by.
 const (
-	// reasonEnsemble: Ensemble models wait for the researchers' rule on scoring their members.
-	reasonEnsemble          = "ensemble"
 	reasonUnknownModelType  = "unknown_model_type"
 	reasonUnsupportedMethod = "unsupported_method"
 )
@@ -47,7 +46,13 @@ const (
 
 // MolProbityScorer runs molprobity.py (mmtbx.Runner).
 type MolProbityScorer interface {
-	MolProbity(ctx context.Context, dir string, modelFile string, positions mmtbx.HydrogenPositions) (mmtbx.MolProbityResult, error)
+	MolProbity(
+		ctx context.Context,
+		dir string,
+		modelFile string,
+		positions mmtbx.HydrogenPositions,
+		mode mmtbx.MolProbityMode,
+	) (mmtbx.MolProbityResult, error)
 }
 
 // MolProbityTargets reads what a model revision holds of the calculator's values, current for
@@ -107,7 +112,8 @@ func (m *MolProbity) Score(
 	if err != nil {
 		return modelcomputation.Verdict{}, fmt.Errorf("read the model's molprobity values: %w", err)
 	}
-	if reason, detail := scoredModelType(target.ModelType); reason != "" {
+	mode, reason, detail := molProbityMode(target.ModelType)
+	if reason != "" {
 		return modelcomputation.NoValue(reason, detail), nil
 	}
 	due := dueValues(target, claim.Rescore)
@@ -121,7 +127,7 @@ func (m *MolProbity) Score(
 		return *stop, nil
 	}
 	runStarted := workspace.Now()
-	result, err := m.scorer.MolProbity(ctx, workspace.Dir, modelFile, positions)
+	result, err := m.scorer.MolProbity(ctx, workspace.Dir, modelFile, positions, mode)
 	runFinished := workspace.Now()
 	if stop, err := modelcomputation.ScriptFailure(ctx, err); stop != nil || err != nil {
 		if err != nil {
@@ -158,20 +164,21 @@ func hydrogenPositions(method *string) (mmtbx.HydrogenPositions, string, string)
 	}
 }
 
-// scoredModelType says why a model of this type gets no value, or "" when it gets one. A revision
-// that states no type is scored like a single model.
-func scoredModelType(modelType *string) (string, string) {
+// molProbityMode is how a model of this type is scored: an Ensemble per member, every other type
+// in one pass. A revision that states no type is scored like a single model. An unknown type gets
+// no value, with the reason and detail.
+func molProbityMode(modelType *string) (mmtbx.MolProbityMode, string, string) {
 	if modelType == nil {
-		return "", ""
+		return mmtbx.MolProbityModeWholeModel, "", ""
 	}
 	switch models.StructureModelType(*modelType) {
 	case models.StructureModelTypeDeposited, models.StructureModelTypeMulticonformer,
 		models.StructureModelTypeSingleConformer:
-		return "", ""
+		return mmtbx.MolProbityModeWholeModel, "", ""
 	case models.StructureModelTypeEnsemble:
-		return reasonEnsemble, "Ensemble models wait for the researchers' rule on scoring their members"
+		return mmtbx.MolProbityModePerMember, "", ""
 	default:
-		return reasonUnknownModelType, fmt.Sprintf("unknown model type %q", *modelType)
+		return "", reasonUnknownModelType, fmt.Sprintf("unknown model type %q", *modelType)
 	}
 }
 
@@ -285,8 +292,11 @@ func molProbitySummary(metrics []revisions.ComputedMetric, result mmtbx.MolProbi
 	if replaces {
 		what = "Recomputed " + strings.Join(names, " and ")
 	}
-	return fmt.Sprintf("%s with %s (Reduce and Probe, %s hydrogen positions)",
-		what, software, result.Parameters.HydrogenPositions), nil
+	how := fmt.Sprintf("Reduce and Probe, %s hydrogen positions", result.Parameters.HydrogenPositions)
+	if ensemble := result.Parameters.Ensemble; ensemble != nil {
+		how += "; " + ensemble.Aggregation
+	}
+	return fmt.Sprintf("%s with %s (%s)", what, software, how), nil
 }
 
 func metricName(key models.MetricKey) (string, error) {

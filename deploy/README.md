@@ -668,10 +668,17 @@ kubectl -n dynamicpdb create job --from=cronjob/dynamic-pdb-model-rscc-job dynam
 ### MolProbity calculator
 
 With `molprobity.enabled: true` in `backend/config/<env>.yml`, the model RSCC job's pods also give
-every model but Ensembles a MolProbity score (`metrics.molprobity_score`), and a clashscore
+every model a MolProbity score (`metrics.molprobity_score`), and a clashscore
 (`metrics.clashscore`) to every model that has none and is not an archive model (model type
 `Deposited`, or origin `archive`): an archive model's clashscore is the archive sync's to write,
-from RCSB. Ensemble models get no row until the researchers settle how their members are scored.
+from RCSB. An Ensemble is scored per member, the researchers' rule: each MODEL record alone, at
+occupancy 1 (Ensemble refinement writes members at 1/N, which a PDB file writes as 0.00 above 200
+members), and the model's values are the means over
+the members with equal weights. The run's parameters say so (`ensemble.aggregation`), and its
+report file holds each member's values by PDB model number with their spread. An Ensemble whose
+members are not MODEL records (`ensemble_without_model_records`), or with a member of mixed
+occupancies (`member_occupancy_mixed`), gets no value. In the pilot, 67-member Ensembles took 76 to
+94 s on one CPU, inside the same caps.
 The values come from `backend/mmtbx/scripts/molprobity.py` with the pinned cctbx, Reduce and Probe
 (built into the same image), with the RSCC's time and memory caps. Reduce puts hydrogens at
 nuclear positions for `NEUTRON DIFFRACTION` entries and at electron-cloud positions for X-ray,

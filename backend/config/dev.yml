@@ -79,8 +79,9 @@ model_rscc:
   # would score until this is false. See deploy/README.md, "Model RSCC job".
   dry_run: true
 molprobity:
-  # The model-rscc job's MolProbity calculator: a MolProbity score for every model but Ensembles,
-  # and a clashscore for every model that is not an archive model and has none. Off until its own
+  # The model-rscc job's MolProbity calculator: a MolProbity score for every model (an Ensemble's is
+  # the mean over its members), and a clashscore for every model that is not an archive model and
+  # has none. Off until its own
   # PR; while on, model_rscc.dry_run keeps it counting too. See deploy/README.md, "MolProbity
   # calculator".
   enabled: false

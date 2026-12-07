@@ -52,12 +52,19 @@ type fakeScorer struct {
 	modelFile  string
 	modelBytes string
 	positions  mmtbx.HydrogenPositions
+	mode       mmtbx.MolProbityMode
 	rscc       mmtbx.RSCCResult
 }
 
-func (s *fakeScorer) MolProbity(_ context.Context, dir string, modelFile string, positions mmtbx.HydrogenPositions) (mmtbx.MolProbityResult, error) {
+func (s *fakeScorer) MolProbity(
+	_ context.Context,
+	dir string,
+	modelFile string,
+	positions mmtbx.HydrogenPositions,
+	mode mmtbx.MolProbityMode,
+) (mmtbx.MolProbityResult, error) {
 	s.calls++
-	s.modelFile, s.positions = modelFile, positions
+	s.modelFile, s.positions, s.mode = modelFile, positions, mode
 	modelBytes, err := os.ReadFile(filepath.Join(dir, modelFile))
 	if err != nil {
 		return mmtbx.MolProbityResult{}, err
@@ -102,6 +109,25 @@ func okResult(positions mmtbx.HydrogenPositions) mmtbx.MolProbityResult {
 		Report:      []byte(reportJSON),
 		Command:     molProbityCommand,
 	}
+}
+
+// ensembleResult is a 3-member Ensemble's per-member result: its values are the members' means.
+func ensembleResult() mmtbx.MolProbityResult {
+	result := okResult(mmtbx.HydrogenPositionsElectron)
+	clashscore, score := 12.5, 2.25
+	result.Values.Clashscore, result.Values.MolProbityScore = &clashscore, &score
+	result.Parameters.Ensemble = &mmtbx.MolProbityEnsemble{
+		Members:         3,
+		Aggregation:     mmtbx.EnsembleAggregation(3),
+		MemberOccupancy: "a member whose atoms share one occupancy is scored at occupancy 1",
+		Spread:          "population standard deviation over the members (divides by N)",
+	}
+	result.Members = map[string]mmtbx.MolProbityMember{"1": {}, "2": {}, "3": {}}
+	result.Spread = map[string]mmtbx.MolProbitySpread{
+		mmtbx.MolProbityValueClashscore: {N: 3, Mean: clashscore, SD: 2, Min: 10, Max: 15},
+		mmtbx.MolProbityValueScore:      {N: 3, Mean: score, SD: 0.2, Min: 2, Max: 2.5},
+	}
+	return result
 }
 
 // partialResult is a model without side chains rotalyze scores: no MolProbity score.
@@ -279,6 +305,7 @@ func Test_should_write_both_values_with_their_run_and_report_when_a_model_that_i
 	assert.Equal(t, "model.cif", test.scorer.modelFile)
 	assert.Equal(t, modelCIF, test.scorer.modelBytes, "the script reads the unzipped file")
 	assert.Equal(t, mmtbx.HydrogenPositionsElectron, test.scorer.positions)
+	assert.Equal(t, mmtbx.MolProbityModeWholeModel, test.scorer.mode)
 	assert.Equal(t, []models.ComputationSoftware{software}, test.targets.software, "the job reads the values for its pinned cctbx")
 	change := test.onlyChange(t)
 	assert.Equal(t, claim.EntryID, change.EntryID)
@@ -309,6 +336,35 @@ func Test_should_write_both_values_with_their_run_and_report_when_a_model_that_i
 	assert.Equal(t, models.ModelComputationStatusDone, finished.Status)
 	assert.Equal(t, test.writer.Outcome.RevisionID, *finished.ModelRevisionID)
 	assert.Empty(t, finished.Detail)
+}
+
+func Test_should_write_the_members_means_and_say_how_they_were_combined_when_an_ensemble_is_scored(t *testing.T) {
+	// given
+	test := newTestJob(t)
+	test.scorer.result = ensembleResult()
+	claim := test.claim(t, "Ensemble", nil, nil)
+
+	// when
+	err := test.job.Run(context.Background())
+
+	// then: the script scored each member, and the change holds the means with the weighting
+	require.NoError(t, err)
+	assert.Equal(t, mmtbx.MolProbityModePerMember, test.scorer.mode)
+	change := test.onlyChange(t)
+	assert.Equal(t, []revisions.ComputedMetric{
+		{Key: models.MetricKeyMolProbityScore, Value: 2.25, RunRef: molProbityRunRef},
+		{Key: models.MetricKeyClashscore, Value: 12.5, RunRef: molProbityRunRef},
+	}, change.Metrics)
+	assert.Equal(t, "Added MolProbity score and clashscore with cctbx 2026.10 "+
+		"(Reduce and Probe, electron hydrogen positions; mean over 3 members, equal weights)", change.ChangeSummary)
+	require.Len(t, change.Runs, 1)
+	assert.Equal(t, map[string]any{
+		"members":          float64(3),
+		"aggregation":      "mean over 3 members, equal weights",
+		"member_occupancy": "a member whose atoms share one occupancy is scored at occupancy 1",
+		"spread":           "population standard deviation over the members (divides by N)",
+	}, change.Runs[0].Parameters["ensemble"])
+	assert.Equal(t, models.ModelComputationStatusDone, test.queue.Finished[claim.ModelID].Status)
 }
 
 func Test_should_write_only_the_score_when_the_model_is_an_archive_model(t *testing.T) {
@@ -480,7 +536,6 @@ func Test_should_record_no_value_without_running_the_script_when_the_model_is_no
 		change    func(*models.ModelComputationClaim)
 		reason    string
 	}{
-		"ensemble":           {modelType: "Ensemble", reason: "ensemble"},
 		"unknown model type": {modelType: "Docked", reason: "unknown_model_type"},
 		"NMR":                {modelType: "Deposited", method: new("SOLUTION NMR"), reason: "unsupported_method"},
 		"entry not active": {modelType: "Deposited", reason: modelcomputation.ReasonEntryNotActive,
