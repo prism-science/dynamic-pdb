@@ -165,9 +165,9 @@ secret.
 
 It runs two ways:
 
-- **The `altloc-recompute-job` CronJob** (`altlocRecomputeJob`, on for dev only; see "Switching
-  it on" below): daily, with `--apply --model-type Deposited`. It gives new Deposited models their value once the coordinate
-  index has counted their file, and gives it back to a model whose file an archive sync replaced:
+- **The `altloc-recompute-job` CronJob** (`altlocRecomputeJob`, on for dev and production; see
+  "Switching it on" below): daily, with `--apply --model-type Deposited`. It gives new Deposited
+  models their value once the coordinate index has counted their file, and gives it back to a model whose file an archive sync replaced:
   that sync's revision drops the old file's value. Each run changes at most `limit` models, but
   reads the metadata of every active Deposited revision to compare (about 0.65 GB on prod).
 - **By hand, as a Kubernetes Job,** for the first fill of each type and for `--restore`.
@@ -220,22 +220,25 @@ The CronJob exists where `altlocRecomputeJob.enabled` is true and the environmen
 `altlocRecomputeJob.environments`. Dev and production share `values.yaml`, so the list is what
 keeps them apart. Any name other than `dev` or `production` fails the render.
 
-It is on for dev (`environments: [dev]`), after the first fill of both types on dev and
-production. Production follows in its own PR, which adds `production` to the list.
+It is on for dev and production (`environments: [dev, production]`), after the first fill of
+both types in each environment. Dev came first, in its own PR; its first scheduled run changed
+nothing, as expected after the fill. A first run on production should change few models: those whose file
+an archive sync replaced, or new Deposited models counted, since the fill.
 
-To run it on dev now instead of waiting for 03:15 UTC (it shares the hand runs' lock, so a hand
-run must not be working):
+To run it now instead of waiting for 03:15 UTC (it shares the hand runs' lock, so a hand run must
+not be working):
 
 ```sh
-kubectl -n dev-dynamicpdb create job --from=cronjob/dev-dynamic-pdb-altloc-recompute-job \
-  dev-dynamic-pdb-altloc-recompute-job-manual-$(date +%s)
+kubectl -n dynamicpdb create job --from=cronjob/dynamic-pdb-altloc-recompute-job \
+  dynamic-pdb-altloc-recompute-job-manual-$(date +%s)
 ```
 
-Its `altloc recompute finished` line gives the count of each outcome. To stop it at once, before
-a chart change reaches the cluster:
+On dev, use namespace `dev-dynamicpdb` and the `dev-dynamic-pdb-` names. Its
+`altloc recompute finished` line gives the count of each outcome. To stop it at once, before a
+chart change reaches the cluster:
 
 ```sh
-kubectl -n dev-dynamicpdb patch cronjob dev-dynamic-pdb-altloc-recompute-job -p '{"spec":{"suspend":true}}'
+kubectl -n dynamicpdb patch cronjob dynamic-pdb-altloc-recompute-job -p '{"spec":{"suspend":true}}'
 ```
 
 The lasting stop is a PR that removes the environment from the list; the CronJob is then pruned.
