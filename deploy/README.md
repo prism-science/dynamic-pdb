@@ -665,6 +665,73 @@ manually:
 kubectl -n dynamicpdb create job --from=cronjob/dynamic-pdb-model-rscc-job dynamic-pdb-model-rscc-job-manual-$(date +%s)
 ```
 
+### MolProbity calculator
+
+With `molprobity.enabled: true` in `backend/config/<env>.yml`, the model RSCC job's pods also give
+every model a MolProbity score (`metrics.molprobity_score`), and a clashscore
+(`metrics.clashscore`) to every model that has none and is not an archive model (model type
+`Deposited`, or origin `archive`): an archive model's clashscore is the archive sync's to write,
+from RCSB. An Ensemble is scored per member, the researchers' rule: each MODEL record alone, at
+occupancy 1 (Ensemble refinement writes members at 1/N, which a PDB file writes as 0.00 above 200
+members), and the model's values are the means over
+the members with equal weights. The run's parameters say so (`ensemble.aggregation`), and its
+report file holds each member's values by PDB model number with their spread. An Ensemble whose
+members are not MODEL records (`ensemble_without_model_records`), or with a member of mixed
+occupancies (`member_occupancy_mixed`), gets no value. In the pilot, 67-member Ensembles took 76 to
+94 s on one CPU, inside the same caps.
+The values come from `backend/mmtbx/scripts/molprobity.py` with the pinned cctbx, Reduce and Probe
+(built into the same image), with the RSCC's time and memory caps. Reduce puts hydrogens at
+nuclear positions for `NEUTRON DIFFRACTION` entries and at electron-cloud positions for X-ray,
+cryo-EM and electron crystallography entries and for entries that state no method; any other
+method gets no value (`unsupported_method`).
+
+A value from elsewhere (an archive, a depositor, an upload: any metric not made by the
+calculator's run) is never replaced. The calculator's own value is current while it has the
+pinned software and its run read the active revision's coordinate file; any other is scored again
+and replaced (`Recomputed …`). As for the RSCC, a model whose new coordinate file gives no value
+keeps the calculator's old value on its active revision until a later revision drops it; dropping
+computed values when the coordinate file changes belongs to the data sync. Each value is stored
+like the RSCC, in a new revision of the model:
+
+- one run `MolProbity validation (mmtbx)`, software `cctbx` and its version, the exact command,
+  and the parameters the script recorded (hydrogen positions, how existing hydrogens, altlocs and
+  occupancies were handled, the Reduce, Probe and reference-data commits, atom, clash, rotamer
+  and Ramachandran counts, ligands Reduce has no hydrogen rules for, the model file's and the
+  script's SHA-256);
+- the run's input: the coordinate file; its output: the script's JSON report, `molprobity.json`
+  next to the model's files in our bucket (also holding rotamer outliers and Ramachandran
+  favoured, which are not stored as metrics);
+- the `molprobity_score` and `clashscore` metrics it wrote, with the run's software and run id.
+
+The change summary is `Added MolProbity score and clashscore with cctbx <version> (Reduce and
+Probe, <positions> hydrogen positions)`, naming only the values written. A model the run claims
+for both the RSCC and MolProbity gets one revision with both runs (`Added whole-model RSCC
+(CC_mask) computed with cctbx <version>; added MolProbity score …`); each run claims a model's
+rows of both kinds together, and its lease covers both. A pod does not claim a model while another
+pod's lease holds its row of the other kind: the model waits for that pod.
+
+The queue is `model_computations` with `kind = 'molprobity'`, with the RSCC's statuses and common
+reasons, and also `ensemble`, `unknown_model_type`, `unsupported_method` and the script's own
+(`model_file_unreadable`, `no_atoms`, `multiple_models`). A model that cannot have one of the values
+(no side chains Probe or rotalyze can score) gets the other, and its `done` row's `detail` says
+which is missing and why (`molprobity_score: no_rotamer_residues`). A `done` row goes back to
+pending when the model gets another active revision, another coordinate file, or the job another
+cctbx; a `no_value` or `failed` row only with another coordinate file. Count with:
+
+```sql
+select status, reason, count(*) from model_computations where kind = 'molprobity' group by 1, 2 order by 1, 2;
+```
+
+To score a model again, use the `rescore` update above with `kind = 'molprobity'`: it replaces the
+calculator's own values, never values from elsewhere.
+
+Switch it on in its own PR per environment, dev first, after the RSCC is on there: the run's log
+then has `molprobity job started`, `molprobity dry run` while `model_rscc.dry_run` is true, and
+`molprobity job finished` with its outcomes. A model scored only for MolProbity gets a revision of
+its own, so check the database's room first, as for the RSCC. Stop it with
+`molprobity.enabled: false`; until that deploys, suspending the CronJob (above) stops the RSCC
+too.
+
 ## Coordinate index job
 
 The coordinate index job reads every model file in our bucket, and the checksum job's copy of

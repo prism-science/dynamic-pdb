@@ -150,6 +150,7 @@ func (r *Runner) run(ctx context.Context, dir string, script string, args ...str
 	//nolint:gosec // the interpreter and script come from the job's config, the arguments from the job
 	command := exec.CommandContext(ctx, r.cfg.Python, append([]string{scriptPath}, args...)...)
 	command.Dir = dir
+	stopWholeProcessGroup(command)
 	// A killed run's children could keep its output open; stop waiting for them after this.
 	command.WaitDelay = waitDelay
 	var stdout, stderr bytes.Buffer

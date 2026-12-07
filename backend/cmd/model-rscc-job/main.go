@@ -14,6 +14,7 @@ import (
 	"dynamic-pdb/backend/internal/integrations/s3"
 	revisions "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/mmtbx"
+	"dynamic-pdb/backend/internal/modelcomputation"
 	"dynamic-pdb/backend/internal/models"
 	"dynamic-pdb/backend/internal/services/cdn"
 )
@@ -67,18 +68,45 @@ func execute() error {
 		return fmt.Errorf("create revision writer: %w", err)
 	}
 
-	queue, err := jobs.NewDatabaseQueue(database, models.ComputationSoftware{
+	software := models.ComputationSoftware{
 		Name:    mmtbx.SoftwareName,
 		Version: cfg.ModelRSCC.MMTBX.CCTBXVersion,
-	})
+	}
+	queue, err := jobs.NewDatabaseQueue(database, software)
 	if err != nil {
 		return fmt.Errorf("create model rscc queue: %w", err)
 	}
-	job, err := jobs.NewModelRSCCJob(queue, files, runner, writer, cfg.ModelRSCC, slog.Default())
+	later, err := laterCalculators(cfg, database, runner, software)
+	if err != nil {
+		return fmt.Errorf("create the calculators after the rscc: %w", err)
+	}
+	job, err := jobs.NewModelRSCCJob(queue, files, runner, writer, cfg.ModelRSCC, slog.Default(), later...)
 	if err != nil {
 		return fmt.Errorf("create model rscc job: %w", err)
 	}
 	return job.Run(ctx)
+}
+
+// laterCalculators are the calculators that score each model after the RSCC: MolProbity's when it
+// is switched on.
+func laterCalculators(
+	cfg config,
+	database *db.DB,
+	runner *mmtbx.Runner,
+	software models.ComputationSoftware,
+) ([]modelcomputation.Calculator, error) {
+	if !cfg.MolProbity.Enabled {
+		return nil, nil
+	}
+	queue, err := jobs.NewMolProbityQueue(database, software)
+	if err != nil {
+		return nil, fmt.Errorf("create molprobity queue: %w", err)
+	}
+	molProbity, err := jobs.NewMolProbity(runner, database.ModelComputations, software)
+	if err != nil {
+		return nil, fmt.Errorf("create molprobity calculator: %w", err)
+	}
+	return []modelcomputation.Calculator{{Computation: molProbity, Queue: queue}}, nil
 }
 
 func envFromEnvironment() string {

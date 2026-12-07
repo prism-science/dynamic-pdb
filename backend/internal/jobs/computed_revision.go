@@ -198,8 +198,8 @@ type ComputedOutcome struct {
 
 // Write checks change, then in one transaction checks it again against the model as the
 // transaction reads it and, when every check holds, makes and activates the new revision. A check
-// that fails under the lock is an outcome, with nothing written; a change that is wrong in itself
-// is an error.
+// that fails under the lock is an outcome, with nothing written; a change that is wrong in itself,
+// or an archive metric for an archive model, is an error.
 func (w *ComputedRevisionWriter) Write(ctx context.Context, change ComputedChange) (ComputedOutcome, error) {
 	if err := change.validate(); err != nil {
 		return ComputedOutcome{}, fmt.Errorf("computed change of model %s: %w", change.ModelID, err)
@@ -241,6 +241,9 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 	}
 	if status != "" {
 		return ComputedOutcome{Status: status}, nil
+	}
+	if err := change.checkArchiveMetrics(*base); err != nil {
+		return ComputedOutcome{}, err
 	}
 	for _, value := range change.Metadata {
 		if !sameComputedValue(value.Field.current(base.Metadata), value.Previous) {
@@ -626,10 +629,12 @@ func (change ComputedChange) validate() error {
 }
 
 // validateRuns checks each run in itself: a unique Ref, a name, software and version, and at least
-// one input and one output file, each file once.
+// one input and one output file, each input once in the run and each output once in the change.
 func (change ComputedChange) validateRuns() error {
 	refs := map[string]bool{}
-	files := map[uuid.UUID]bool{}
+	// Several runs may read the same file (the model's coordinate file); each output is a new file
+	// that one run made, so it is neither another output nor any run's input.
+	inputs := map[uuid.UUID]bool{}
 	for _, run := range change.Runs {
 		switch {
 		case strings.TrimSpace(run.Ref) == "":
@@ -644,17 +649,22 @@ func (change ComputedChange) validateRuns() error {
 			return fmt.Errorf("run %s needs at least one input and one output file", run.Ref)
 		}
 		refs[run.Ref] = true
+		runInputs := map[uuid.UUID]bool{}
 		for _, input := range run.Inputs {
-			if input == uuid.Nil || files[input] {
+			if input == uuid.Nil || runInputs[input] {
 				return fmt.Errorf("run %s: input file %s is empty or listed twice", run.Ref, input)
 			}
-			files[input] = true
+			runInputs[input] = true
+			inputs[input] = true
 		}
+	}
+	outputs := map[uuid.UUID]bool{}
+	for _, run := range change.Runs {
 		for _, output := range run.Outputs {
-			if output.ID == uuid.Nil || files[output.ID] {
-				return fmt.Errorf("run %s: output file %s is empty or listed twice", run.Ref, output.ID)
+			if output.ID == uuid.Nil || outputs[output.ID] || inputs[output.ID] {
+				return fmt.Errorf("run %s: output file %s is empty, listed twice or also an input", run.Ref, output.ID)
 			}
-			files[output.ID] = true
+			outputs[output.ID] = true
 			if err := output.validate(); err != nil {
 				return fmt.Errorf("run %s: output file %s: %w", run.Ref, output.ID, err)
 			}
@@ -687,9 +697,9 @@ func (file ComputedFile) validate() error {
 	return nil
 }
 
-// validateMetrics checks each metric in itself: a known key that is not an archive metric (those
-// come from RCSB, with their field sources), once per change, a finite value, and the Ref of a run
-// in the change.
+// validateMetrics checks each metric in itself: a known key, once per change, a finite value, and
+// the Ref of a run in the change. Whether the model may hold a computed archive metric depends on
+// the model (checkArchiveMetrics).
 func (change ComputedChange) validateMetrics() error {
 	refs := map[string]bool{}
 	for _, run := range change.Runs {
@@ -701,8 +711,6 @@ func (change ComputedChange) validateMetrics() error {
 			return fmt.Errorf("metric: %w", err)
 		}
 		switch {
-		case slices.Contains(models.ArchiveMetricKeys, metric.Key):
-			return fmt.Errorf("metric %s is an archive metric, which only the archive sync writes", metric.Key)
 		case keys[metric.Key]:
 			return fmt.Errorf("metric %s is set twice", metric.Key)
 		case math.IsNaN(metric.Value) || math.IsInf(metric.Value, 0):
@@ -713,6 +721,22 @@ func (change ComputedChange) validateMetrics() error {
 			return fmt.Errorf("metric %s replaces an empty metric ID", metric.Key)
 		}
 		keys[metric.Key] = true
+	}
+	return nil
+}
+
+// checkArchiveMetrics refuses an archive metric (models.ArchiveMetricKeys) for an archive model:
+// the archive sync copies those from RCSB onto it, with their field sources. Any other model gets
+// no archive values, so a computed one is its own.
+func (change ComputedChange) checkArchiveMetrics(base models.ModelRevision) error {
+	if !base.Metadata.IsArchiveModel() {
+		return nil
+	}
+	for _, metric := range change.Metrics {
+		if slices.Contains(models.ArchiveMetricKeys, metric.Key) {
+			return fmt.Errorf("metric %s is an archive metric, which only the archive sync writes on an archive model",
+				metric.Key)
+		}
 	}
 	return nil
 }
