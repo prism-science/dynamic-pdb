@@ -34,13 +34,20 @@ var testNow = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 // computation scores each model with score, and keeps the workspace's directory and the files in
 // it as score saw them.
 type computation struct {
+	name  string
 	score func(ctx context.Context, claim models.ModelComputationClaim, workspace *modelcomputation.Workspace) (modelcomputation.Verdict, error)
 	dirs  []string
 	files map[string]string
 }
 
-func (c *computation) Name() string   { return "test" }
-func (c *computation) Script() string { return "test.py" }
+func (c *computation) Name() string {
+	if c.name == "" {
+		return "test"
+	}
+	return c.name
+}
+
+func (c *computation) Script() string { return c.Name() + ".py" }
 
 func (c *computation) Score(
 	ctx context.Context,
@@ -98,8 +105,8 @@ func newTestJob(t *testing.T, cfg modelcomputation.Config, claims ...models.Mode
 			Outcome: revisions.ComputedOutcome{Status: revisions.ComputedWritten, RevisionID: uuid.New()},
 		},
 	}
-	job, err := modelcomputation.NewJob(test.computation, test.queue, test.checker, test.files, test.writer, cfg,
-		slog.New(slog.DiscardHandler))
+	job, err := modelcomputation.NewJob([]modelcomputation.Calculator{{Computation: test.computation, Queue: test.queue}},
+		test.checker, test.files, test.writer, cfg, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	job.SetClock(func() time.Time { return testNow })
 	test.job = job
@@ -374,7 +381,8 @@ func Test_should_refuse_a_config_without_limits_when_the_job_is_made(t *testing.
 			change(&cfg)
 
 			// when
-			_, err := modelcomputation.NewJob(&computation{}, modelcomputationtest.NewQueue(),
+			_, err := modelcomputation.NewJob(
+				[]modelcomputation.Calculator{{Computation: &computation{}, Queue: modelcomputationtest.NewQueue()}},
 				&modelcomputationtest.Checker{}, modelcomputationtest.NewFiles(), &modelcomputationtest.Writer{}, cfg, nil)
 
 			// then
@@ -479,7 +487,7 @@ func Test_should_record_each_write_outcome_as_the_rows_next_step_when_the_writer
 	}
 }
 
-func Test_should_retry_a_refused_write_and_stop_the_run_on_an_unknown_outcome(t *testing.T) {
+func Test_should_retry_a_refused_write_and_stop_the_run_when_the_write_outcome_is_unknown(t *testing.T) {
 	// given
 	refused := newTestJob(t, testConfig())
 	refusedClaim := refused.claim(t)

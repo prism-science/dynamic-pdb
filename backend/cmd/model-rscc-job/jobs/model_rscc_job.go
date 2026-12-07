@@ -1,7 +1,8 @@
 // Package jobs is the model-rscc job: it gives every X-ray model with its entry's deposited
 // structure factors a whole-model RSCC (CC_mask), computed with the pinned cctbx by
 // backend/mmtbx/scripts/model_rscc.py, and stores each value in a new revision of the model with
-// the run that computed it.
+// the run that computed it. When MolProbity is switched on, its calculator (molprobity.go) scores
+// the same models after the RSCC, and the job writes both kinds' values in one revision.
 package jobs
 
 import (
@@ -51,8 +52,9 @@ type Scorer interface {
 	ModelRSCC(ctx context.Context, dir string, modelFile string, dataFile string) (mmtbx.RSCCResult, error)
 }
 
-// NewModelRSCCJob is the job that scores the models in the model_rscc queue one at a time. Several
-// pods share the queue.
+// NewModelRSCCJob is the job that scores the models in the model_rscc queue (queue) one at a time,
+// then with each of later, the calculators after the RSCC. Several pods share the queues. scorer is
+// the image's runner: it also checks the later calculators' scripts, which run in the same image.
 func NewModelRSCCJob(
 	queue modelcomputation.Queue,
 	files modelcomputation.Files,
@@ -60,11 +62,13 @@ func NewModelRSCCJob(
 	writer modelcomputation.Writer,
 	cfg Config,
 	logger *slog.Logger,
+	later ...modelcomputation.Calculator,
 ) (*modelcomputation.Job, error) {
 	if scorer == nil {
 		return nil, errors.New("model rscc job: scorer is required")
 	}
-	return modelcomputation.NewJob(&RSCC{scorer: scorer}, queue, scorer, files, writer, cfg, logger)
+	calculators := append([]modelcomputation.Calculator{{Computation: &RSCC{scorer: scorer}, Queue: queue}}, later...)
+	return modelcomputation.NewJob(calculators, scorer, files, writer, cfg, logger)
 }
 
 // RSCC is the model_rscc kind's computation: a whole-model RSCC from the model's coordinate file

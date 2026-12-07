@@ -17,9 +17,16 @@ import (
 const pinnedCCTBXVersion = "2026.10"
 
 type config struct {
-	DB        db.Config   `mapstructure:"db"`
-	CDN       cdn.Config  `mapstructure:"cdn"`
-	ModelRSCC jobs.Config `mapstructure:"model_rscc"`
+	DB         db.Config        `mapstructure:"db"`
+	CDN        cdn.Config       `mapstructure:"cdn"`
+	ModelRSCC  jobs.Config      `mapstructure:"model_rscc"`
+	MolProbity molProbityConfig `mapstructure:"molprobity"`
+}
+
+// molProbityConfig switches the MolProbity calculator. It runs after the RSCC in the same job,
+// with model_rscc's settings and limits.
+type molProbityConfig struct {
+	Enabled bool `mapstructure:"enabled"`
 }
 
 func readConfig(filename string) (config, error) {
@@ -44,6 +51,8 @@ func readConfig(filename string) (config, error) {
 	v.SetDefault("model_rscc::mmtbx::timeout", 30*time.Minute)
 	v.SetDefault("model_rscc::mmtbx::memory_limit_mb", 6144)
 	v.SetDefault("model_rscc::mmtbx::cctbx_version", pinnedCCTBXVersion)
+	// Off until its rollout: backend/config/<env>.yml switches it on (molprobity::enabled).
+	v.SetDefault("molprobity::enabled", false)
 	v.SetConfigType("yaml")
 	v.AddConfigPath("config")
 	v.SetConfigName(filename)

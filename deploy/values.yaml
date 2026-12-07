@@ -187,7 +187,9 @@ modelCompoundsJob:
 # structure factors, with the pinned cctbx (backend/mmtbx), and stores each value in a new
 # revision of the model with the run that computed it. Off: dev and production switch it on in
 # their own PRs, and backend/config/<env>.yml keeps a switched-on job in dry runs (counts only)
-# until model_rscc.dry_run is false there. See the README, "Model RSCC job".
+# until model_rscc.dry_run is false there. With molprobity.enabled there, the same pods also
+# compute MolProbity scores and clashscores, within these limits. See the README, "Model RSCC
+# job" and "MolProbity calculator".
 modelRsccJob:
   enabled: false
   schedule: "0 * * * *"
@@ -198,10 +200,11 @@ modelRsccJob:
   backoffLimit: 0
   # Pods that share the queue; each scores one model at a time on one CPU.
   parallelism: 1
-  # A pod claims models for 50 minutes (backend config claim_for); its last model may take
-  # modelTimeout plus two downloads and an upload (10 minutes each at most). This ends a run that
-  # hangs after all of that.
-  activeDeadlineSeconds: 7200
+  # A pod claims models for 50 minutes (backend config claim_for); its last model may take, for
+  # the RSCC and then MolProbity (backend config molprobity.enabled), modelTimeout plus two
+  # downloads and an upload each (10 minutes each at most): 50 + 2 × (30 + 3 × 10) = 170 minutes.
+  # This ends a run that hangs after all of that.
+  activeDeadlineSeconds: 10800
   image:
     repository: harbor.astera.sh/dynamicpdb/dynamic-pdb-mmtbx-job
     # deploy/appset.yaml sets the deployed commit's tag once it is applied with this job in it.

@@ -129,48 +129,59 @@ func Test_should_say_why_a_file_is_not_read_now_when_the_workspace_cannot_fetch_
 	}
 }
 
-func Test_should_fail_the_row_or_stop_the_run_by_what_the_script_run_returned(t *testing.T) {
+func Test_should_fail_the_row_or_stop_the_run_when_the_script_run_returns_an_error(t *testing.T) {
 	cases := map[string]struct {
 		err      error
+		status   models.ModelComputationStatus
 		reason   string
 		stopsRun bool
 	}{
-		"succeeded":       {},
-		"timed out":       {err: mmtbx.ErrTimeout, reason: modelcomputation.ReasonTimeout},
-		"out of memory":   {err: mmtbx.ErrMemoryLimit, reason: modelcomputation.ReasonMemoryLimit},
-		"broke contract":  {err: mmtbx.ErrScript, reason: modelcomputation.ReasonScriptError},
+		"succeeded":       {status: models.ModelComputationStatusDone},
+		"timed out":       {err: mmtbx.ErrTimeout, status: models.ModelComputationStatusFailed, reason: modelcomputation.ReasonTimeout},
+		"out of memory":   {err: mmtbx.ErrMemoryLimit, status: models.ModelComputationStatusFailed, reason: modelcomputation.ReasonMemoryLimit},
+		"broke contract":  {err: mmtbx.ErrScript, status: models.ModelComputationStatusFailed, reason: modelcomputation.ReasonScriptError},
 		"other cctbx":     {err: mmtbx.ErrVersion, stopsRun: true},
 		"could not start": {err: errors.New("exec: python: not found"), stopsRun: true},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
+			// given: a computation that turns its script run's error into its verdict by ScriptFailure
+			test := newTestJob(t, testConfig())
+			claim := test.claim(t)
+			test.queue.Claims = []models.ModelComputationClaim{claim}
+			test.computation.score = func(
+				ctx context.Context,
+				claim models.ModelComputationClaim,
+				workspace *modelcomputation.Workspace,
+			) (modelcomputation.Verdict, error) {
+				verdict, err := modelcomputation.ScriptFailure(ctx, testCase.err)
+				switch {
+				case err != nil:
+					return modelcomputation.Verdict{}, err
+				case verdict != nil:
+					return *verdict, nil
+				default:
+					return writes("")(ctx, claim, workspace)
+				}
+			}
+
 			// when
-			verdict, err := modelcomputation.ScriptFailure(context.Background(), testCase.err)
+			err := test.job.Run(context.Background())
 
 			// then
-			switch {
-			case testCase.stopsRun:
+			if testCase.stopsRun {
 				require.Error(t, err)
-				assert.Nil(t, verdict)
-			case testCase.err == nil:
-				require.NoError(t, err)
-				assert.Nil(t, verdict)
-			default:
-				require.NoError(t, err)
-				require.NotNil(t, verdict)
-				test := newTestJob(t, testConfig())
-				claim := test.claim(t)
-				test.queue.Claims = []models.ModelComputationClaim{claim}
-				test.computation.score = returns(*verdict)
-				require.NoError(t, test.job.Run(context.Background()))
-				assert.Equal(t, models.ModelComputationStatusFailed, test.queue.Finished[claim.ModelID].Status)
-				assert.Equal(t, testCase.reason, test.queue.Finished[claim.ModelID].Reason)
+				assert.NotContains(t, test.queue.Finished, claim.ModelID)
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, testCase.status, test.queue.Finished[claim.ModelID].Status)
+			assert.Equal(t, testCase.reason, test.queue.Finished[claim.ModelID].Reason)
 		})
 	}
 }
 
-func Test_should_record_the_scripts_settings_and_the_script_itself_as_the_runs_parameters(t *testing.T) {
+func Test_should_record_the_scripts_settings_and_the_script_itself_as_the_runs_parameters_when_a_run_gives_values(t *testing.T) {
 	// given
 	settings := struct {
 		HydrogenPositions string `json:"hydrogen_positions"`

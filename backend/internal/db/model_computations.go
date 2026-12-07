@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -192,12 +193,56 @@ type modelComputationClaimRow struct {
 
 // ClaimDue claims up to limit due pending rows of kind, oldest first: it moves each one's
 // next_attempt_at ahead by lease and gives it a new claim_id. A row already claimed maxAttempts
-// times is failed (reason "lost") instead of claimed. Each claim carries the model as it is now,
-// with its current value from software, if it has one.
+// times is failed (reason "lost") instead of claimed. A model whose row of another kind is claimed
+// waits (claimedForAnotherKind). Each claim carries the model as it is now, with its current value
+// from software, if it has one.
 func (r *ModelComputationsRepository) ClaimDue(
 	ctx context.Context,
 	kind models.ModelComputationKind,
 	software models.ComputationSoftware,
+	now time.Time,
+	limit int,
+	lease time.Duration,
+	maxAttempts int,
+) ([]models.ModelComputationClaim, error) {
+	return r.claimDue(ctx, kind, software, nil, now, limit, lease, maxAttempts)
+}
+
+// ClaimModelDue is ClaimDue for the row of kind of one model: it claims the row when it is due and
+// pending, fails it when it was already claimed maxAttempts times, and claims nothing otherwise. A
+// job that computes several kinds claims a model's rows together, so it writes their values in one
+// revision.
+func (r *ModelComputationsRepository) ClaimModelDue(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+	software models.ComputationSoftware,
+	modelID string,
+	now time.Time,
+	lease time.Duration,
+	maxAttempts int,
+) ([]models.ModelComputationClaim, error) {
+	if strings.TrimSpace(modelID) == "" {
+		return nil, errors.New("claim a model's computation: no model id")
+	}
+	return r.claimDue(ctx, kind, software, &modelID, now, 1, lease, maxAttempts)
+}
+
+// claimedForAnotherKind holds while another kind's row of the model is claimed (pending, with a
+// claim whose lease has not ended): ClaimDue leaves that model to the pod that holds it, which
+// claims the model's other rows itself (ClaimModelDue) and writes their values in one revision.
+// Two claims that run at the same instant can still both take a model; the second write then finds
+// the base revision changed, and that row waits for the next run.
+const claimedForAnotherKind = `select 1
+			        from model_computations other
+			        where other.model_id = model_computations.model_id and other.kind <> $1
+			          and other.status = 'pending' and other.claim_id is not null and other.next_attempt_at > $2`
+
+// claimDue claims due pending rows of kind (ClaimDue), only modelID's when it is set.
+func (r *ModelComputationsRepository) claimDue(
+	ctx context.Context,
+	kind models.ModelComputationKind,
+	software models.ComputationSoftware,
+	modelID *string,
 	now time.Time,
 	limit int,
 	lease time.Duration,
@@ -221,10 +266,13 @@ func (r *ModelComputationsRepository) ClaimDue(
 			    update model_computations
 			    set status = 'failed', reason = $6, detail = $7, finished_at = $2, claim_id = null
 			    where kind = $1 and status = 'pending' and next_attempt_at <= $2 and attempts >= $5
+			      and ($11::text is null or model_id = $11)
 			  ), picked as (
 			    select model_id
 			    from model_computations
 			    where kind = $1 and status = 'pending' and next_attempt_at <= $2 and attempts < $5
+			      and ($11::text is null or model_id = $11)
+			      and ($11::text is not null or not exists (` + claimedForAnotherKind + `))
 			    order by next_attempt_at, model_id
 			    limit $3
 			    for update skip locked
@@ -287,7 +335,7 @@ func (r *ModelComputationsRepository) ClaimDue(
 	if err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows, query,
 		string(kind), now, limit, now.Add(lease), maxAttempts,
 		lostComputationReason, fmt.Sprintf(lostComputationDetail, maxAttempts), uuid.New(),
-		software.Name, software.Version,
+		software.Name, software.Version, modelID,
 	); err != nil {
 		return nil, fmt.Errorf("claim due model computations: %w", err)
 	}

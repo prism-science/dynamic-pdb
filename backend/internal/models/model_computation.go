@@ -14,13 +14,64 @@ type ModelComputationKind string
 const (
 	// ModelComputationKindRSCC is the whole-model RSCC (CC_mask) the model-rscc job computes.
 	ModelComputationKindRSCC ModelComputationKind = "model_rscc"
+	// ModelComputationKindMolProbity is the MolProbity score, and the clashscore where a model has
+	// none, the model-rscc job's MolProbity calculator computes.
+	ModelComputationKindMolProbity ModelComputationKind = "molprobity"
 )
 
-var ModelComputationKinds = []ModelComputationKind{ModelComputationKindRSCC}
+var ModelComputationKinds = []ModelComputationKind{ModelComputationKindRSCC, ModelComputationKindMolProbity}
+
+// MolProbityRunName names the MolProbity calculator's runs. A clashscore or molprobity_score is the
+// calculator's own when its run has this name: it replaces only its own values, never an archive,
+// depositor or uploaded one.
+const MolProbityRunName = "MolProbity validation (mmtbx)"
+
+// HeldMetric is a metric a model's active revision holds for one key, as a computation sees it.
+type HeldMetric struct {
+	ID uuid.UUID
+	// Ours: the computation made it (its run is the computation's).
+	Ours bool
+	// Kept: the computation leaves it as it is, because it came from elsewhere (an archive, a
+	// depositor, an upload), or it is the computation's own and current: from the pinned software
+	// and the revision's coordinate file. A metric that is not kept is the computation's own value
+	// from another coordinate file or software version: the computation replaces it.
+	Kept bool
+}
+
+// MolProbityTarget is what the MolProbity calculator needs to know about a model's active revision
+// beyond its claim: what kind of model it is and the two metrics it may write.
+type MolProbityTarget struct {
+	// ModelType and Origin are the revision's model_type and origin; nil when it states none.
+	ModelType       *string
+	Origin          *string
+	MolProbityScore *HeldMetric
+	Clashscore      *HeldMetric
+}
+
+// IsArchiveModel reports whether the revision is an archive deposition
+// (ModelMetadata.IsArchiveModel), whose archive metrics only the archive sync writes.
+func (target MolProbityTarget) IsArchiveModel() bool {
+	metadata := ModelMetadata{}
+	if target.ModelType != nil {
+		metadata.ModelType = new(StructureModelType(*target.ModelType))
+	}
+	if target.Origin != nil {
+		metadata.Origin = new(ModelOrigin(*target.Origin))
+	}
+	return metadata.IsArchiveModel()
+}
+
+// WritesClashscore reports whether the MolProbity calculator writes the revision's clashscore: on
+// every model but an archive model, whose clashscore stays the archive sync's even where the
+// archive gives none. Its SQL form is writesClashscore in internal/db/molprobity_computations.go;
+// the two change together.
+func (target MolProbityTarget) WritesClashscore() bool {
+	return !target.IsArchiveModel()
+}
 
 func (kind ModelComputationKind) Validate() error {
 	switch kind {
-	case ModelComputationKindRSCC:
+	case ModelComputationKindRSCC, ModelComputationKindMolProbity:
 		return nil
 	default:
 		return unknownValueError("model computation kind", kind, ModelComputationKinds)

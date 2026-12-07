@@ -27,10 +27,13 @@ const BucketURL = "https://bucket.example.org/"
 // PinnedVersion is the cctbx version Checker accepts.
 const PinnedVersion = "2026.10"
 
-// Queue hands out its claims once and records what the job did with them. A claim of a model in
-// Superseded no longer holds its row.
+// Queue hands out its claims once and records what the job did with them: Claims to ClaimDue, and
+// ModelClaims to ClaimModelDue by model. A claim of a model in Superseded no longer holds its row.
 type Queue struct {
-	Claims     []models.ModelComputationClaim
+	Claims      []models.ModelComputationClaim
+	ModelClaims map[string]models.ModelComputationClaim
+	// Leases are the leases the job claimed with.
+	Leases     []time.Duration
 	Added      int
 	Due        int64
 	CountRows  []models.ModelComputationCount
@@ -43,12 +46,13 @@ type Queue struct {
 
 func NewQueue(claims ...models.ModelComputationClaim) *Queue {
 	return &Queue{
-		Claims:     claims,
-		Finished:   map[string]models.ModelComputationResult{},
-		Retried:    map[string]time.Time{},
-		Deferred:   map[string]time.Time{},
-		Details:    map[string]string{},
-		Superseded: map[string]bool{},
+		Claims:      claims,
+		ModelClaims: map[string]models.ModelComputationClaim{},
+		Finished:    map[string]models.ModelComputationResult{},
+		Retried:     map[string]time.Time{},
+		Deferred:    map[string]time.Time{},
+		Details:     map[string]string{},
+		Superseded:  map[string]bool{},
 	}
 }
 
@@ -68,11 +72,22 @@ func (q *Queue) DueCount(context.Context) (int64, error) {
 	return q.Due, nil
 }
 
-func (q *Queue) ClaimDue(_ context.Context, _ time.Time, limit int, _ time.Duration, _ int) ([]models.ModelComputationClaim, error) {
+func (q *Queue) ClaimDue(_ context.Context, _ time.Time, limit int, lease time.Duration, _ int) ([]models.ModelComputationClaim, error) {
+	q.Leases = append(q.Leases, lease)
 	count := min(limit, len(q.Claims))
 	claimed := q.Claims[:count]
 	q.Claims = q.Claims[count:]
 	return claimed, nil
+}
+
+func (q *Queue) ClaimModelDue(_ context.Context, modelID string, _ time.Time, lease time.Duration, _ int) ([]models.ModelComputationClaim, error) {
+	q.Leases = append(q.Leases, lease)
+	claim, ok := q.ModelClaims[modelID]
+	if !ok {
+		return nil, nil
+	}
+	delete(q.ModelClaims, modelID)
+	return []models.ModelComputationClaim{claim}, nil
 }
 
 func (q *Queue) Finish(_ context.Context, claim models.ModelComputationClaim, result models.ModelComputationResult) error {

@@ -42,6 +42,20 @@ func (w *Workspace) Now() time.Time {
 	return w.job.now()
 }
 
+// Eligible says why a claimed model gets no value as it is now, whatever the kind, or "" when it
+// may get one: its entry and model are active and its active revision has a coordinate file.
+func Eligible(claim models.ModelComputationClaim) (reason string, detail string) {
+	switch {
+	case !claim.EntryActive:
+		return ReasonEntryNotActive, "the entry is not active"
+	case !claim.ModelActive:
+		return ReasonModelNotActive, "the model is not active"
+	case claim.RevisionID == nil || claim.ModelFile == nil:
+		return ReasonNoModelFile, "the model's active revision has no coordinate file"
+	}
+	return "", ""
+}
+
 // FetchModel downloads the model's coordinate file into Dir, unzipped, named by its format, and
 // returns its name. A non-nil verdict says why the model is not scored now.
 func (w *Workspace) FetchModel(ctx context.Context, file models.ComputationFile) (string, *Verdict) {

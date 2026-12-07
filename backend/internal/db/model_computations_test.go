@@ -631,7 +631,7 @@ func Test_should_refuse_a_result_when_the_row_is_finished_already_or_the_result_
 		err := fixture.finish(t, claim, result)
 		assert.Error(t, err, name)
 	}
-	_, err := fixture.database.ModelComputations.ClaimDue(context.Background(), "molprobity", pinnedSoftware, now, 1, time.Hour, 3)
+	_, err := fixture.database.ModelComputations.ClaimDue(context.Background(), "not_a_kind", pinnedSoftware, now, 1, time.Hour, 3)
 	assert.Error(t, err)
 	_, err = fixture.database.ModelComputations.ClaimDue(context.Background(), models.ModelComputationKindRSCC,
 		models.ComputationSoftware{Name: "cctbx"}, now, 1, time.Hour, 3)

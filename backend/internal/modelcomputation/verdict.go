@@ -39,7 +39,7 @@ const (
 	verdictCurrent verdictKind = "already_current"
 	verdictNoValue verdictKind = "no_value"
 	verdictFailed  verdictKind = "failed"
-	// verdictRetry: a failure a retry may change; the row is failed after maxAttempts.
+	// verdictRetry: a failure a retry may change; the row is failed after MaxAttempts.
 	verdictRetry verdictKind = "retry"
 	// verdictDefer: the model waits for something else; the claim is not an attempt.
 	verdictDefer verdictKind = "deferred"

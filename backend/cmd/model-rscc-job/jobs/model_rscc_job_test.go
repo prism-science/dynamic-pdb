@@ -87,6 +87,11 @@ func (q *fakeQueue) ClaimDue(_ context.Context, _ time.Time, limit int, _ time.D
 	return claimed, nil
 }
 
+// ClaimModelDue claims nothing: the job claims the RSCC calculator's queue, its first, by ClaimDue.
+func (q *fakeQueue) ClaimModelDue(context.Context, string, time.Time, time.Duration, int) ([]models.ModelComputationClaim, error) {
+	return nil, nil
+}
+
 func (q *fakeQueue) Finish(_ context.Context, claim models.ModelComputationClaim, result models.ModelComputationResult) error {
 	if err := result.Validate(); err != nil {
 		return err

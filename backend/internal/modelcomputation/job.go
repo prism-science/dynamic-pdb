@@ -1,12 +1,13 @@
-// Package modelcomputation runs a job that gives models values computed from their files, one kind
-// of the model_computations queue at a time: it queues the models that need a value, claims them
-// one by one, lets the kind's Computation score each, writes the values it computed in a new
-// revision of the model, and records what came of it in the model's row. Several pods share the
-// queue.
+// Package modelcomputation runs a job that gives models values computed from their files. Each
+// kind of the model_computations queue has a Calculator: a Computation and its queue. The job
+// queues the models each kind needs a value for, claims them one model at a time (the model's due
+// rows of every kind together), lets each kind's Computation score the model, writes every value
+// computed for the model in one new revision, and records what came of it in each row. Several
+// pods share the queue.
 //
 // A Computation only scores: it gets the claimed model and a Workspace that downloads the model's
 // files, and returns the Values to write or the Verdict to record. The job stores each run's
-// report, writes the revision and records the row.
+// report, writes the revision and records the rows.
 package modelcomputation
 
 import (
@@ -22,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -57,6 +60,8 @@ type Queue interface {
 	DueCount(ctx context.Context) (int64, error)
 	// ClaimDue fails, instead of claiming, a row already claimed maxAttempts times.
 	ClaimDue(ctx context.Context, now time.Time, limit int, lease time.Duration, maxAttempts int) ([]models.ModelComputationClaim, error)
+	// ClaimModelDue is ClaimDue for one model's row: none when the model's row is not due.
+	ClaimModelDue(ctx context.Context, modelID string, now time.Time, lease time.Duration, maxAttempts int) ([]models.ModelComputationClaim, error)
 	// Finish, Retry and Defer record what came of a claim and end it. Each fails with
 	// db.ErrModelComputationClaimSuperseded when the claim no longer holds its row.
 	Finish(ctx context.Context, claim models.ModelComputationClaim, result models.ModelComputationResult) error
@@ -97,10 +102,16 @@ type Computation interface {
 	Score(ctx context.Context, claim models.ModelComputationClaim, workspace *Workspace) (Verdict, error)
 }
 
+// Calculator is one kind's Computation and its queue.
+type Calculator struct {
+	Computation Computation
+	Queue       Queue
+}
+
 // Values is what one computation adds to the model's new revision: its run, the run's report and
 // the metrics the run made.
 type Values struct {
-	// Summary is the revision's change summary.
+	// Summary is the computation's part of the revision's change summary, such as "Added …".
 	Summary string
 	// Run computed the values; the job stores Report as its output before the write.
 	Run revisions.ComputedRun
@@ -146,15 +157,15 @@ func (c Config) validate() error {
 	return nil
 }
 
-// lease is how long one claim lasts: up to two downloads, the run, the upload and a margin.
-func (c Config) lease() time.Duration {
-	return 3*c.FileTimeout + c.MMTBX.Timeout + leaseMargin
+// lease is how long one claim lasts: for each of the model's calculators up to two downloads, the
+// run and the upload, then a margin. A model's claims are scored one after another.
+func (c Config) lease(calculators int) time.Duration {
+	return time.Duration(calculators)*(3*c.FileTimeout+c.MMTBX.Timeout) + leaseMargin
 }
 
-// Job scores the models in one kind's queue one at a time.
+// Job scores the models in its calculators' queues one model at a time.
 type Job struct {
-	computation Computation
-	queue       Queue
+	calculators []Calculator
 	checker     Checker
 	files       Files
 	writer      Writer
@@ -163,27 +174,34 @@ type Job struct {
 	now         func() time.Time
 }
 
+// NewJob is the job of calculators, in the order a model is scored. The first claims due models
+// from its queue; each later one claims its row of the same model too (ClaimModelDue), so a model
+// gets all its values in one revision, and claims due models of its own when no earlier calculator
+// has any.
 func NewJob(
-	computation Computation,
-	queue Queue,
+	calculators []Calculator,
 	checker Checker,
 	files Files,
 	writer Writer,
 	cfg Config,
 	logger *slog.Logger,
 ) (*Job, error) {
-	if computation == nil || queue == nil || checker == nil || files == nil || writer == nil {
-		return nil, errors.New("model computation job: computation, queue, checker, files and writer are required")
+	if len(calculators) == 0 || checker == nil || files == nil || writer == nil {
+		return nil, errors.New("model computation job: calculators, checker, files and writer are required")
+	}
+	for _, calculator := range calculators {
+		if calculator.Computation == nil || calculator.Queue == nil {
+			return nil, errors.New("model computation job: each calculator needs a computation and a queue")
+		}
 	}
 	if err := cfg.validate(); err != nil {
-		return nil, fmt.Errorf("%s job config: %w", computation.Name(), err)
+		return nil, fmt.Errorf("%s job config: %w", calculators[0].Computation.Name(), err)
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Job{
-		computation: computation,
-		queue:       queue,
+		calculators: slices.Clone(calculators),
 		checker:     checker,
 		files:       files,
 		writer:      writer,
@@ -198,72 +216,130 @@ func (j *Job) SetClock(now func() time.Time) {
 	j.now = now
 }
 
-// Run checks the image's cctbx and script, queues the models that need a value, then claims and
+// claimed is one claimed row: its calculator (an index into Job.calculators) and its claim.
+type claimed struct {
+	calculator int
+	claim      models.ModelComputationClaim
+}
+
+func (j *Job) name(item claimed) string {
+	return j.calculators[item.calculator].Computation.Name()
+}
+
+// Run checks the image's cctbx and scripts, queues the models that need a value, then claims and
 // scores due models until nothing is due, the run's claiming time is over, or MaxModelsPerRun is
 // reached. It stops with an error only when the image is wrong, the database fails or ctx ends.
 func (j *Job) Run(ctx context.Context) error {
-	name := j.computation.Name()
 	started := j.now()
-	identity, err := j.checker.CheckVersion(ctx, j.computation.Script())
-	if err != nil {
-		return fmt.Errorf("check the image: %w", err)
+	identities := make([]mmtbx.Identity, len(j.calculators))
+	for index, calculator := range j.calculators {
+		identity, err := j.checker.CheckVersion(ctx, calculator.Computation.Script())
+		if err != nil {
+			return fmt.Errorf("check the image: %w", err)
+		}
+		identities[index] = identity
 	}
 	if j.cfg.DryRun {
 		return j.dryRun(ctx)
 	}
-	added, err := j.queue.AddDue(ctx, started)
-	if err != nil {
-		return fmt.Errorf("queue the models due for %s: %w", name, err)
+	for index, calculator := range j.calculators {
+		name := calculator.Computation.Name()
+		added, err := calculator.Queue.AddDue(ctx, started)
+		if err != nil {
+			return fmt.Errorf("queue the models due for %s: %w", name, err)
+		}
+		j.logger.Info(name+" job started",
+			"models_queued", added,
+			"software", identities[index].Software.Name,
+			"software_version", identities[index].Software.Version,
+			"script_sha256", identities[index].Script.SHA256)
 	}
-	j.logger.Info(name+" job started",
-		"models_queued", added,
-		"software", identity.Software.Name,
-		"software_version", identity.Software.Version,
-		"script_sha256", identity.Script.SHA256)
 
 	claimUntil := started.Add(j.cfg.ClaimFor)
-	claimed := 0
-	outcomes := map[string]int{}
-	for (j.cfg.MaxModelsPerRun == 0 || claimed < j.cfg.MaxModelsPerRun) && j.now().Before(claimUntil) {
-		claims, err := j.queue.ClaimDue(ctx, j.now(), 1, j.cfg.lease(), MaxAttempts)
+	claimedModels := 0
+	scored := make([]int, len(j.calculators))
+	outcomes := make([]map[string]int, len(j.calculators))
+	for index := range outcomes {
+		outcomes[index] = map[string]int{}
+	}
+	for (j.cfg.MaxModelsPerRun == 0 || claimedModels < j.cfg.MaxModelsPerRun) && j.now().Before(claimUntil) {
+		group, err := j.claim(ctx)
 		if err != nil {
 			return fmt.Errorf("claim a due model: %w", err)
 		}
-		if len(claims) == 0 {
+		if len(group) == 0 {
 			break
 		}
-		result, err := j.process(ctx, claims[0])
+		results, err := j.process(ctx, group)
 		if err != nil {
-			return fmt.Errorf("model %s: %w", claims[0].ModelID, err)
+			return fmt.Errorf("model %s: %w", group[0].claim.ModelID, err)
 		}
-		claimed++
-		outcomes[result.summaryKey()]++
-		if result.kind == verdictStopped {
+		claimedModels++
+		stopped := false
+		for index, item := range group {
+			scored[item.calculator]++
+			outcomes[item.calculator][results[index].summaryKey()]++
+			stopped = stopped || results[index].kind == verdictStopped
+		}
+		if stopped {
 			break
 		}
 	}
-	j.logger.Info(name+" job finished",
-		"models", claimed,
-		"outcomes", outcomes,
-		"duration", j.now().Sub(started).String())
+	for index, calculator := range j.calculators {
+		j.logger.Info(calculator.Computation.Name()+" job finished",
+			"models", scored[index],
+			"outcomes", outcomes[index],
+			"duration", j.now().Sub(started).String())
+	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%s run stopped: %w", name, err)
+		return fmt.Errorf("%s run stopped: %w", j.calculators[0].Computation.Name(), err)
 	}
 	return nil
 }
 
-// dryRun logs how many models a run would queue and where the queue stands.
+// claim claims the next due model: the first calculator with a due row claims it, and each later
+// calculator claims its row of the same model when that is due. It returns nothing when no
+// calculator has a due row.
+func (j *Job) claim(ctx context.Context) ([]claimed, error) {
+	lease := j.cfg.lease(len(j.calculators))
+	for first, calculator := range j.calculators {
+		claims, err := calculator.Queue.ClaimDue(ctx, j.now(), 1, lease, MaxAttempts)
+		if err != nil {
+			return nil, fmt.Errorf("claim a model due for %s: %w", calculator.Computation.Name(), err)
+		}
+		if len(claims) == 0 {
+			continue
+		}
+		group := []claimed{{calculator: first, claim: claims[0]}}
+		for later := first + 1; later < len(j.calculators); later++ {
+			sameModel, err := j.calculators[later].Queue.ClaimModelDue(ctx, claims[0].ModelID, j.now(), lease, MaxAttempts)
+			if err != nil {
+				return nil, fmt.Errorf("claim model %s for %s: %w",
+					claims[0].ModelID, j.calculators[later].Computation.Name(), err)
+			}
+			for _, claim := range sameModel {
+				group = append(group, claimed{calculator: later, claim: claim})
+			}
+		}
+		return group, nil
+	}
+	return nil, nil
+}
+
+// dryRun logs how many models a run would queue and where the queue stands, for each calculator.
 func (j *Job) dryRun(ctx context.Context) error {
-	name := j.computation.Name()
-	due, err := j.queue.DueCount(ctx)
-	if err != nil {
-		return fmt.Errorf("count the models due for %s: %w", name, err)
+	for _, calculator := range j.calculators {
+		name := calculator.Computation.Name()
+		due, err := calculator.Queue.DueCount(ctx)
+		if err != nil {
+			return fmt.Errorf("count the models due for %s: %w", name, err)
+		}
+		counts, err := calculator.Queue.Counts(ctx)
+		if err != nil {
+			return fmt.Errorf("count queued models: %w", err)
+		}
+		j.logger.Info(name+" dry run", "models_to_queue", due, "queue", countsByStatus(counts))
 	}
-	counts, err := j.queue.Counts(ctx)
-	if err != nil {
-		return fmt.Errorf("count queued models: %w", err)
-	}
-	j.logger.Info(name+" dry run", "models_to_queue", due, "queue", countsByStatus(counts))
 	return nil
 }
 
@@ -275,24 +351,56 @@ func countsByStatus(counts []models.ModelComputationCount) map[string]int64 {
 	return byStatus
 }
 
-// process scores one claimed model, writes what it computed and records the verdict. It returns an
-// error only when recording fails or the run cannot go on.
-func (j *Job) process(ctx context.Context, claim models.ModelComputationClaim) (Verdict, error) {
-	name := j.computation.Name()
+// process scores one claimed model with each of its claims' calculators, writes what they computed
+// in one revision and records each claim's verdict. It returns the verdicts in the group's order,
+// all stopped when the run ended during the model, and an error only when recording fails or the
+// run cannot go on.
+func (j *Job) process(ctx context.Context, group []claimed) ([]Verdict, error) {
 	started := j.now()
-	result, err := j.score(ctx, claim)
-	if err != nil {
-		return Verdict{}, fmt.Errorf("compute: %w", err)
+	results := make([]Verdict, len(group))
+	for index, item := range group {
+		result, err := j.score(ctx, item)
+		if err != nil {
+			return nil, fmt.Errorf("compute %s: %w", j.name(item), err)
+		}
+		if result.kind == verdictStopped || ctx.Err() != nil {
+			return stoppedAll(group), nil
+		}
+		results[index] = result
 	}
-	if result.kind == verdictWrite {
-		if result, err = j.write(ctx, claim, *result.values); err != nil {
-			return Verdict{}, fmt.Errorf("write: %w", err)
+	if err := j.write(ctx, group, results); err != nil {
+		return nil, fmt.Errorf("write: %w", err)
+	}
+	for _, result := range results {
+		if result.kind == verdictStopped || ctx.Err() != nil {
+			return stoppedAll(group), nil
 		}
 	}
-	if result.kind == verdictStopped || ctx.Err() != nil {
-		return Stopped(), nil
+	for index, item := range group {
+		recorded, err := j.recordAndLog(ctx, item, results[index], started)
+		if err != nil {
+			return nil, fmt.Errorf("record the %s verdict: %w", j.calculators[item.calculator].Computation.Name(), err)
+		}
+		results[index] = recorded
 	}
-	if err := j.record(ctx, claim, result); err != nil {
+	return results, nil
+}
+
+// stoppedAll is the verdicts of a group the run ended during: the claims lapse with their lease.
+func stoppedAll(group []claimed) []Verdict {
+	results := make([]Verdict, len(group))
+	for index := range results {
+		results[index] = Stopped()
+	}
+	return results
+}
+
+// recordAndLog records one claim's verdict and logs it. A claim another one superseded is logged
+// and its verdict dropped.
+func (j *Job) recordAndLog(ctx context.Context, item claimed, result Verdict, started time.Time) (Verdict, error) {
+	name := j.name(item)
+	claim := item.claim
+	if err := j.record(ctx, item, result); err != nil {
 		if ctx.Err() != nil {
 			return Stopped(), nil
 		}
@@ -305,7 +413,7 @@ func (j *Job) process(ctx context.Context, claim models.ModelComputationClaim) (
 				"revision_id", result.revisionID)
 			return Verdict{kind: verdictSuperseded}, nil
 		}
-		return Verdict{}, fmt.Errorf("record %s: %w", result.summaryKey(), err)
+		return Verdict{}, fmt.Errorf("record %s %s: %w", name, result.summaryKey(), err)
 	}
 	j.logger.Info(name+" computation recorded",
 		"model_id", claim.ModelID,
@@ -319,42 +427,97 @@ func (j *Job) process(ctx context.Context, claim models.ModelComputationClaim) (
 	return result, nil
 }
 
-// score runs the computation in a working directory of its own, removed afterwards.
-func (j *Job) score(ctx context.Context, claim models.ModelComputationClaim) (Verdict, error) {
-	dir, err := makeWorkDir(j.cfg.WorkDir, j.computation.Name())
+// score runs the claim's computation in a working directory of its own, removed afterwards.
+func (j *Job) score(ctx context.Context, item claimed) (Verdict, error) {
+	computation := j.calculators[item.calculator].Computation
+	dir, err := makeWorkDir(j.cfg.WorkDir, computation.Name())
 	if err != nil {
-		return Verdict{}, err
+		return Verdict{}, fmt.Errorf("make the work directory: %w", err)
 	}
 	defer j.removeWorkDir(dir)
-	return j.computation.Score(ctx, claim, &Workspace{Dir: dir, job: j})
+	return computation.Score(ctx, item.claim, &Workspace{Dir: dir, job: j})
 }
 
-// write stores the run's report and writes the model's new revision with the run and its metrics,
-// and says what came of it. The report is stored before the write, since the run's output file
-// must exist when the revision links it. A write that does not happen leaves the report unlinked
-// in the bucket: a few kB, only when the model changed while it was scored or the database refused
-// the write.
-func (j *Job) write(ctx context.Context, claim models.ModelComputationClaim, values Values) (Verdict, error) {
-	if claim.RevisionID == nil {
-		return Verdict{}, errors.New("values to write on a model without an active revision")
-	}
-	report, err := j.uploadReport(ctx, claim, values.ReportFilename, values.Report)
-	if err != nil {
-		if ctx.Err() != nil {
-			return Stopped(), nil
+// write writes the values of the group's write verdicts (results) in one new revision of the model,
+// each with its run and the run's report, and replaces each of those verdicts with what came of the
+// write. Each report is stored before the write, since a run's output file must exist when the
+// revision links it. A write that does not happen leaves the reports unlinked in the bucket: a few
+// kB, only when the model changed while it was scored or the database refused the write. A claim
+// made on another revision than the first one's waits for the next run; one whose report cannot
+// be stored is retried without its values.
+func (j *Job) write(ctx context.Context, group []claimed, results []Verdict) error {
+	var base *uuid.UUID
+	var change revisions.ComputedChange
+	var summaries []string
+	var written []int
+	for index, item := range group {
+		if results[index].kind != verdictWrite {
+			continue
 		}
-		return Retry(ReasonUpload, err), nil
+		claim := item.claim
+		if claim.RevisionID == nil {
+			return fmt.Errorf("%s values to write on a model without an active revision", j.name(item))
+		}
+		if base == nil {
+			base = claim.RevisionID
+			change = revisions.ComputedChange{EntryID: claim.EntryID, ModelID: claim.ModelID, BaseRevisionID: *base}
+		}
+		if *claim.RevisionID != *base {
+			results[index] = Defer(BaseChangedDelay, "the model got a new revision while it was scored")
+			continue
+		}
+		values := *results[index].values
+		report, err := j.uploadReport(ctx, claim, values.ReportFilename, values.Report)
+		if err != nil {
+			if ctx.Err() != nil {
+				results[index] = Stopped()
+				return nil
+			}
+			results[index] = Retry(ReasonUpload, err)
+			continue
+		}
+		run := values.Run
+		run.Outputs = append(slices.Clone(run.Outputs), report)
+		change.Runs = append(change.Runs, run)
+		change.Metrics = append(change.Metrics, values.Metrics...)
+		summaries = append(summaries, values.Summary)
+		written = append(written, index)
 	}
-	run := values.Run
-	run.Outputs = append(slices.Clone(run.Outputs), report)
-	outcome, err := j.writer.Write(ctx, revisions.ComputedChange{
-		EntryID:        claim.EntryID,
-		ModelID:        claim.ModelID,
-		BaseRevisionID: *claim.RevisionID,
-		ChangeSummary:  values.Summary,
-		Runs:           []revisions.ComputedRun{run},
-		Metrics:        values.Metrics,
-	})
+	if len(written) == 0 {
+		return nil
+	}
+	change.ChangeSummary = joinSummaries(summaries)
+	outcome, err := j.writer.Write(ctx, change)
+	for _, index := range written {
+		result, verdictErr := writeVerdict(ctx, outcome, err, change.Metrics, results[index].values.Detail)
+		if verdictErr != nil {
+			return fmt.Errorf("the write's verdict: %w", verdictErr)
+		}
+		results[index] = result
+	}
+	return nil
+}
+
+// joinSummaries joins the computations' summaries into the revision's: "Added X; added Y".
+func joinSummaries(summaries []string) string {
+	joined := slices.Clone(summaries)
+	for index := 1; index < len(joined); index++ {
+		first, size := utf8.DecodeRuneInString(joined[index])
+		joined[index] = string(unicode.ToLower(first)) + joined[index][size:]
+	}
+	return strings.Join(joined, "; ")
+}
+
+// writeVerdict is what came of a write of metrics (outcome, or err when the writer failed) for one
+// of the computations whose values it held; done details why the computation left some values out
+// (detail). It returns an error only on an outcome it does not know.
+func writeVerdict(
+	ctx context.Context,
+	outcome revisions.ComputedOutcome,
+	err error,
+	metrics []revisions.ComputedMetric,
+	detail string,
+) (Verdict, error) {
 	if err != nil {
 		if ctx.Err() != nil {
 			return Stopped(), nil
@@ -365,7 +528,7 @@ func (j *Job) write(ctx context.Context, claim models.ModelComputationClaim, val
 	}
 	switch outcome.Status {
 	case revisions.ComputedWritten:
-		return done(outcome.RevisionID, values.Detail), nil
+		return done(outcome.RevisionID, detail), nil
 	case revisions.ComputedBaseChanged:
 		return Defer(BaseChangedDelay, "the model got a new revision while it was scored"), nil
 	case revisions.ComputedRevisionInReview:
@@ -375,7 +538,7 @@ func (j *Job) write(ctx context.Context, claim models.ModelComputationClaim, val
 	case revisions.ComputedModelDeleted:
 		return NoValue(ReasonModelNotActive, "the model was deleted while it was scored"), nil
 	case revisions.ComputedPreconditionFailed:
-		return Retry(ReasonChangedWhile, fmt.Errorf("the model's %s changed while it was scored", metricKeys(values.Metrics))), nil
+		return Retry(ReasonChangedWhile, fmt.Errorf("the model's %s changed while it was scored", metricKeys(metrics))), nil
 	case revisions.ComputedInputNotLinked:
 		return Retry(ReasonInputUnlinked, errors.New("an input file is no longer linked to the model's revision")), nil
 	default:
@@ -442,8 +605,10 @@ func (j *Job) uploadReport(
 	}, nil
 }
 
-// record writes the verdict to the model's row.
-func (j *Job) record(ctx context.Context, claim models.ModelComputationClaim, result Verdict) error {
+// record writes the verdict to the claim's row.
+func (j *Job) record(ctx context.Context, item claimed, result Verdict) error {
+	queue := j.calculators[item.calculator].Queue
+	claim := item.claim
 	finished := models.ModelComputationResult{
 		Reason:          result.reason,
 		Detail:          result.detail,
@@ -457,22 +622,22 @@ func (j *Job) record(ctx context.Context, claim models.ModelComputationClaim, re
 	case verdictDone, verdictCurrent:
 		finished.Status = models.ModelComputationStatusDone
 		finished.ModelRevisionID = &result.revisionID
-		return j.queue.Finish(ctx, claim, finished)
+		return queue.Finish(ctx, claim, finished)
 	case verdictNoValue:
 		finished.Status = models.ModelComputationStatusNoValue
-		return j.queue.Finish(ctx, claim, finished)
+		return queue.Finish(ctx, claim, finished)
 	case verdictFailed:
 		finished.Status = models.ModelComputationStatusFailed
-		return j.queue.Finish(ctx, claim, finished)
+		return queue.Finish(ctx, claim, finished)
 	case verdictRetry:
 		if claim.Attempts >= MaxAttempts {
 			finished.Status = models.ModelComputationStatusFailed
-			return j.queue.Finish(ctx, claim, finished)
+			return queue.Finish(ctx, claim, finished)
 		}
 		retryAt := j.now().Add(FirstRetryDelay << (claim.Attempts - 1))
-		return j.queue.Retry(ctx, claim, retryAt, result.reason+": "+result.detail)
+		return queue.Retry(ctx, claim, retryAt, result.reason+": "+result.detail)
 	case verdictDefer:
-		return j.queue.Defer(ctx, claim, j.now().Add(result.wait), result.detail)
+		return queue.Defer(ctx, claim, j.now().Add(result.wait), result.detail)
 	case verdictWrite, verdictStopped, verdictSuperseded:
 		return fmt.Errorf("a %s computation has nothing to record", result.kind)
 	default:
