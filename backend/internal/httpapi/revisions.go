@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -1010,19 +1011,27 @@ func (s *Server) entryRevisionGroupItems(
 	if err != nil {
 		return nil, fmt.Errorf("list active entry revisions of groups: %w", err)
 	}
-	return revisionGroupItemsFromRevisions(ctx, groups, entryRevisions, modelRevisions, activeRevisions)
+	// A group shows its entry's active revision, else its newest matching revision.
+	registryEntries, err := s.registryEntriesOfSuccessors(ctx,
+		archiveStatusesOf(slices.Concat(activeRevisions, entryRevisions)))
+	if err != nil {
+		return nil, fmt.Errorf("read successors of grouped entries: %w", err)
+	}
+	return revisionGroupItemsFromRevisions(ctx, groups, entryRevisions, modelRevisions, activeRevisions, registryEntries)
 }
 
 // revisionGroupItemsFromRevisions builds the page's groups in order from the revisions
 // loaded for them. The groups and the revisions come from separate queries, so a review
 // decision in between can leave a group with no matching revisions; such a group is
-// skipped, which only makes the page shorter.
+// skipped, which only makes the page shorter. registryEntries is as entryInfoAttributesFromRevision
+// takes it.
 func revisionGroupItemsFromRevisions(
 	ctx context.Context,
 	groups []db.RevisionGroup,
 	entryRevisions []domainmodels.EntryRevision,
 	modelRevisions []domainmodels.ModelRevision,
 	activeRevisions []domainmodels.EntryRevision,
+	registryEntries map[string]string,
 ) ([]EntryRevisionGroupData, error) {
 	entryRevisionsByEntryID := revisionsByEntryID(entryRevisions, func(revision domainmodels.EntryRevision) string {
 		return revision.EntryID
@@ -1052,7 +1061,7 @@ func revisionGroupItemsFromRevisions(
 			// Entries.List orders newest first, so this is the newest matching revision.
 			displayRevision = groupEntryRevisions[0]
 		}
-		entry, err := entryInfoAttributesFromRevision(displayRevision)
+		entry, err := entryInfoAttributesFromRevision(displayRevision, registryEntries)
 		if err != nil {
 			return nil, fmt.Errorf("build entry info of revision group %s: %w", group.EntryID, err)
 		}

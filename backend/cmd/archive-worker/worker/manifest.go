@@ -47,14 +47,15 @@ const (
 )
 
 // manifestColumns are manifest.tsv's columns, in order. New columns go at the end, so a reader
-// that goes by position keeps working; relation and link_evidence came with Schema v0.3.0.
+// that goes by position keeps working; relation and link_evidence came with Schema v0.3.0, and
+// archive_state and superseded_by, which say whether and how the PDB removed the entry, after them.
 var manifestColumns = []string{
 	"record_type", "entry_id", "entry_revision", "model_id", "model_revision", "model_type", "pdb_id",
 	"file_id", "file_name", "path_in_archive", "roles", "type", "level", "format", "size_bytes", "size_source",
 	"recorded_sha256", "sha256_source", "recorded_after_save", "verified_at_save", "status", "reason", "reason_code",
 	"verification",
 	"verified_at", "source", "source_url", "license", "license_url", "authors", "affiliation",
-	"citation_link", "dataset_id", "relation", "link_evidence",
+	"citation_link", "dataset_id", "relation", "link_evidence", "archive_state", "superseded_by",
 }
 
 // manifestRow is one row of manifest.tsv; empty values are written as empty cells.
@@ -219,10 +220,26 @@ func joinRoles(roles []models.SelectionFileRole) string {
 }
 
 // recordValues are the entry and model columns of a row; model values are empty for an entry row.
-func recordValues(model models.SelectionModel, details models.DownloadSelectionModel, withModel bool) manifestRow {
+func recordValues(
+	model models.SelectionModel,
+	details models.DownloadSelectionModel,
+	withModel bool,
+) (manifestRow, error) {
 	row := manifestRow{
 		"entry_id":       model.EntryID,
 		"entry_revision": strconv.Itoa(model.EntryRevisionNumber),
+	}
+	if details.ArchiveStatus != nil {
+		switch details.ArchiveStatus.State {
+		case models.EntryArchiveStateObsolete,
+			models.EntryArchiveStateWithdrawn,
+			models.EntryArchiveStateRemoved,
+			models.EntryArchiveStateTransferred:
+			row["archive_state"] = string(details.ArchiveStatus.State)
+			row["superseded_by"] = strings.Join(details.ArchiveStatus.SupersededBy, ",")
+		default:
+			return nil, fmt.Errorf("entry %s: unknown archive state: %s", model.EntryID, details.ArchiveStatus.State)
+		}
 	}
 	pdbID := stringValue(details.EntryPDBID)
 	if withModel {
@@ -239,7 +256,7 @@ func recordValues(model models.SelectionModel, details models.DownloadSelectionM
 		row["pdb_id"] = pdbID
 		row["citation_link"] = rcsbEntryPage + strings.ToUpper(pdbID)
 	}
-	return row
+	return row, nil
 }
 
 // relatedDatasetRow lists a dataset another repository holds; the archive holds none of it.
@@ -479,6 +496,12 @@ func readmeText(header manifestHeader) string {
 		"  verified_at_save: no for a file whose SHA-256 was recorded after the selection was saved, or",
 		"    is not recorded: "+notVerifiedAtSave+", so it may differ from what the",
 		"    selection's authors used.",
+		"  archive_state: how the PDB removed the entry, as known when this archive was prepared:",
+		"    obsolete (status code OBS), withdrawn (WDRN), removed (RMVD) or transferred (TRSF);",
+		"    empty while the PDB serves it. superseded_by lists the PDB IDs that replaced it,",
+		"    comma-separated, and is empty when the PDB names none. The PDB no longer serves such",
+		"    an entry as current, so check its replacement before you use its files. Models other",
+		"    than Deposited on such an entry were built from withdrawn coordinates.",
 		"",
 		"Checking the files",
 		"  sha256sum <path_in_archive> must print the row's recorded_sha256.",

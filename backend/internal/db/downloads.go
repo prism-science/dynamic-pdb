@@ -823,6 +823,9 @@ func (r *DownloadsRepository) Release(ctx context.Context, id uuid.UUID, attempt
 
 // SelectionModelDetails returns what an archive's manifest says about the models of a selection
 // from firstOrdinal to lastOrdinal, by ordinal, read from their pinned model and entry revisions.
+// The archive status alone is read from the entry's active revision, and from the pinned one only
+// when the entry has no active revision: the PDB may have obsoleted the entry after the selection
+// was saved, and the archive says so as of when it is prepared.
 func (r *DownloadsRepository) SelectionModelDetails(
 	ctx context.Context,
 	selectionID uuid.UUID,
@@ -837,6 +840,7 @@ func (r *DownloadsRepository) SelectionModelDetails(
 		Affiliation     sql.NullString `db:"affiliation"`
 		EntryPDBID      sql.NullString `db:"entry_pdb_id"`
 		RelatedDatasets []byte         `db:"related_datasets"`
+		ArchiveStatus   []byte         `db:"archive_status"`
 	}
 	if err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows,
 		`select selection_models.ordinal,
@@ -846,7 +850,15 @@ func (r *DownloadsRepository) SelectionModelDetails(
 		        model_revisions.metadata -> 'authors' as authors,
 		        model_revisions.metadata ->> 'affiliation' as affiliation,
 		        entry_revisions.metadata -> 'external_refs' ->> 'pdb' as entry_pdb_id,
-		        entry_revisions.metadata -> 'related_datasets' as related_datasets
+		        entry_revisions.metadata -> 'related_datasets' as related_datasets,
+		        -- JSON null for an active revision without a status, so that only a missing
+		        -- active revision falls back to the pinned one.
+		        coalesce(
+		            (select coalesce(active_revision.metadata -> 'archive_status', 'null'::jsonb)
+		             from entry_revisions active_revision
+		             where active_revision.entry_id = entry_revisions.entry_id
+		               and active_revision.state = 'active'),
+		            entry_revisions.metadata -> 'archive_status') as archive_status
 		 from selection_models
 		 join model_revisions on model_revisions.id = selection_models.model_revision_id
 		 join entry_revisions on entry_revisions.id = selection_models.entry_revision_id
@@ -869,6 +881,9 @@ func (r *DownloadsRepository) SelectionModelDetails(
 		}
 		if err := decodeOptionalJSON(row.RelatedDatasets, &model.RelatedDatasets); err != nil {
 			return nil, fmt.Errorf("selection %s model %d related datasets: %w", selectionID, row.Ordinal, err)
+		}
+		if err := decodeOptionalJSON(row.ArchiveStatus, &model.ArchiveStatus); err != nil {
+			return nil, fmt.Errorf("selection %s model %d archive status: %w", selectionID, row.Ordinal, err)
 		}
 		details[row.Ordinal] = model
 	}

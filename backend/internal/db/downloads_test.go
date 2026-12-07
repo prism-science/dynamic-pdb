@@ -535,6 +535,67 @@ func Test_should_read_the_pinned_revisions_values_when_manifest_details_are_read
 	assert.Nil(t, details[2].Authors)
 }
 
+func Test_should_read_archive_status_as_of_now_when_pdb_obsoleted_entry_after_selection_was_saved(t *testing.T) {
+	// given a saved selection, and then the archive sync's mark on the entry's active revision
+	fixture := newDownloadsTestDB(t)
+	obsolete := fixture.entry(t, map[string]any{"method": "X-ray crystallography", "external_refs": map[string]any{"pdb": "8CM8"}})
+	current := fixture.entry(t, map[string]any{"method": "X-ray crystallography", "external_refs": map[string]any{"pdb": "1ABC"}})
+	obsoleteModel := fixture.model(t, obsolete, map[string]any{"model_type": "Multiconformer"})
+	currentModel := fixture.model(t, current, map[string]any{"model_type": "Multiconformer"})
+	saved, err := fixture.database.Selections.Freeze(context.Background(),
+		freezeRequest([]string{obsoleteModel.id, currentModel.id}, nil, nil))
+	require.NoError(t, err)
+	fixture.exec(t, `update entry_revisions
+		set metadata = metadata || '{"archive_status": {"state": "obsolete", "obsoleted_at": "2025-07-16T00:00:00Z",
+		                                                "superseded_by": ["9FXZ"]}}'::jsonb
+		where id = $1`, obsolete.revisionID)
+
+	// when
+	details, err := fixture.database.Downloads.SelectionModelDetails(context.Background(), saved.ID, 1, 2)
+
+	// then
+	require.NoError(t, err)
+	require.Len(t, details, 2)
+	obsoletedAt := time.Date(2025, 7, 16, 0, 0, 0, 0, time.UTC)
+	require.NotNil(t, details[1].ArchiveStatus)
+	assert.Equal(t, models.EntryArchiveStateObsolete, details[1].ArchiveStatus.State)
+	assert.Equal(t, []string{"9FXZ"}, details[1].ArchiveStatus.SupersededBy)
+	require.NotNil(t, details[1].ArchiveStatus.ObsoletedAt)
+	assert.True(t, obsoletedAt.Equal(*details[1].ArchiveStatus.ObsoletedAt))
+	assert.Nil(t, details[2].ArchiveStatus)
+}
+
+func Test_should_read_archive_status_of_active_revision_and_pinned_one_only_when_entry_has_no_active_revision(t *testing.T) {
+	// given two entries whose pinned revisions the PDB obsoleted and that were then archived: one
+	// entry has a newer active revision without an archive status, the other none at all
+	fixture := newDownloadsTestDB(t)
+	renewed := fixture.entry(t, map[string]any{"method": "X-ray crystallography", "external_refs": map[string]any{"pdb": "8CM8"}})
+	unpublished := fixture.entry(t, map[string]any{"method": "X-ray crystallography", "external_refs": map[string]any{"pdb": "6OR3"}})
+	renewedModel := fixture.model(t, renewed, map[string]any{"model_type": "Multiconformer"})
+	unpublishedModel := fixture.model(t, unpublished, map[string]any{"model_type": "Multiconformer"})
+	saved, err := fixture.database.Selections.Freeze(context.Background(),
+		freezeRequest([]string{renewedModel.id, unpublishedModel.id}, nil, nil))
+	require.NoError(t, err)
+	for _, entry := range []searchEntry{renewed, unpublished} {
+		fixture.exec(t, `update entry_revisions
+			set state = 'archived',
+			    metadata = metadata || '{"archive_status": {"state": "obsolete", "superseded_by": ["9FXZ"]}}'::jsonb
+			where id = $1`, entry.revisionID)
+	}
+	fixture.entryRevision(t, renewed, uuid.New(), 3, "active", map[string]any{"method": "X-ray crystallography"})
+
+	// when
+	details, err := fixture.database.Downloads.SelectionModelDetails(context.Background(), saved.ID, 1, 2)
+
+	// then
+	require.NoError(t, err)
+	require.Len(t, details, 2)
+	assert.Nil(t, details[1].ArchiveStatus, "the active revision has no archive status")
+	require.NotNil(t, details[2].ArchiveStatus, "without an active revision the pinned one says")
+	assert.Equal(t, models.EntryArchiveStateObsolete, details[2].ArchiveStatus.State)
+	assert.Equal(t, []string{"9FXZ"}, details[2].ArchiveStatus.SupersededBy)
+}
+
 // finishWithFailures takes an asked-for job through both lanes and finishes it with failures.
 func (f *downloadsTestDB) finishWithFailures(
 	t *testing.T,

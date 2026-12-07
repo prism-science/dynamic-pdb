@@ -91,8 +91,9 @@ func Test_should_describe_obsolete_entry_with_date_and_successors_when_rcsb_remo
 	removed := rcsb.RemovedEntry{ReplacedBy: []string{"8R76"}, RemoveDate: "2024-01-17T00:00:00.000+00:00"}
 
 	// when
-	status, err := obsoleteArchiveStatus(removed)
-	summary := obsoleteChangeSummary("4YYU", status)
+	status, err := removedArchiveStatus(models.EntryArchiveStateObsolete, removed)
+	require.NoError(t, err)
+	summary, err := removalChangeSummary("4YYU", status)
 
 	// then
 	require.NoError(t, err)
@@ -108,8 +109,9 @@ func Test_should_describe_obsolete_entry_without_successor_when_rcsb_names_none(
 	removed := rcsb.RemovedEntry{RemoveDate: "2018-03-07T00:00:00.000+00:00"}
 
 	// when
-	status, err := obsoleteArchiveStatus(removed)
-	summary := obsoleteChangeSummary("5P9Q", status)
+	status, err := removedArchiveStatus(models.EntryArchiveStateObsolete, removed)
+	require.NoError(t, err)
+	summary, err := removalChangeSummary("5P9Q", status)
 
 	// then
 	require.NoError(t, err)
@@ -122,7 +124,7 @@ func Test_should_fail_when_removal_date_is_malformed(t *testing.T) {
 	removed := rcsb.RemovedEntry{RemoveDate: "yesterday"}
 
 	// when
-	_, err := obsoleteArchiveStatus(removed)
+	_, err := removedArchiveStatus(models.EntryArchiveStateObsolete, removed)
 
 	// then
 	require.ErrorContains(t, err, "parse RCSB removal date")
@@ -138,7 +140,7 @@ func Test_should_mark_obsolete_and_fill_title_when_untitled_entry_is_obsoleted(t
 	}
 
 	// when
-	update, changed, err := planObsoleteEntryUpdate("4YYU", current, removed)
+	update, changed, err := planRemovedEntryUpdate("4YYU", models.EntryArchiveStateObsolete, current, removed)
 
 	// then
 	require.NoError(t, err)
@@ -157,7 +159,7 @@ func Test_should_keep_title_when_obsoleted_entry_already_has_one(t *testing.T) {
 	removed := rcsb.RemovedEntry{RemoveDate: "2024-01-17T00:00:00.000+00:00", Title: "Ficin C crystal form I"}
 
 	// when
-	update, changed, err := planObsoleteEntryUpdate("4YYU", current, removed)
+	update, changed, err := planRemovedEntryUpdate("4YYU", models.EntryArchiveStateObsolete, current, removed)
 
 	// then
 	require.NoError(t, err)
@@ -183,7 +185,7 @@ func Test_should_fill_only_title_when_untitled_entry_is_already_obsolete(t *test
 	}
 
 	// when
-	update, changed, err := planObsoleteEntryUpdate("8PYQ", current, removed)
+	update, changed, err := planRemovedEntryUpdate("8PYQ", models.EntryArchiveStateObsolete, current, removed)
 
 	// then
 	require.NoError(t, err)
@@ -210,7 +212,7 @@ func Test_should_change_nothing_when_entry_already_records_obsolete_status_and_t
 	}
 
 	// when
-	_, changed, err := planObsoleteEntryUpdate("4YYU", current, removed)
+	_, changed, err := planRemovedEntryUpdate("4YYU", models.EntryArchiveStateObsolete, current, removed)
 
 	// then
 	require.NoError(t, err)
@@ -230,11 +232,97 @@ func Test_should_record_new_successor_when_rcsb_names_another_one(t *testing.T) 
 	removed := rcsb.RemovedEntry{ReplacedBy: []string{"8R76", "9ABC"}, RemoveDate: "2024-01-17T00:00:00.000+00:00"}
 
 	// when
-	update, changed, err := planObsoleteEntryUpdate("4YYU", current, removed)
+	update, changed, err := planRemovedEntryUpdate("4YYU", models.EntryArchiveStateObsolete, current, removed)
 
 	// then
 	require.NoError(t, err)
 	assert.True(t, changed)
 	assert.Equal(t, []string{"8R76", "9ABC"}, update.status.SupersededBy)
 	assert.Equal(t, "RCSB obsoleted 4YYU on 2024-01-17; superseded by 8R76, 9ABC", update.summary)
+}
+
+func Test_should_map_each_status_code_to_its_own_archive_state_when_rcsb_removed_the_entry(t *testing.T) {
+	for statusCode, want := range map[string]models.EntryArchiveState{
+		rcsb.StatusCodeObsolete:    models.EntryArchiveStateObsolete,
+		rcsb.StatusCodeWithdrawn:   models.EntryArchiveStateWithdrawn,
+		rcsb.StatusCodeRemoved:     models.EntryArchiveStateRemoved,
+		rcsb.StatusCodeTransferred: models.EntryArchiveStateTransferred,
+	} {
+		t.Run(statusCode, func(t *testing.T) {
+			// given: statusCode, as RCSB's holdings give it for the removed entry
+
+			// when
+			state, err := archiveStateOf(statusCode)
+
+			// then
+			require.NoError(t, err)
+			assert.Equal(t, want, state)
+		})
+	}
+}
+
+func Test_should_fail_when_removed_entry_has_unknown_status_code(t *testing.T) {
+	// given
+	statusCode := "REL"
+
+	// when
+	_, err := archiveStateOf(statusCode)
+
+	// then
+	require.ErrorContains(t, err, "unknown status code of removed RCSB entry: REL")
+}
+
+func Test_should_fail_when_archive_state_is_unknown(t *testing.T) {
+	// given
+	state := models.EntryArchiveState("gone")
+
+	// when
+	_, err := removalVerb(state)
+
+	// then
+	require.ErrorContains(t, err, "unknown entry archive state: gone")
+}
+
+func Test_should_fail_when_obsoleted_entry_has_no_removal_date(t *testing.T) {
+	// given
+	removed := rcsb.RemovedEntry{ReplacedBy: []string{"8R76"}}
+
+	// when
+	_, err := removedArchiveStatus(models.EntryArchiveStateObsolete, removed)
+
+	// then
+	require.ErrorContains(t, err, "parse RCSB removal date")
+}
+
+func Test_should_mark_transferred_entry_without_date_when_rcsb_record_has_none(t *testing.T) {
+	// given: RCSB's removal endpoint serves a transferred theoretical model without a removal record
+	current := models.EntryRevision{Title: new("theoretical model")}
+	removed := rcsb.RemovedEntry{}
+
+	// when
+	update, changed, err := planRemovedEntryUpdate("1A20", models.EntryArchiveStateTransferred, current, removed)
+
+	// then
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, models.EntryArchiveStateTransferred, update.status.State)
+	assert.Nil(t, update.status.ObsoletedAt)
+	assert.Empty(t, update.status.SupersededBy)
+	assert.Equal(t, "RCSB transferred 1A20", update.summary)
+}
+
+func Test_should_name_the_removal_with_its_own_verb_when_entry_was_withdrawn_or_removed(t *testing.T) {
+	// given
+	removedAt := time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)
+
+	// when
+	withdrawn, withdrawnErr := removalChangeSummary("1ABC",
+		models.EntryArchiveStatus{State: models.EntryArchiveStateWithdrawn, ObsoletedAt: &removedAt})
+	removed, removedErr := removalChangeSummary("2ABC", models.EntryArchiveStatus{State: models.EntryArchiveStateRemoved})
+
+	// then
+	require.NoError(t, withdrawnErr)
+	require.NoError(t, removedErr)
+	assert.Equal(t, "RCSB withdrew 1ABC on 2025-03-04", withdrawn)
+	assert.Equal(t, "RCSB removed 2ABC", removed)
 }

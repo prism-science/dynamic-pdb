@@ -683,6 +683,35 @@ func (s *rcsbStub) handleObsolete(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// newTransferredRCSBStub serves pdbID as an entry RCSB transferred to another resource, as it
+// did with theoretical models: no entry, holdings that say so, and a removed record that holds
+// only the in-silico model fields, with no removal date or successor.
+func newTransferredRCSBStub(t *testing.T, pdbID string) *rcsbStub {
+	t.Helper()
+	stub := &rcsbStub{pdbID: pdbID, nonce: uuid.NewString()}
+	stub.server = httptest.NewServer(http.HandlerFunc(stub.handleTransferred))
+	return stub
+}
+
+func (s *rcsbStub) handleTransferred(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.seen = append(s.seen, r.URL.Path)
+	s.mu.Unlock()
+
+	switch r.URL.Path {
+	case "/rest/v1/holdings/status/" + s.pdbID:
+		writeJSON(w, map[string]any{"rcsb_repository_holdings_combined": map[string]any{
+			"status": "REMOVED", "status_code": "TRSF",
+		}})
+	case "/rest/v1/holdings/removed/" + s.pdbID:
+		writeJSON(w, map[string]any{"rcsb_repository_holdings_insilico_models": map[string]any{
+			"status_code": "TRSF",
+		}})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
 func (s *rcsbStub) URL() string {
 	return s.server.URL
 }

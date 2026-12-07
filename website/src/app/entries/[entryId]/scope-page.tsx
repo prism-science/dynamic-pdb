@@ -65,6 +65,9 @@ import EntryTabs, {
   OVERVIEW_TAB,
   resolveTab,
 } from "@/app/components/EntryTabs";
+import { WithdrawnCoordinatesLabel } from "@/app/components/ArchiveLabels";
+import { modelTypeOf } from "@/lib/archive-status";
+import ObsoleteBanner from "@/app/components/ObsoleteBanner";
 import ScopeRail from "@/app/components/ScopeRail";
 import HetstarPanel from "@/app/components/HetstarPanel";
 import StructurePanel from "@/app/components/StructurePanel";
@@ -226,6 +229,7 @@ export default async function ScopePage({
             runs: modelRuns(data.entities, model.id),
           }),
           review,
+          modelType: modelTypeOf(model.metadata),
         };
 
   // Both routes render the same page, so the tab links have to hang off the
@@ -322,6 +326,15 @@ export default async function ScopePage({
                   </>
                 ) : null}
                 {identity.id}
+                {model !== null ? (
+                  <>
+                    {" "}
+                    <WithdrawnCoordinatesLabel
+                      modelType={modelTypeOf(model.metadata)}
+                      entryStatus={data.entry.archive_status}
+                    />
+                  </>
+                ) : null}
               </p>
             </div>
             <GuidedTour
@@ -360,9 +373,13 @@ export default async function ScopePage({
             canDeleteEntry={
               session !== null && canDeleteEntries(session.permissions)
             }
+            entryArchiveStatus={data.entry.archive_status}
           />
 
           <div className={styles.scopeBody}>
+            {/* Above the tabs, so no tab shows the record of an entry the PDB
+                replaced without saying so. */}
+            <ObsoleteBanner status={data.entry.archive_status} />
             <div className={styles.scopeTabs}>
               <EntryTabs base={base} tabs={tabs} active={active} />
             </div>

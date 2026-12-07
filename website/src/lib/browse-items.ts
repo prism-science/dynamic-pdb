@@ -1,3 +1,4 @@
+import { type ArchiveStatus, archiveStateTag } from "@/lib/archive-status";
 import { entryIdentity } from "@/lib/entry-label";
 import { entryCardHref, selectedModelLine } from "@/lib/entry-search-match";
 
@@ -36,6 +37,8 @@ export type BrowseEntry = {
   ligands?: readonly string[] | null;
   cofactors?: readonly string[] | null;
   matched_models?: readonly { model_id: string; pdb_id: string }[] | null;
+  /** Present when the PDB removed the entry; lists show it only when asked or named by PDB ID. */
+  archive_status?: ArchiveStatus | null;
   updated_at: string;
 };
 
@@ -58,6 +61,8 @@ export type BrowseItem = {
   matchLine: string | null;
   /** What the download menu names the entry by. */
   externalRefs: Record<string, string> | null;
+  /** "Obsolete", "Withdrawn", … when the PDB removed the entry; null while it serves it. */
+  archiveTag: string | null;
 };
 
 export function toBrowseItem(entry: BrowseEntry): BrowseItem {
@@ -83,6 +88,7 @@ export function toBrowseItem(entry: BrowseEntry): BrowseItem {
     href: entryCardHref(entry),
     matchLine: selectedModelLine(entry),
     externalRefs: entry.external_refs ?? null,
+    archiveTag: archiveStateTag(entry.archive_status),
   };
 }
 
