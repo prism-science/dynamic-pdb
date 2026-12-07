@@ -115,7 +115,7 @@ func OpenStructure(file io.Reader, declared *string) (io.Reader, cif.StructureFo
 		body = bufio.NewReaderSize(unzipped, readBufferSize)
 	}
 	if declared != nil && strings.TrimSpace(*declared) != "" {
-		format, err := declaredFormat(*declared)
+		format, err := DeclaredFormat(*declared)
 		if err != nil {
 			return nil, 0, fmt.Errorf("declared format: %w", err)
 		}
@@ -136,8 +136,8 @@ func OpenStructure(file io.Reader, declared *string) (io.Reader, cif.StructureFo
 	return body, format, nil
 }
 
-// declaredFormat reads an artifact's format as the website and the CLI write it.
-func declaredFormat(value string) (cif.StructureFormat, error) {
+// DeclaredFormat reads an artifact's format as the website and the CLI write it.
+func DeclaredFormat(value string) (cif.StructureFormat, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "cif", "mmcif":
 		return cif.FormatMMCIF, nil
