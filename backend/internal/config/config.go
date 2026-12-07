@@ -250,6 +250,7 @@ func ReadFromFile(filename string) (Config, error) {
 	v.SetDefault("validation::mode", string(validation.ModeLogOnly))
 	v.SetDefault("validation::request_keys", string(validation.ModeLogOnly))
 	v.SetDefault("data_sync::coordinate_revisions", false)
+	v.SetDefault("data_sync::fill_missing_residue_data", false)
 	v.SetDefault("entries::delete_enabled", false)
 	v.SetDefault("entries::related_dataset_relation_enabled", false)
 	v.SetDefault("revisions::self_approval_enabled", false)

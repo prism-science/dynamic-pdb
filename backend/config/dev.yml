@@ -51,6 +51,9 @@ data_sync:
   # Coordinate-change revisions are on: the checksum job has copied the coordinate files. A file it
   # has not verified and copied yet keeps its entry waiting until a later sync.
   coordinate_revisions: true
+  # Archive models with no residue data get RCSB's per-residue values on a run that applies no
+  # newer version. Off until its switch-on PR.
+  fill_missing_residue_data: false
 entries:
   # Reviewers can soft-delete entries, so researchers can delete test entries and retest the forms.
   delete_enabled: true

@@ -141,6 +141,27 @@ func removalTitleFieldSources(current models.FieldSources, pdbID string, retriev
 	return sources
 }
 
+// residueDataFillFieldSources returns the sources of a sync revision that only adds residue data
+// (fillMissingResidueData): every other field keeps its source. NULL sources stay NULL: every
+// value still came from the archive (decision D1), as for removalTitleFieldSources.
+func residueDataFillFieldSources(
+	current models.FieldSources,
+	source archiveRevisionSource,
+	retrievedAt time.Time,
+) models.FieldSources {
+	if current == nil {
+		return nil
+	}
+	sources := maps.Clone(current)
+	sources[models.ModelFieldResidueData] = models.FieldSource{
+		Source:      models.FieldSourceRCSB,
+		Accession:   new(source.pdbID),
+		Release:     new(source.version.Version),
+		RetrievedAt: new(retrievedAt),
+	}
+	return sources
+}
+
 // archiveModelFieldSources is archiveEntryFieldSources for model revisions, where the synced
 // archive metrics also come from the RCSB entry.
 func archiveModelFieldSources(

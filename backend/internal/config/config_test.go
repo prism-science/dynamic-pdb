@@ -196,6 +196,31 @@ func Test_should_turn_coordinate_revisions_on_when_env_var_sets_them(t *testing.
 	assert.True(t, cfg.DataSync.CoordinateRevisions)
 }
 
+func Test_should_leave_residue_data_fill_off_when_config_does_not_set_it(t *testing.T) {
+	// given
+	t.Chdir(writeSampleConfig(t))
+
+	// when
+	cfg, err := config.ReadFromFile("test")
+
+	// then
+	require.NoError(t, err)
+	assert.False(t, cfg.DataSync.FillMissingResidueData)
+}
+
+func Test_should_turn_residue_data_fill_on_when_env_var_sets_it(t *testing.T) {
+	// given
+	t.Chdir(writeSampleConfig(t))
+	t.Setenv("DYNAMIC_PDB_DATA_SYNC_FILL_MISSING_RESIDUE_DATA", "true")
+
+	// when
+	cfg, err := config.ReadFromFile("test")
+
+	// then
+	require.NoError(t, err)
+	assert.True(t, cfg.DataSync.FillMissingResidueData)
+}
+
 func Test_should_reject_config_when_validation_mode_is_unknown(t *testing.T) {
 	// given
 	t.Chdir(writeSampleConfig(t))
@@ -495,6 +520,7 @@ func Test_should_read_repository_production_config_with_auth_secrets_from_env_va
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.Mode)
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.RequestKeys, "prod rejects unknown and reserved request keys, as dev does")
 	assert.True(t, cfg.DataSync.CoordinateRevisions)
+	assert.False(t, cfg.DataSync.FillMissingResidueData, "off until its switch-on PR")
 	assertClusterTrustedProxies(t, cfg.Server.RateLimit)
 }
 
@@ -520,6 +546,7 @@ func Test_should_read_repository_dev_config_with_auth_secrets_from_env_vars(t *t
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.Mode)
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.RequestKeys)
 	assert.True(t, cfg.DataSync.CoordinateRevisions)
+	assert.False(t, cfg.DataSync.FillMissingResidueData, "off until its switch-on PR")
 	assertClusterTrustedProxies(t, cfg.Server.RateLimit)
 }
 
