@@ -247,9 +247,10 @@ func NewArchiveImportJob(
 		validationMode: validationMode,
 		logger:         logger,
 		// The sync's own builders, so an imported entry has exactly the values a sync gives.
-		// Coordinate revisions are the model sync's business only, so they stay off here.
+		// Coordinate revisions and the missing-residue-data fill run only in the model sync's
+		// syncModel, which the import never calls (it builds residue data itself), so both stay off.
 		entrySync: newEntrySyncStrategy(database, sources.RCSB, sources.SIFTS, logger, now, validationMode),
-		modelSync: newModelSyncStrategy(database, sources.RCSB, logger, now, validationMode, false),
+		modelSync: newModelSyncStrategy(database, sources.RCSB, logger, now, validationMode, false, false),
 		now:       now,
 		sleep:     sleepContext,
 		pageSize:  rcsb.MaxSummaryBatch,
