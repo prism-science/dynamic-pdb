@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Dynamic PDB API
-  version: 1.1.0
+  version: 1.2.0
   # The Dynamic PDB Schema version this API enforces (docs/schema/dynamic-pdb-schema-v<version>.md).
   # Every response carries it in Dynamic-PDB-Schema-Version, and info.version in
   # Dynamic-PDB-API-Version. A test keeps it equal to the schema doc's title and change log.
@@ -904,6 +904,18 @@ paths:
               maxLength: 64
           style: form
           explode: true
+        - name: include_obsolete
+          in: query
+          description: >
+            true also lists the entries the PDB removed from its archive: those with an
+            archive_status (obsolete, withdrawn, removed or transferred). Without it the list
+            leaves them out, except an entry the request names by PDB ID: a pdb_id value, or the
+            whole query, equal (ignoring case) to the PDB ID of the entry or of one of its active
+            models. GET /v1/entries/{entry_id} returns such an entry either way.
+          required: false
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Entries found.
@@ -1049,7 +1061,8 @@ paths:
         another model of the entry. Different filters must all match; several values of one
         filter mean any of them. A missing value (no resolution, unknown Ligands and Cofactors,
         no metric value) never matches a filter that asks for a value or a range;
-        metric_missing finds missing metric values.
+        metric_missing finds missing metric values. Models of entries the PDB removed from its
+        archive are left out unless include_obsolete is true or a pdb_id value names their entry.
 
 
         Search filters, meta.total, and the entry, flagged_for_review, review_flags and
@@ -1598,6 +1611,19 @@ paths:
           required: false
           schema:
             type: boolean
+        - name: include_obsolete
+          in: query
+          description: >
+            true also lists the models of entries the PDB removed from its archive: entries with
+            an archive_status (obsolete, withdrawn, removed or transferred). Without it the list
+            leaves them out, except the models of an entry a pdb_id value names: the PDB ID of the
+            entry or of one of its active models, ignoring case. It is not a search filter, so it
+            also works where the server does not enable model search, and a saved selection's
+            search may set it.
+          required: false
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Models found.
@@ -3853,6 +3879,7 @@ components:
           type: array
           description: >
             Models to hold, by model ID. Each must be a published model of a published entry.
+            A model named here is held even when the PDB removed its entry from the archive.
           maxItems: 10000
           items:
             type: string
@@ -3863,9 +3890,11 @@ components:
           description: >
             Searches whose every result the selection holds. Each is the query string of a
             GET /v1/models request (the part after "?"), with its filters only: no limit, offset
-            or cursor. An empty string holds every model. Filters work where the server enables
-            model search, and the protein chain filters where it also enables them, as on
-            GET /v1/models.
+            or cursor. An empty string holds every model, except the models of entries the PDB
+            removed from its archive: as on GET /v1/models, a search holds those only when it sets
+            include_obsolete=true or a pdb_id value names their entry. Filters work where the
+            server enables model search, and the protein chain filters where it also enables them,
+            as on GET /v1/models.
           maxItems: 10
           items:
             type: string
@@ -5354,6 +5383,8 @@ components:
             updated_at:
               type: string
               format: date-time
+            archive_status:
+              $ref: "#/components/schemas/EntryArchiveStatus"
 
     SimilarEntryAttributes:
       type: object
@@ -5924,18 +5955,33 @@ components:
       type: object
       description: >
         Present when the PDB archive no longer serves the entry's PDB entry. Only the archive sync
-        sets it; the entry stays visible. Read-only.
+        sets it. The entry keeps its page, but GET /v1/entries and GET /v1/models leave it out
+        unless the request sets include_obsolete or names it by PDB ID. Read-only.
       required: [state, superseded_by]
       properties:
         state:
           type: string
-          enum: [obsolete]
-          x-enum-varnames: [EntryArchiveStatusStateObsolete]
-          description: "obsolete: the archive obsoleted the entry, usually replacing it."
+          enum: [obsolete, withdrawn, removed, transferred]
+          x-extensible-enum: [obsolete, withdrawn, removed, transferred]
+          x-enum-varnames:
+            - EntryArchiveStatusStateObsolete
+            - EntryArchiveStatusStateWithdrawn
+            - EntryArchiveStatusStateRemoved
+            - EntryArchiveStatusStateTransferred
+          description: >
+            How the archive removed the entry, one value per wwPDB status code
+            (_pdbx_database_status.status_code) of a removed entry. obsolete (OBS): the archive
+            obsoleted the entry, usually replacing it. withdrawn (WDRN): the entry was withdrawn.
+            removed (RMVD): the archive removed the entry. transferred (TRSF): the archive
+            transferred the entry to another resource, as it did with theoretical models.
+            Responses may gain values (x-extensible-enum): handle a value you do not know, and
+            never read it as one of the values listed here.
         obsoleted_at:
           type: string
           format: date-time
-          description: When the archive obsoleted the entry.
+          description: >
+            When the archive removed the entry, whatever the state; absent when the archive gives
+            no date.
         superseded_by:
           type: array
           description: The archive entries that replaced it; empty when the archive names none.

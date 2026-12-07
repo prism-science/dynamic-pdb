@@ -119,6 +119,53 @@ func Test_should_mark_entry_obsolete_and_stop_its_job_when_rcsb_obsoleted_it(t *
 	assert.Equal(t, fixture.RevisionID, parentRevisionID)
 }
 
+func Test_should_mark_entry_transferred_without_date_when_rcsb_transferred_it(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+	if os.Getenv(integrationRunEnv) != "1" {
+		t.Skip("set " + integrationRunEnv + "=1 to run integration tests")
+	}
+
+	// given: an archive entry RCSB transferred to another resource, whose removed record has no
+	// removal date and no successor
+	root := repoRoot(t)
+	backendBinaryPath := buildBackend(t, root)
+	database := setupDB(t)
+	auth := seedUserAndIssueToken(t, database)
+	pdbID := integrationPDBID()
+	fixture := seedScheduledDataSyncEntry(t, database, auth.UserID, pdbID)
+	s3 := newS3Stub(t)
+	defer s3.Close()
+	rcsb := newTransferredRCSBStub(t, pdbID)
+	defer rcsb.Close()
+	setRCSBURLs(t, rcsb.URL())
+
+	// when
+	backend := startBackend(t, root, backendBinaryPath, s3.URL())
+	var stopReason sql.NullString
+	require.Eventually(t, func() bool {
+		err := database.Conn.QueryRowContext(t.Context(),
+			`select stop_reason from data_sync_jobs where entry_id = $1 and model_id is null`, fixture.EntryID,
+		).Scan(&stopReason)
+		return err == nil && stopReason.Valid
+	}, 20*time.Second, 100*time.Millisecond)
+	entry := getJSON[obsoleteEntryDocument](t, backend.URL+"/v1/entries/"+fixture.EntryID, auth.AccessToken)
+
+	// then
+	assert.Equal(t, "RCSB transferred "+pdbID, stopReason.String)
+	status := entry.Data.Attributes.ArchiveStatus
+	require.NotNil(t, status)
+	assert.Equal(t, "transferred", status.State)
+	assert.Nil(t, status.ObsoletedAt)
+	assert.Empty(t, status.SupersededBy)
+	var changeSummary string
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select change_summary from entry_revisions where entry_id = $1 and state = 'active'`, fixture.EntryID,
+	).Scan(&changeSummary))
+	assert.Equal(t, "RCSB transferred "+pdbID, changeSummary)
+}
+
 // obsoleteRCSBTitle is the title in the RCSB stub's removal record.
 const obsoleteRCSBTitle = "Structure RCSB obsoleted"
 

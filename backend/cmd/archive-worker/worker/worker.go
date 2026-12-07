@@ -825,7 +825,11 @@ func modelRows(
 			return err
 		}
 		if reason != "" {
-			row := merge(recordValues(model, details, true), manifestRow{
+			values, err := recordValues(model, details, true)
+			if err != nil {
+				return fmt.Errorf("no-matching-file row: %w", err)
+			}
+			row := merge(values, manifestRow{
 				"record_type": string(recordNoMatchingFile),
 				"reason":      reason,
 			})
@@ -836,7 +840,11 @@ func modelRows(
 	}
 	if walk.firstOfEntry(model) {
 		for _, dataset := range details.RelatedDatasets {
-			if err := write(merge(recordValues(model, details, false), relatedDatasetRow(dataset))); err != nil {
+			values, err := recordValues(model, details, false)
+			if err != nil {
+				return fmt.Errorf("related dataset row: %w", err)
+			}
+			if err := write(merge(values, relatedDatasetRow(dataset))); err != nil {
 				return err
 			}
 		}
@@ -898,7 +906,11 @@ func fileRow(
 	if err != nil {
 		return nil, err
 	}
-	row := merge(recordValues(model, details, !selected.entryFile), values)
+	record, err := recordValues(model, details, !selected.entryFile)
+	if err != nil {
+		return nil, fmt.Errorf("file row: %w", err)
+	}
+	row := merge(record, values)
 	row["status"] = string(outcome.availability)
 	row["verification"] = string(outcome.verification)
 	row["reason"] = reason

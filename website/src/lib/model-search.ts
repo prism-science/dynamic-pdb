@@ -32,10 +32,19 @@ type ModelListQuery = NonNullable<operations["listModelsAcrossEntries"]["paramet
 /** GET /v1/models parameters that page the list rather than filter it. */
 export const MODEL_LIST_PAGING_PARAMETERS = ["limit", "offset", "cursor"] as const;
 
-/** A filter parameter of GET /v1/models: every query parameter but paging. */
+/**
+ * Brings back the entries the PDB removed from its archive (obsolete, withdrawn,
+ * removed or transferred), which the entry list and the model search leave out
+ * by default. It is a browse option, not a filter: on its own it keeps /browse
+ * the entry list, and it travels with the filters to GET /v1/models and to a
+ * selected search.
+ */
+export const INCLUDE_OBSOLETE_PARAMETER = "include_obsolete" as const satisfies keyof ModelListQuery;
+
+/** A filter parameter of GET /v1/models: every query parameter but paging and include_obsolete. */
 export type ModelSearchParameter = Exclude<
   keyof ModelListQuery,
-  (typeof MODEL_LIST_PAGING_PARAMETERS)[number]
+  (typeof MODEL_LIST_PAGING_PARAMETERS)[number] | typeof INCLUDE_OBSOLETE_PARAMETER
 >;
 
 /**
@@ -518,27 +527,58 @@ export function isModelSearchParameter(name: string): name is ModelSearchParamet
   return KNOWN_PARAMETERS.has(name);
 }
 
+/** The texts the API reads as true in a boolean parameter: those of Go's strconv.ParseBool, which
+ *  its parameter binder uses. */
+const API_TRUE_VALUES: ReadonlySet<string> = new Set(["1", "t", "T", "TRUE", "true", "True"]);
+
+/** Whether a URL asks to include the entries the PDB removed, read as the API reads include_obsolete. */
+export function readIncludeObsolete(input: SearchParamsInput): boolean {
+  return valuesOf(input, INCLUDE_OBSOLETE_PARAMETER).some((value) => API_TRUE_VALUES.has(value));
+}
+
 /**
  * The query string of a search, without "?": the same for the website's URL
- * and the API's, in the website's parameter order.
+ * and the API's, in the website's parameter order, include_obsolete=true last
+ * when asked.
  */
-export function modelSearchQuery(criteria: ModelSearchCriteria): string {
+export function modelSearchQuery(criteria: ModelSearchCriteria, includeObsolete = false): string {
   const params = new URLSearchParams();
   for (const [parameter, value] of criteria) {
     params.append(parameter, value);
+  }
+  if (includeObsolete) {
+    params.append(INCLUDE_OBSOLETE_PARAMETER, "true");
   }
   return params.toString();
 }
 
 /** /browse with the search, or plain /browse for none. */
-export function browseSearchHref(criteria: ModelSearchCriteria): string {
-  const query = modelSearchQuery(criteria);
+export function browseSearchHref(criteria: ModelSearchCriteria, includeObsolete = false): string {
+  const query = modelSearchQuery(criteria, includeObsolete);
+  return query ? `/browse?${query}` : "/browse";
+}
+
+/** The browse URL of the entry list for a text search (none when empty), keeping the choice to
+ *  include obsolete entries: the header search, and the way back from a model search to it. */
+export function browseEntriesHref(textQuery: string, includeObsolete = false): string {
+  const params = new URLSearchParams();
+  if (textQuery) {
+    params.set("query", textQuery);
+  }
+  if (includeObsolete) {
+    params.set(INCLUDE_OBSOLETE_PARAMETER, "true");
+  }
+  const query = params.toString();
   return query ? `/browse?${query}` : "/browse";
 }
 
 /** The same search as a GET /v1/models URL, for scripts. */
-export function modelSearchApiUrl(apiBaseUrl: string, criteria: ModelSearchCriteria): string {
-  const query = modelSearchQuery(criteria);
+export function modelSearchApiUrl(
+  apiBaseUrl: string,
+  criteria: ModelSearchCriteria,
+  includeObsolete = false,
+): string {
+  const query = modelSearchQuery(criteria, includeObsolete);
   return `${apiBaseUrl.replace(/\/+$/, "")}/v1/models${query ? `?${query}` : ""}`;
 }
 

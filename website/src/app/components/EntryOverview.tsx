@@ -1,7 +1,6 @@
 import Link from "next/link";
 
 import type { Entity, Entry } from "@/lib/api/entries";
-import { obsoleteNotice, type ObsoleteNotice } from "@/lib/archive-status";
 import { dataTableEntities } from "@/lib/entities";
 import { COMPOUND_TAGS_HINT, EVALUATIONS_HINT } from "@/lib/hints";
 import type { MetricScale } from "@/lib/model-comparison";
@@ -15,6 +14,7 @@ import {
   type MetricColumn,
   MetricTiles,
 } from "@/app/entries/[entryId]/entry-view";
+import { WithdrawnCoordinatesLabel } from "./ArchiveLabels";
 import DataTable from "./DataTable";
 import Hint from "./Hint";
 import MetricScales from "./MetricScales";
@@ -41,6 +41,8 @@ export type SummaryModel = {
   missingInfo: string[];
   /** Whether it is flagged for review, and the issues if this viewer may see them. */
   review: ReviewStatus;
+  /** "Deposited", "Multiconformer", …; null when the record names none. */
+  modelType: string | null;
 };
 
 /**
@@ -88,16 +90,11 @@ export default function EntryOverview({
   const title = entry.title?.trim() ?? null;
   const details = entry.details?.trim() ?? null;
   const heading = model?.title ?? title;
-  const obsolete = obsoleteNotice(entry.archive_status);
   const hasFiles = dataTableEntities(dataEntities).length > 0;
   const relatedDatasets = entry.related_datasets ?? [];
 
   return (
     <div className={styles.overview}>
-      {/* Above everything: the record is still here, but the PDB has replaced it, and a reader
-          should know that before reading any of it. */}
-      {obsolete ? <ObsoleteBanner notice={obsolete} /> : null}
-
       <div className={styles.head} data-solo={model ? undefined : "true"}>
         {model ? (
           structureHref ? (
@@ -122,6 +119,9 @@ export default function EntryOverview({
 
         <div className={styles.about}>
           {heading ? <h2 className={styles.title}>{heading}</h2> : null}
+          {model ? (
+            <WithdrawnCoordinatesLabel modelType={model.modelType} entryStatus={entry.archive_status} />
+          ) : null}
           {/* Which structure this model is of. Dropped when the heading is
               already the structure's own name, so it is never printed twice. */}
           {model && title ? <p className={styles.subtitle}>{title}</p> : null}
@@ -208,33 +208,6 @@ export default function EntryOverview({
         </section>
       ) : null}
     </div>
-  );
-}
-
-function ObsoleteBanner({ notice }: { notice: ObsoleteNotice }) {
-  return (
-    <p className={styles.obsolete} role="note">
-      Obsoleted by the PDB{notice.date ? ` on ${notice.date}` : ""}.
-      {notice.successors.length > 0 ? (
-        <>
-          {" "}
-          Superseded by{" "}
-          {notice.successors.map((successor, index) => (
-            <span key={successor.pdbId}>
-              {index > 0 ? ", " : null}
-              {successor.external ? (
-                <a href={successor.href} target="_blank" rel="noreferrer">
-                  {successor.pdbId}
-                </a>
-              ) : (
-                <Link href={successor.href}>{successor.pdbId}</Link>
-              )}
-            </span>
-          ))}
-          .
-        </>
-      ) : null}
-    </p>
   );
 }
 

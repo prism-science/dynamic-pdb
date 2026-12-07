@@ -261,13 +261,13 @@ func (j *entrySyncStrategy) saveEntryUpdate(
 	return j.saveSyncEntryRevision(ctx, currentRevision, revision, desiredPolymerEntities, polymerEntitiesChanged)
 }
 
-// saveObsoleteEntry activates a sync revision that marks the entry obsolete and, when the entry
-// has no title, gives it the title of RCSB's removal record. It changes nothing else.
-func (j *entrySyncStrategy) saveObsoleteEntry(
+// saveRemovedEntry activates a sync revision that records how RCSB removed the entry and, when
+// the entry has no title, gives it the title of RCSB's removal record. It changes nothing else.
+func (j *entrySyncStrategy) saveRemovedEntry(
 	ctx context.Context,
 	currentRevision models.EntryRevision,
 	pdbID string,
-	update obsoleteEntryUpdate,
+	update removedEntryUpdate,
 ) error {
 	now := j.now()
 	revision := newSyncEntryRevision(currentRevision, update.summary, now)

@@ -36,9 +36,13 @@ func (s *Server) entryListItems(
 		}
 	}
 
+	registryEntries, err := s.registryEntriesOfSuccessors(ctx, archiveStatusesOf(revisions))
+	if err != nil {
+		return nil, fmt.Errorf("read successors of entry list: %w", err)
+	}
 	items := make([]EntryInfoData, 0, len(revisions))
 	for _, revision := range revisions {
-		info, err := entryInfoAttributesFromRevision(revision)
+		info, err := entryInfoAttributesFromRevision(revision, registryEntries)
 		if err != nil {
 			return nil, fmt.Errorf("build entry info of %s: %w", revision.EntryID, err)
 		}

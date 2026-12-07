@@ -176,6 +176,25 @@ test("should page the model feed with the page's filters and cursor, other param
   );
 });
 
+test("should keep asking for obsolete entries' models on later pages when the search includes them", async () => {
+  await withBackend(
+    () => jsonResponse(searchDocument(["m51"])),
+    async (requests) => {
+      // given
+      const request = new Request("http://localhost/browse/model-feed?model_type=Ensemble&include_obsolete=true&cursor=c2");
+
+      // when
+      await GET(request);
+
+      // then
+      assert.equal(
+        requests[0].url,
+        "https://backend.example/v1/models?model_type=Ensemble&include_obsolete=true&limit=50&cursor=c2",
+      );
+    },
+  );
+});
+
 test("should page the model feed as the signed-in reader, so later pages show flags as the first did", async () => {
   __setCookieValues({ [authTokenCookieName]: "reviewer-token" });
   try {

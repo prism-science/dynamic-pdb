@@ -104,7 +104,8 @@ MANIFEST_COLUMNS = (
     "file_id", "file_name", "path_in_archive", "roles", "type", "level", "format", "size_bytes",
     "size_source", "recorded_sha256", "sha256_source", "recorded_after_save", "verified_at_save", "status",
     "reason", "reason_code", "verification", "verified_at", "source", "source_url", "license", "license_url",
-    "authors", "affiliation", "citation_link", "dataset_id", "relation", "link_evidence",
+    "authors", "affiliation", "citation_link", "dataset_id", "relation", "link_evidence", "archive_state",
+    "superseded_by",
 )
 
 # Statuses and verifications, as the archive's manifest writes them.
@@ -657,8 +658,8 @@ def manifest_header(selection_id, catalog_date, choice, started_at):
         "Each file's license column says which applies.".format(NOT_CONFIRMED_TERMS, EXTERNAL_TERMS),
         "# " + ACKNOWLEDGEMENT_REQUEST,
         "# path_in_archive is the file's path under the output folder, as in the archive. pdb_id, authors, "
-        "affiliation and citation_link are empty and related datasets are not listed: the archive's "
-        "manifest and each entry's page have them.",
+        "affiliation, citation_link, archive_state and superseded_by are empty and related datasets are not "
+        "listed: the archive's manifest and each entry's page have them.",
         "\t".join(MANIFEST_COLUMNS),
     ]
 
