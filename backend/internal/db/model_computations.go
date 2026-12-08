@@ -37,10 +37,11 @@ const (
 )
 
 // AddModelRSCCDue gives a pending model_rscc row to every model that needs a whole-model RSCC from
-// software (modelRSCCDue). A model that already has a row gets it back as pending when the row is
-// done (its value has gone or is no longer current) or when the row is about another coordinate
-// file; a reset ends the row's claim, if it has one. A no_value or failed row about the same file
-// stays as it is. It returns how many rows it added or reset.
+// software or holds a stale one (modelRSCCDue). A model that already has a row gets it back as pending when
+// modelRSCCRequeued holds: the row is done (its value has gone or is no longer current), it is
+// about another coordinate file, or it is no_value and the model or its entry changed since
+// (noValueOutdated). A failed row about the same file stays as it is. A reset ends the row's
+// claim, if it has one. It returns how many rows it added or reset.
 func (r *ModelComputationsRepository) AddModelRSCCDue(
 	ctx context.Context,
 	software models.ComputationSoftware,
@@ -52,12 +53,12 @@ func (r *ModelComputationsRepository) AddModelRSCCDue(
 	query := `insert into model_computations (model_id, kind, model_artifact_id, next_attempt_at)
 			  select due.model_id, $2, due.model_artifact_id, $3
 			  from (` + modelRSCCDue("$1", "$4", "$5") + `) due
+			  left join model_computations queued on queued.model_id = due.model_id and queued.kind = $2
+			  where queued.model_id is null or ` + modelRSCCRequeued("queued", "due") + `
 			  on conflict (model_id, kind) do update
-			  set status = 'pending', reason = null, detail = null, model_revision_id = null,
-			      attempts = 0, finished_at = null, claim_id = null, rescore = false,
-			      next_attempt_at = excluded.next_attempt_at,
-			      model_artifact_id = excluded.model_artifact_id
-			  where ` + modelComputationRequeued("model_computations", "excluded")
+			  set ` + requeuedRow + `
+			  where ` + requeueGuard
+	// The conflict check repeats only what it can see (excluded has no revisions); see requeueGuard.
 	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query,
 		string(models.StructureMethodXRayCrystallography), string(models.ModelComputationKindRSCC), now,
 		software.Name, software.Version)
@@ -80,7 +81,7 @@ func (r *ModelComputationsRepository) DueModelRSCCCount(ctx context.Context, sof
 	query := `select count(*)
 			  from (` + modelRSCCDue("$1", "$3", "$4") + `) due
 			  left join model_computations queued on queued.model_id = due.model_id and queued.kind = $2
-			  where queued.model_id is null or ` + modelComputationRequeued("queued", "due")
+			  where queued.model_id is null or ` + modelRSCCRequeued("queued", "due")
 	var count int64
 	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &count, query,
 		string(models.StructureMethodXRayCrystallography), string(models.ModelComputationKindRSCC),
@@ -90,47 +91,65 @@ func (r *ModelComputationsRepository) DueModelRSCCCount(ctx context.Context, sof
 	return count, nil
 }
 
-// modelRSCCDue selects (model_id, model_artifact_id) of every model that needs a whole-model RSCC:
-// an active model of an active entry whose structure method is the placeholder method (X-ray),
-// whose active revision has a primary (coordinate) file and links the entry's deposited
-// structure-factor file, and has no current rscc metric (currentRSCCCondition, with the software
-// placeholders).
+// modelRSCCDue selects (model_id, revision_id, entry_revision_id, model_artifact_id) of every
+// active model of an active entry whose active revision has a primary (coordinate) file and that
+// either needs a whole-model RSCC or holds a stale one:
+//   - needs one: the entry's structure method is the placeholder method (X-ray), the revision
+//     links the entry's deposited structure-factor file and has no current rscc metric
+//     (currentRSCCCondition, with the software placeholders);
+//   - holds a stale one (staleRSCCCondition): the calculator's own rscc from other files, for
+//     example after a revision that no longer links the deposited structure factors. The
+//     calculator gets no value for it and removes the stale one.
 func modelRSCCDue(method string, softwareName string, softwareVersion string) string {
-	return `select models.id as model_id, revision.primary_artifact_id as model_artifact_id
+	return `select models.id as model_id, revision.id as revision_id, entry.id as entry_revision_id,
+				         revision.primary_artifact_id as model_artifact_id
 			  from models
 			  join model_revisions revision on revision.model_id = models.id and revision.state = 'active'
 			  join entries on entries.id = models.entry_id and entries.state = 'active'
 			  join entry_revisions entry on entry.entry_id = entries.id and entry.state = 'active'
 			  where models.state = 'active'
-			    and entry.metadata ->> 'method' = ` + method + `
 			    and revision.primary_artifact_id is not null
-			    and exists (
-			      select 1
-			      from model_revision_artifacts link
-			      join artifacts data on data.id = link.artifact_id
-			      where link.model_revision_id = revision.id
-			        and ` + depositedStructureFactorsCondition + `
-			    )
-			    and not exists (
-			      select 1
-			      from model_revision_metrics held
-			      join metrics on metrics.id = held.metric_id
-			      where held.model_revision_id = revision.id
-			        and ` + currentRSCCCondition(softwareName, softwareVersion) + `
-			    )`
+			    and ((entry.metadata ->> 'method' = ` + method + `
+			          and exists (
+			            select 1
+			            from model_revision_artifacts link
+			            join artifacts data on data.id = link.artifact_id
+			            where link.model_revision_id = revision.id
+			              and ` + depositedStructureFactorsCondition + `
+			          )
+			          and not exists (
+			            select 1
+			            from model_revision_metrics held
+			            join metrics on metrics.id = held.metric_id
+			            where held.model_revision_id = revision.id
+			              and ` + currentRSCCCondition(softwareName, softwareVersion) + `
+			          ))
+			      or exists (
+			        select 1
+			        from model_revision_metrics held
+			        join metrics on metrics.id = held.metric_id
+			        where held.model_revision_id = revision.id
+			          and ` + staleRSCCCondition + `
+			      ))`
 }
 
 // currentRSCCCondition holds for the metric "metrics" of the model revision "revision" (of the
 // active entry revision "entry") when it is a current rscc: from the software the placeholders
 // softwareName and softwareVersion name (the job's pinned cctbx), by a run that read the
-// revision's coordinate file and the entry's deposited structure-factor file the revision links.
-// Any other rscc is replaced: one from another program or version, or without a run, is not the
-// one method the issue asks for, and one from other files describes other coordinates or data.
+// revision's files (rsccReadRevisionFiles). Any other rscc is replaced: one from another program
+// or version, or without a run, is not the one method the issue asks for, and one from other
+// files describes other coordinates or data.
 func currentRSCCCondition(softwareName string, softwareVersion string) string {
 	return `metrics.key = 'rscc'
 			        and metrics.software_name = ` + softwareName + `
 			        and metrics.software_version = ` + softwareVersion + `
-			        and exists (
+			        and ` + rsccReadRevisionFiles
+}
+
+// rsccReadRevisionFiles holds for the metric "metrics" of the model revision "revision" (of the
+// active entry revision "entry") when its run read the revision's coordinate file and the entry's
+// deposited structure-factor file the revision links.
+const rsccReadRevisionFiles = `exists (
 			          select 1 from run_artifacts input
 			          where input.run_id = metrics.run_id
 			            and input.direction = 'input'
@@ -146,14 +165,56 @@ func currentRSCCCondition(softwareName string, softwareVersion string) string {
 			            and input.direction = 'input'
 			            and ` + depositedStructureFactorsCondition + `
 			        )`
+
+// staleRSCCCondition holds for the metric "metrics" of the model revision "revision" (of the
+// active entry revision "entry") when it is an rscc the RSCC calculator made from other files than
+// the revision's (rsccReadRevisionFiles): its run is named models.ModelRSCCRunName and the system
+// user created it, as the computed revision writer does. An rscc from elsewhere (an upload) is
+// never stale: only the calculator's own values are removed.
+const staleRSCCCondition = `metrics.key = 'rscc'
+			        and exists (
+			          select 1 from runs
+			          where runs.id = metrics.run_id and runs.name = '` + models.ModelRSCCRunName + `'
+			            and runs.created_by = '` + models.SystemUserID + `'::uuid
+			        )
+			        and not (` + rsccReadRevisionFiles + `)`
+
+// modelRSCCRequeued holds when the existing model_rscc row "queued" goes back to pending for the
+// due model "due" (modelRSCCDue): its value has gone or is no longer current (done), it is no_value
+// and the model or its entry changed since (noValueOutdated), or it is about another coordinate
+// file.
+func modelRSCCRequeued(queued string, due string) string {
+	return `(` + queued + `.status = 'done'
+			    or ` + noValueOutdated(queued, due) + `
+			    or ` + queued + `.model_artifact_id <> ` + due + `.model_artifact_id)`
 }
 
-// modelComputationRequeued holds when the existing row "queued" goes back to pending for the due
-// model "due": its value has gone or is no longer current (done), or it is about another
-// coordinate file.
-func modelComputationRequeued(queued string, due string) string {
-	return queued + `.status = 'done' or ` + queued + `.model_artifact_id <> ` + due + `.model_artifact_id`
+// noValueOutdated holds when the existing row "queued" is no_value and the due model "due" has
+// another active revision, or its entry another active revision, than the ones the row's verdict
+// held for: a correction on the same coordinate file (the model's type, the entry's structure
+// method) can change the answer. A no_value row records both revisions (Finish), so a model that
+// did not change is not scored again.
+func noValueOutdated(queued string, due string) string {
+	return `(` + queued + `.status = 'no_value'
+			      and (` + queued + `.model_revision_id is distinct from ` + due + `.revision_id
+			        or ` + queued + `.entry_revision_id is distinct from ` + due + `.entry_revision_id))`
 }
+
+// requeuedRow is the conflict update that puts an existing row back to pending for the due
+// model's coordinate file (excluded), ending its claim, if it has one.
+const requeuedRow = `status = 'pending', reason = null, detail = null, model_revision_id = null,
+			      entry_revision_id = null, attempts = 0, finished_at = null, claim_id = null,
+			      rescore = false, next_attempt_at = excluded.next_attempt_at,
+			      model_artifact_id = excluded.model_artifact_id`
+
+// requeueGuard is the conflict check of a queue fill: the fill's select chose the rows to take
+// back from its snapshot, and the conflict update resets one only while it is still done or
+// no_value, or about another coordinate file. It never resets a pending row about the same file,
+// which another pod may hold, or a failed one. excluded has no revisions, so a row the job finished
+// after the snapshot may go back to pending; its next claim finds the model as it is and records
+// the same verdict.
+const requeueGuard = `(model_computations.status in ('done', 'no_value')
+			    or model_computations.model_artifact_id <> excluded.model_artifact_id)`
 
 // depositedStructureFactorsCondition holds for the artifact "data" when it is the structure-factor
 // file the PDB deposited for the active entry revision "entry": files.rcsb.org/download/<PDB ID>-sf.cif.
@@ -173,6 +234,7 @@ type modelComputationClaimRow struct {
 	Method              sql.NullString `db:"method"`
 	PDBID               sql.NullString `db:"pdb_id"`
 	RevisionID          uuid.NullUUID  `db:"revision_id"`
+	EntryRevisionID     uuid.NullUUID  `db:"entry_revision_id"`
 	ModelArtifactID     uuid.NullUUID  `db:"model_artifact_id"`
 	ModelName           sql.NullString `db:"model_name"`
 	ModelFormat         sql.NullString `db:"model_format"`
@@ -187,6 +249,7 @@ type modelComputationClaimRow struct {
 	DataStoredURI       sql.NullString `db:"data_stored_uri"`
 	RSCCMetricID        uuid.NullUUID  `db:"rscc_metric_id"`
 	CurrentRSCCMetricID uuid.NullUUID  `db:"current_rscc_metric_id"`
+	StaleRSCCMetricID   uuid.NullUUID  `db:"stale_rscc_metric_id"`
 	Rescore             bool           `db:"rescore"`
 	Kind                string         `db:"kind"`
 }
@@ -289,13 +352,14 @@ func (r *ModelComputationsRepository) claimDue(
 			         models.entry_id, entries.state as entry_state, models.state as model_state,
 			         entry.metadata ->> 'method' as method,
 			         nullif(btrim(entry.metadata -> 'external_refs' ->> 'pdb'), '') as pdb_id,
-			         revision.id as revision_id,
+			         revision.id as revision_id, entry.id as entry_revision_id,
 			         model_file.id as model_artifact_id, model_file.name as model_name,
 			         model_file.format as model_format, model_file.uri as model_uri,
 			         model_check.copy_status as model_copy_status, model_check.stored_uri as model_stored_uri,
 			         data.id as data_artifact_id, data.name as data_name, data.format as data_format,
 			         data.uri as data_uri, data.copy_status as data_copy_status, data.stored_uri as data_stored_uri,
-			         rscc.id as rscc_metric_id, current_rscc.id as current_rscc_metric_id
+			         rscc.id as rscc_metric_id, current_rscc.id as current_rscc_metric_id,
+			         stale_rscc.id as stale_rscc_metric_id
 			  from claimed
 			  join models on models.id = claimed.model_id
 			  join entries on entries.id = models.entry_id
@@ -330,6 +394,15 @@ func (r *ModelComputationsRepository) claimDue(
 			    order by metrics.id
 			    limit 1
 			  ) current_rscc on true
+			  left join lateral (
+			    select metrics.id
+			    from model_revision_metrics held
+			    join metrics on metrics.id = held.metric_id
+			    where held.model_revision_id = revision.id
+			      and ` + staleRSCCCondition + `
+			    order by metrics.id
+			    limit 1
+			  ) stale_rscc on true
 			  order by claimed.model_id`
 	rows := make([]modelComputationClaimRow, 0)
 	if err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows, query,
@@ -377,10 +450,12 @@ func (row modelComputationClaimRow) toModel() (models.ModelComputationClaim, err
 		Method:              stringPtrFromSQL(row.Method),
 		PDBID:               stringPtrFromSQL(row.PDBID),
 		RevisionID:          uuidPtrFromSQL(row.RevisionID),
+		EntryRevisionID:     uuidPtrFromSQL(row.EntryRevisionID),
 		ModelFile:           modelFile,
 		DataFile:            dataFile,
 		RSCCMetricID:        uuidPtrFromSQL(row.RSCCMetricID),
 		CurrentRSCCMetricID: uuidPtrFromSQL(row.CurrentRSCCMetricID),
+		StaleRSCCMetricID:   uuidPtrFromSQL(row.StaleRSCCMetricID),
 		Rescore:             row.Rescore,
 	}, nil
 }
@@ -426,11 +501,12 @@ func (r *ModelComputationsRepository) Finish(
 	}
 	query := `update model_computations
 			  set status = $4, reason = nullif($5, ''), detail = nullif($6, ''), model_artifact_id = $7,
-			      model_revision_id = $8, finished_at = $9, claim_id = null, rescore = false
+			      model_revision_id = $8, entry_revision_id = $10, finished_at = $9, claim_id = null,
+			      rescore = false
 			  where ` + heldByClaim
 	outcome, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query,
 		string(kind), modelID, claimID, string(result.Status), result.Reason, result.Detail,
-		result.ModelArtifactID, result.ModelRevisionID, result.FinishedAt)
+		result.ModelArtifactID, result.ModelRevisionID, result.FinishedAt, result.EntryRevisionID)
 	if err != nil {
 		return fmt.Errorf("finish model computation of model %s: %w", modelID, err)
 	}

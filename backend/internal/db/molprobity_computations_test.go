@@ -230,9 +230,7 @@ func Test_should_queue_a_model_for_molprobity_again_only_when_its_revision_file_
 	fixture.setModelType(t, partial, "Multiconformer")
 	fixture.metric(t, partial, models.MetricKeyClashscore, ours(partial.file))
 	fixture.finishMolProbity(t, claims[partial.id], doneResult(partial, now))
-	fixture.finishMolProbity(t, claims[noValue.id], models.ModelComputationResult{
-		Status: models.ModelComputationStatusNoValue, Reason: "multiple_models", ModelArtifactID: noValue.file, FinishedAt: now,
-	})
+	fixture.finishMolProbity(t, claims[noValue.id], noValueResult(claims[noValue.id], "multiple_models", now))
 	synced.revisionID = fixture.revision(t, synced, synced.file)
 	fixture.setModelType(t, synced, "Multiconformer")
 	fixture.metric(t, synced, models.MetricKeyClashscore, ours(synced.file))
@@ -277,9 +275,7 @@ func Test_should_queue_a_done_model_for_molprobity_again_when_an_archive_sync_or
 	fixture.setModelType(t, partial, "Multiconformer")
 	fixture.metric(t, partial, models.MetricKeyClashscore, ours(partial.file))
 	fixture.finishMolProbity(t, claims[partial.id], doneResult(partial, now))
-	fixture.finishMolProbity(t, claims[noValue.id], models.ModelComputationResult{
-		Status: models.ModelComputationStatusNoValue, Reason: "multiple_models", ModelArtifactID: noValue.file, FinishedAt: now,
-	})
+	fixture.finishMolProbity(t, claims[noValue.id], noValueResult(claims[noValue.id], "multiple_models", now))
 
 	// when: an archive sync makes a new revision of the partial model, and the no-value model gets
 	// a new coordinate file
@@ -342,7 +338,8 @@ func Test_should_read_the_type_origin_and_which_molprobity_values_the_job_made_a
 	assert.Equal(t, new("archive"), archiveOriginTarget.Origin)
 	assert.True(t, archiveOriginTarget.IsArchiveModel())
 	assert.False(t, archiveOriginTarget.WritesClashscore())
-	assert.Equal(t, &models.HeldMetric{ID: staleScore, Ours: true, Kept: false}, target.MolProbityScore)
+	assert.Equal(t, &models.HeldMetric{ID: staleScore, Ours: true, Kept: false, Stale: true}, target.MolProbityScore,
+		"the calculator's own value from an older coordinate file is stale")
 	assert.Equal(t, &models.HeldMetric{ID: archiveClashscore, Ours: false, Kept: true}, target.Clashscore)
 	require.NoError(t, bareErr)
 	assert.Equal(t, models.MolProbityTarget{}, bareTarget)

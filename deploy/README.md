@@ -575,10 +575,17 @@ A model's `rscc` is current when it has the pinned software (`software_name` `cc
 `software_version` the pinned version) and its run read both the active revision's coordinate file
 and the deposited structure-factor file the revision links. Any other `rscc` is scored again and the
 new value replaces it (`Recomputed whole-model RSCC (CC_mask) with cctbx <version>`): one from an
-older coordinate file, another program or cctbx version, or without a run. A model whose new
-coordinate file gives no value keeps the old file's value on its active revision until a later
-revision drops it: the job writes no revision for a model without a value. Dropping computed values
-when the coordinate file changes belongs to the data sync and is a follow-up.
+older coordinate file, another program or cctbx version, or without a run. When the current files
+give no value (the row ends `no_value`, or `failed` with `timeout`, `memory_limit` or
+`script_error`), the job removes the calculator's own `rscc` that its run made from other files
+(run `model RSCC (CC_mask)` by the system user, which did not read both current files) in a new
+revision of the model, with no run: `Removed whole-model RSCC (CC_mask) computed from earlier files
+(no value from the current ones: <reason>)`. A model whose active revision holds such an `rscc`
+is queued for it even when it is no longer scored, for example when the revision no longer links
+the deposited structure factors the run read; its row then ends `no_value` with that reason. An
+`rscc` from elsewhere stays. A row that ends `failed` after three attempts (`download_failed`,
+`upload_failed`, `write_failed`, `changed_while_scored`, `input_not_linked`, `lost`) keeps the old
+value: the failure is often the write itself.
 
 To count the active models by why they are scored or not (read-only; `scored` are the ones the job
 queues once their value is not current):
@@ -627,13 +634,18 @@ the newer claim records the row. Count with:
 select status, reason, count(*) from model_computations where kind = 'model_rscc' group by 1, 2 order by 1, 2;
 ```
 
-A `no_value` or `failed` row stays as it is until the model's coordinate file changes. To score a
-model again, even when its value is current (for example after a script change), set its row to
-`rescore`; the job then replaces the value, and the finished row clears the flag:
+A `no_value` row records the model's and the entry's active revisions its verdict held for
+(`model_revision_id`, `entry_revision_id`; when the job wrote a revision for the model, that one).
+It goes back to pending when either is no longer active, so a corrected model type or structure
+method is scored again, and stays as it is while both are. A `failed` row stays as it is until the
+model's coordinate file changes. To score a model again, even when its value is current (for
+example after a script change), set its row to `rescore`; the job then replaces the value, and the
+finished row clears the flag:
 
 ```sql
 update model_computations set status = 'pending', reason = null, detail = null, finished_at = null,
-  model_revision_id = null, attempts = 0, next_attempt_at = now(), claim_id = null, rescore = true
+  model_revision_id = null, entry_revision_id = null, attempts = 0, next_attempt_at = now(),
+  claim_id = null, rescore = true
 where kind = 'model_rscc' and model_id = '<model id>';
 ```
 
@@ -688,10 +700,14 @@ method gets no value (`unsupported_method`).
 A value from elsewhere (an archive, a depositor, an upload: any metric not made by the
 calculator's run) is never replaced. The calculator's own value is current while it has the
 pinned software and its run read the active revision's coordinate file; any other is scored again
-and replaced (`Recomputed …`). As for the RSCC, a model whose new coordinate file gives no value
-keeps the calculator's old value on its active revision until a later revision drops it; dropping
-computed values when the coordinate file changes belongs to the data sync. Each value is stored
-like the RSCC, in a new revision of the model:
+and replaced (`Recomputed …`). As for the RSCC, when the current file gives no value for a key
+(a `no_value` row, a `failed` row with `timeout`, `memory_limit` or `script_error`, or a `done` row
+whose `detail` names the missing value), the job removes the calculator's own value of that key
+made from another file in the model's new revision: `Removed MolProbity score and clashscore
+computed from earlier files (no value from the current ones: <reason>)`, naming only the values
+removed. Its own value from the same file with an older cctbx stays, as do values from elsewhere;
+on archive models it removes only the MolProbity score. Each value is stored like the RSCC, in a
+new revision of the model:
 
 - one run `MolProbity validation (mmtbx)`, software `cctbx` and its version, the exact command,
   and the parameters the script recorded (hydrogen positions, how existing hydrogens, altlocs and
@@ -716,7 +732,8 @@ reasons, and also `ensemble`, `unknown_model_type`, `unsupported_method` and the
 (no side chains Probe or rotalyze can score) gets the other, and its `done` row's `detail` says
 which is missing and why (`molprobity_score: no_rotamer_residues`). A `done` row goes back to
 pending when the model gets another active revision, another coordinate file, or the job another
-cctbx; a `no_value` or `failed` row only with another coordinate file. Count with:
+cctbx; a `no_value` row as for the RSCC, when the model's or the entry's active revision is not the
+one it records; a `failed` row only with another coordinate file. Count with:
 
 ```sql
 select status, reason, count(*) from model_computations where kind = 'molprobity' group by 1, 2 order by 1, 2;

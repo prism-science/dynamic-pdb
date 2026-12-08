@@ -123,7 +123,7 @@ func Test_should_lease_each_claim_for_every_calculators_run_when_the_job_has_sev
 	assert.Equal(t, want, test.secondQueue.Leases[0])
 }
 
-func Test_should_write_one_calculators_values_and_record_the_others_verdict_when_only_one_has_values(t *testing.T) {
+func Test_should_write_one_calculators_values_and_record_the_others_verdict_with_the_written_revision_when_only_one_has_values(t *testing.T) {
 	// given
 	test := newTwoCalculators(t, testConfig())
 	modelID := test.firstClaim.ModelID
@@ -137,7 +137,8 @@ func Test_should_write_one_calculators_values_and_record_the_others_verdict_when
 	require.Len(t, test.writer.Changes, 1)
 	assert.Equal(t, "Added MolProbity score", test.writer.Changes[0].ChangeSummary)
 	require.Len(t, test.writer.Changes[0].Runs, 1)
-	assert.Equal(t, test.firstClaim.RevisionID, test.firstQueue.Finished[modelID].ModelRevisionID)
+	assert.Equal(t, &test.writer.Outcome.RevisionID, test.firstQueue.Finished[modelID].ModelRevisionID,
+		"the written revision differs only by the second calculator's values, so it is current too")
 	assert.Equal(t, &test.writer.Outcome.RevisionID, test.secondQueue.Finished[modelID].ModelRevisionID)
 }
 

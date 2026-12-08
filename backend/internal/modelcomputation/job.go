@@ -6,7 +6,9 @@
 // pods share the queue.
 //
 // A Computation only scores: it gets the claimed model and a Workspace that downloads the model's
-// files, and returns the Values to write or the Verdict to record. The job stores each run's
+// files, and returns the Values to write or the Verdict to record. A Verdict may also name the
+// kind's own values from earlier files that the current files gave no value for
+// (Verdict.RemoveStale): the job removes them in the same revision. The job stores each run's
 // report, writes the revision and records the rows.
 package modelcomputation
 
@@ -439,19 +441,22 @@ func (j *Job) score(ctx context.Context, item claimed) (Verdict, error) {
 }
 
 // write writes the values of the group's write verdicts (results) in one new revision of the model,
-// each with its run and the run's report, and replaces each of those verdicts with what came of the
-// write. Each report is stored before the write, since a run's output file must exist when the
-// revision links it. A write that does not happen leaves the reports unlinked in the bucket: a few
-// kB, only when the model changed while it was scored or the database refused the write. A claim
-// made on another revision than the first one's waits for the next run; one whose report cannot
-// be stored is retried without its values.
+// each with its run and the run's report, removes there the stale values the group's verdicts
+// remove (RemoveStale), and replaces each of those verdicts with what came of the write. Each
+// report is stored before the write, since a run's output file must exist when the revision links
+// it. A write that does not happen leaves the reports unlinked in the bucket: a few kB, only when
+// the model changed while it was scored or the database refused the write. A claim made on another
+// revision than the first one's waits for the next run; one whose report cannot be stored is
+// retried without its values or removals. Once the revision is written, the group's other
+// verdicts made on the same revision (no value, already current) hold for the written one too.
 func (j *Job) write(ctx context.Context, group []claimed, results []Verdict) error {
 	var base *uuid.UUID
 	var change revisions.ComputedChange
 	var summaries []string
 	var written []int
 	for index, item := range group {
-		if results[index].kind != verdictWrite {
+		result := results[index]
+		if result.kind != verdictWrite && result.removal == nil {
 			continue
 		}
 		claim := item.claim
@@ -466,21 +471,27 @@ func (j *Job) write(ctx context.Context, group []claimed, results []Verdict) err
 			results[index] = Defer(BaseChangedDelay, "the model got a new revision while it was scored")
 			continue
 		}
-		values := *results[index].values
-		report, err := j.uploadReport(ctx, claim, values.ReportFilename, values.Report)
-		if err != nil {
-			if ctx.Err() != nil {
-				results[index] = Stopped()
-				return nil
+		if result.kind == verdictWrite {
+			values := *result.values
+			report, err := j.uploadReport(ctx, claim, values.ReportFilename, values.Report)
+			if err != nil {
+				if ctx.Err() != nil {
+					results[index] = Stopped()
+					return nil
+				}
+				results[index] = Retry(ReasonUpload, err)
+				continue
 			}
-			results[index] = Retry(ReasonUpload, err)
-			continue
+			run := values.Run
+			run.Outputs = append(slices.Clone(run.Outputs), report)
+			change.Runs = append(change.Runs, run)
+			change.Metrics = append(change.Metrics, values.Metrics...)
+			summaries = append(summaries, values.Summary)
 		}
-		run := values.Run
-		run.Outputs = append(slices.Clone(run.Outputs), report)
-		change.Runs = append(change.Runs, run)
-		change.Metrics = append(change.Metrics, values.Metrics...)
-		summaries = append(summaries, values.Summary)
+		if result.removal != nil {
+			change.RemovedMetrics = append(change.RemovedMetrics, result.removal.metrics...)
+			summaries = append(summaries, result.removal.summary)
+		}
 		written = append(written, index)
 	}
 	if len(written) == 0 {
@@ -489,11 +500,30 @@ func (j *Job) write(ctx context.Context, group []claimed, results []Verdict) err
 	change.ChangeSummary = joinSummaries(summaries)
 	outcome, err := j.writer.Write(ctx, change)
 	for _, index := range written {
-		result, verdictErr := writeVerdict(ctx, outcome, err, change.Metrics, results[index].values.Detail)
+		result, verdictErr := writeVerdict(ctx, outcome, err, change, results[index])
 		if verdictErr != nil {
 			return fmt.Errorf("the write's verdict: %w", verdictErr)
 		}
 		results[index] = result
+	}
+	if err != nil || outcome.Status != revisions.ComputedWritten {
+		return nil
+	}
+	for index, item := range group {
+		claim := item.claim
+		if slices.Contains(written, index) || claim.RevisionID == nil || *claim.RevisionID != *base {
+			continue
+		}
+		switch results[index].kind {
+		case verdictNoValue, verdictCurrent:
+			// The written revision differs from the base only by the values written or removed for
+			// the other calculators, so the verdict holds for it; recorded with the base, the row
+			// would be queued again by the next run.
+			results[index] = results[index].withRevision(outcome.RevisionID)
+		case verdictWrite, verdictDone, verdictFailed, verdictRetry, verdictDefer, verdictStopped, verdictSuperseded:
+		default:
+			return fmt.Errorf("unknown verdict %q", results[index].kind)
+		}
 	}
 	return nil
 }
@@ -508,15 +538,17 @@ func joinSummaries(summaries []string) string {
 	return strings.Join(joined, "; ")
 }
 
-// writeVerdict is what came of a write of metrics (outcome, or err when the writer failed) for one
-// of the computations whose values it held; done details why the computation left some values out
-// (detail). It returns an error only on an outcome it does not know.
+// writeVerdict is what came of the write of change (outcome, or err when the writer failed) for one
+// of the computations whose values or removals it held (written). Written, a write verdict is done,
+// with why the computation left some values out (its values' detail), and a no-value or failed
+// verdict is recorded as it is, with the written revision. It returns an error only on an outcome
+// or verdict it does not know.
 func writeVerdict(
 	ctx context.Context,
 	outcome revisions.ComputedOutcome,
 	err error,
-	metrics []revisions.ComputedMetric,
-	detail string,
+	change revisions.ComputedChange,
+	written Verdict,
 ) (Verdict, error) {
 	if err != nil {
 		if ctx.Err() != nil {
@@ -528,7 +560,16 @@ func writeVerdict(
 	}
 	switch outcome.Status {
 	case revisions.ComputedWritten:
-		return done(outcome.RevisionID, detail), nil
+		switch written.kind {
+		case verdictWrite:
+			return done(outcome.RevisionID, written.values.Detail), nil
+		case verdictNoValue, verdictFailed:
+			return written.withRevision(outcome.RevisionID), nil
+		case verdictDone, verdictCurrent, verdictRetry, verdictDefer, verdictStopped, verdictSuperseded:
+			return Verdict{}, fmt.Errorf("a %s verdict writes nothing", written.kind)
+		default:
+			return Verdict{}, fmt.Errorf("unknown verdict %q", written.kind)
+		}
 	case revisions.ComputedBaseChanged:
 		return Defer(BaseChangedDelay, "the model got a new revision while it was scored"), nil
 	case revisions.ComputedRevisionInReview:
@@ -538,7 +579,7 @@ func writeVerdict(
 	case revisions.ComputedModelDeleted:
 		return NoValue(ReasonModelNotActive, "the model was deleted while it was scored"), nil
 	case revisions.ComputedPreconditionFailed:
-		return Retry(ReasonChangedWhile, fmt.Errorf("the model's %s changed while it was scored", metricKeys(metrics))), nil
+		return Retry(ReasonChangedWhile, fmt.Errorf("the model's %s changed while it was scored", metricKeys(change))), nil
 	case revisions.ComputedInputNotLinked:
 		return Retry(ReasonInputUnlinked, errors.New("an input file is no longer linked to the model's revision")), nil
 	default:
@@ -546,11 +587,15 @@ func writeVerdict(
 	}
 }
 
-// metricKeys names the metrics, such as "molprobity_score and clashscore".
-func metricKeys(metrics []revisions.ComputedMetric) string {
-	keys := make([]string, 0, len(metrics))
-	for _, metric := range metrics {
+// metricKeys names the metrics the change writes or removes, such as "molprobity_score and
+// clashscore".
+func metricKeys(change revisions.ComputedChange) string {
+	keys := make([]string, 0, len(change.Metrics)+len(change.RemovedMetrics))
+	for _, metric := range change.Metrics {
 		keys = append(keys, string(metric.Key))
+	}
+	for _, removed := range change.RemovedMetrics {
+		keys = append(keys, string(removed.Key))
 	}
 	return strings.Join(keys, " and ")
 }
@@ -622,9 +667,17 @@ func (j *Job) record(ctx context.Context, item claimed, result Verdict) error {
 	case verdictDone, verdictCurrent:
 		finished.Status = models.ModelComputationStatusDone
 		finished.ModelRevisionID = &result.revisionID
+		finished.EntryRevisionID = claim.EntryRevisionID
 		return queue.Finish(ctx, claim, finished)
 	case verdictNoValue:
+		// The revisions the verdict holds for: the queue fill takes the row back when the model or
+		// its entry gets another one (a type or method correction on the same file), and only then.
 		finished.Status = models.ModelComputationStatusNoValue
+		finished.ModelRevisionID = claim.RevisionID
+		if result.revisionID != uuid.Nil {
+			finished.ModelRevisionID = &result.revisionID
+		}
+		finished.EntryRevisionID = claim.EntryRevisionID
 		return queue.Finish(ctx, claim, finished)
 	case verdictFailed:
 		finished.Status = models.ModelComputationStatusFailed

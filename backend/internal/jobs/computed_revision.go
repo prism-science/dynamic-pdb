@@ -95,6 +95,10 @@ type ComputedChange struct {
 	// Metrics are the metrics the new revision gets, at most one per key, each made by one of Runs.
 	// The new revision keeps the base revision's other metrics.
 	Metrics []ComputedMetric
+	// RemovedMetrics are metrics of the base revision the new revision does not keep, at most one
+	// per key, none with a key of Metrics: a value the caller computed earlier from files the base
+	// revision no longer has, which its new run could not replace.
+	RemovedMetrics []RemovedMetric
 	// Recheck, when set, runs in the write's transaction under the entry lock, after the other
 	// checks, with the base revision as the transaction reads it. It lets the caller check again
 	// that what it computed from still holds. False writes nothing (ComputedPreconditionFailed).
@@ -163,6 +167,14 @@ type ComputedMetric struct {
 	Replaces *uuid.UUID
 }
 
+// RemovedMetric is a metric of the base revision the new revision does not keep.
+type RemovedMetric struct {
+	Key models.MetricKey
+	// ID is the metric with this key the caller saw in the base revision. Write writes nothing
+	// when the base revision holds another, or none.
+	ID uuid.UUID
+}
+
 // ComputedStatus is what a Write did.
 type ComputedStatus string
 
@@ -178,8 +190,8 @@ const (
 	// ComputedRevisionInReview: a revision of the model waits for review. A new active revision
 	// would make it unapprovable, since its parent would no longer be active.
 	ComputedRevisionInReview ComputedStatus = "revision_in_review"
-	// ComputedPreconditionFailed: a metadata value's Previous or a metric's Replaces no longer
-	// matches the base revision, or Recheck returned false.
+	// ComputedPreconditionFailed: a metadata value's Previous, a metric's Replaces or a removed
+	// metric's ID no longer matches the base revision, or Recheck returned false.
 	ComputedPreconditionFailed ComputedStatus = "precondition_failed"
 	// ComputedInputNotLinked: a run's input file is not linked to the base revision.
 	ComputedInputNotLinked ComputedStatus = "input_not_linked"
@@ -281,7 +293,8 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 	if err := w.database.Runs.CopyModelRevisionLinks(ctx, base.ID, created.ID); err != nil {
 		return ComputedOutcome{}, fmt.Errorf("copy run links: %w", err)
 	}
-	if err := w.database.Metrics.CopyModelRevisionLinksExcludingKeys(ctx, base.ID, created.ID, change.metricKeys()); err != nil {
+	excluded := append(change.metricKeys(), change.removedMetricKeys()...)
+	if err := w.database.Metrics.CopyModelRevisionLinksExcludingKeys(ctx, base.ID, created.ID, excluded); err != nil {
 		return ComputedOutcome{}, fmt.Errorf("copy metric links: %w", err)
 	}
 	// Links go on before activation: a published revision refuses new run links and run files.
@@ -303,8 +316,8 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 }
 
 // checkRunsAndMetrics checks the change's runs and metrics against the base revision: every run
-// input is linked to it, and for every metric key it holds the metric the caller saw (Replaces),
-// or none when the caller saw none.
+// input is linked to it, for every metric key it holds the metric the caller saw (Replaces), or
+// none when the caller saw none, and for every removed key it holds exactly the removed metric.
 func (w *ComputedRevisionWriter) checkRunsAndMetrics(
 	ctx context.Context,
 	base models.ModelRevision,
@@ -323,25 +336,35 @@ func (w *ComputedRevisionWriter) checkRunsAndMetrics(
 			}
 		}
 	}
-	if len(change.Metrics) == 0 {
+	keys := append(change.metricKeys(), change.removedMetricKeys()...)
+	if len(keys) == 0 {
 		return "", nil
 	}
-	held, err := w.database.Metrics.List(ctx, db.MetricFilters{ModelRevisionID: &base.ID, Keys: change.metricKeys()})
+	held, err := w.database.Metrics.List(ctx, db.MetricFilters{ModelRevisionID: &base.ID, Keys: keys})
 	if err != nil {
 		return "", fmt.Errorf("list metrics of the base revision: %w", err)
 	}
-	for _, metric := range change.Metrics {
-		var heldIDs []uuid.UUID
+	heldIDs := func(key models.MetricKey) []uuid.UUID {
+		var ids []uuid.UUID
 		for _, heldMetric := range held {
-			if heldMetric.Key == metric.Key {
-				heldIDs = append(heldIDs, heldMetric.ID)
+			if heldMetric.Key == key {
+				ids = append(ids, heldMetric.ID)
 			}
 		}
-		seen := len(heldIDs) == 0
+		return ids
+	}
+	for _, metric := range change.Metrics {
+		ids := heldIDs(metric.Key)
+		seen := len(ids) == 0
 		if metric.Replaces != nil {
-			seen = len(heldIDs) == 1 && heldIDs[0] == *metric.Replaces
+			seen = len(ids) == 1 && ids[0] == *metric.Replaces
 		}
 		if !seen {
+			return ComputedPreconditionFailed, nil
+		}
+	}
+	for _, removed := range change.RemovedMetrics {
+		if ids := heldIDs(removed.Key); len(ids) != 1 || ids[0] != removed.ID {
 			return ComputedPreconditionFailed, nil
 		}
 	}
@@ -473,6 +496,15 @@ func (change ComputedChange) metricKeys() []models.MetricKey {
 	return keys
 }
 
+// removedMetricKeys are the keys the change removes.
+func (change ComputedChange) removedMetricKeys() []models.MetricKey {
+	keys := make([]models.MetricKey, 0, len(change.RemovedMetrics))
+	for _, removed := range change.RemovedMetrics {
+		keys = append(keys, removed.Key)
+	}
+	return keys
+}
+
 // checkBase returns the base revision when the entry is active, the model is not deleted, the
 // base is still the model's active revision and no revision of the model waits for review.
 // Otherwise it returns the status that says why not.
@@ -596,7 +628,7 @@ func (change ComputedChange) validate() error {
 		return errors.New("base revision ID is empty")
 	case strings.TrimSpace(change.ChangeSummary) == "":
 		return errors.New("change summary is empty")
-	case len(change.Metadata) == 0 && len(change.Metrics) == 0:
+	case len(change.Metadata) == 0 && len(change.Metrics) == 0 && len(change.RemovedMetrics) == 0:
 		return errors.New("no computed value to write")
 	}
 	if err := change.validateRuns(); err != nil {
@@ -698,7 +730,8 @@ func (file ComputedFile) validate() error {
 }
 
 // validateMetrics checks each metric in itself: a known key, once per change, a finite value, and
-// the Ref of a run in the change. Whether the model may hold a computed archive metric depends on
+// the Ref of a run in the change; and each removed metric: a known key, once per change and not
+// also written, and a metric ID. Whether the model may hold a computed archive metric depends on
 // the model (checkArchiveMetrics).
 func (change ComputedChange) validateMetrics() error {
 	refs := map[string]bool{}
@@ -722,20 +755,36 @@ func (change ComputedChange) validateMetrics() error {
 		}
 		keys[metric.Key] = true
 	}
+	removed := map[models.MetricKey]bool{}
+	for _, metric := range change.RemovedMetrics {
+		if err := metric.Key.Validate(); err != nil {
+			return fmt.Errorf("removed metric: %w", err)
+		}
+		switch {
+		case keys[metric.Key]:
+			return fmt.Errorf("metric %s is both written and removed", metric.Key)
+		case removed[metric.Key]:
+			return fmt.Errorf("metric %s is removed twice", metric.Key)
+		case metric.ID == uuid.Nil:
+			return fmt.Errorf("removed metric %s has an empty metric ID", metric.Key)
+		}
+		removed[metric.Key] = true
+	}
 	return nil
 }
 
-// checkArchiveMetrics refuses an archive metric (models.ArchiveMetricKeys) for an archive model:
-// the archive sync copies those from RCSB onto it, with their field sources. Any other model gets
-// no archive values, so a computed one is its own.
+// checkArchiveMetrics refuses to write or remove an archive metric (models.ArchiveMetricKeys) of
+// an archive model: the archive sync copies those from RCSB onto it, with their field sources. Any
+// other model gets no archive values, so a computed one is its own.
 func (change ComputedChange) checkArchiveMetrics(base models.ModelRevision) error {
 	if !base.Metadata.IsArchiveModel() {
 		return nil
 	}
-	for _, metric := range change.Metrics {
-		if slices.Contains(models.ArchiveMetricKeys, metric.Key) {
+	keys := append(change.metricKeys(), change.removedMetricKeys()...)
+	for _, key := range keys {
+		if slices.Contains(models.ArchiveMetricKeys, key) {
 			return fmt.Errorf("metric %s is an archive metric, which only the archive sync writes on an archive model",
-				metric.Key)
+				key)
 		}
 	}
 	return nil
