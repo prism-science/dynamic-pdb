@@ -520,7 +520,7 @@ func Test_should_read_repository_production_config_with_auth_secrets_from_env_va
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.Mode)
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.RequestKeys, "prod rejects unknown and reserved request keys, as dev does")
 	assert.True(t, cfg.DataSync.CoordinateRevisions)
-	assert.False(t, cfg.DataSync.FillMissingResidueData, "off until its switch-on PR")
+	assert.True(t, cfg.DataSync.FillMissingResidueData, "on after dev")
 	assertClusterTrustedProxies(t, cfg.Server.RateLimit)
 }
 
@@ -546,7 +546,7 @@ func Test_should_read_repository_dev_config_with_auth_secrets_from_env_vars(t *t
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.Mode)
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.RequestKeys)
 	assert.True(t, cfg.DataSync.CoordinateRevisions)
-	assert.True(t, cfg.DataSync.FillMissingResidueData, "on for dev before production")
+	assert.True(t, cfg.DataSync.FillMissingResidueData)
 	assertClusterTrustedProxies(t, cfg.Server.RateLimit)
 }
 
