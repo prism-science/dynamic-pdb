@@ -58,8 +58,8 @@ data_sync:
   # has not verified and copied yet keeps its entry waiting until a later sync.
   coordinate_revisions: true
   # Archive models with no residue data get RCSB's per-residue values on a run that applies no
-  # newer version. Off until its switch-on PR, after dev.
-  fill_missing_residue_data: false
+  # newer version. On, after dev.
+  fill_missing_residue_data: true
 entries:
   # Entry deletion is for testing on dev only; production keeps every entry.
   delete_enabled: false
