@@ -546,7 +546,7 @@ func Test_should_read_repository_dev_config_with_auth_secrets_from_env_vars(t *t
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.Mode)
 	assert.Equal(t, validation.ModeEnforce, cfg.Validation.RequestKeys)
 	assert.True(t, cfg.DataSync.CoordinateRevisions)
-	assert.False(t, cfg.DataSync.FillMissingResidueData, "off until its switch-on PR")
+	assert.True(t, cfg.DataSync.FillMissingResidueData, "on for dev before production")
 	assertClusterTrustedProxies(t, cfg.Server.RateLimit)
 }
 
