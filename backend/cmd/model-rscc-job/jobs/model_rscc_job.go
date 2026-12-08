@@ -23,8 +23,9 @@ import (
 
 const (
 	// runRef names the change's one run, which makes its one metric.
-	runRef  = "rscc"
-	runName = "model RSCC (CC_mask)"
+	runRef = "rscc"
+	// rsccName names the value in change summaries.
+	rsccName = "whole-model RSCC (CC_mask)"
 	// reportFilename is the name of the run's output file: the script's JSON report.
 	reportFilename = "model_rscc.json"
 	// dataFilename is the structure-factor file in the run's working directory; the run's command
@@ -107,9 +108,34 @@ func ineligible(claim models.ModelComputationClaim) *modelcomputation.Verdict {
 	return &result
 }
 
-// Score computes the model's value and returns it to write, or says why there is none. It returns
-// an error only when the run cannot go on: the image changed, or the script could not start.
+// Score computes the model's value and returns it to write, or says why there is none. Without a
+// new value, it removes the calculator's own value from other files than the revision's
+// (staleValue). It returns an error only when the run cannot go on: the image changed, or the
+// script could not start.
 func (c *RSCC) Score(
+	ctx context.Context,
+	claim models.ModelComputationClaim,
+	workspace *modelcomputation.Workspace,
+) (modelcomputation.Verdict, error) {
+	verdict, err := c.score(ctx, claim, workspace)
+	if err != nil {
+		return modelcomputation.Verdict{}, err
+	}
+	return verdict.RemoveStale(staleValue(claim)), nil
+}
+
+// staleValue is the model's rscc when the calculator computed it from other files than the
+// revision's coordinate file and deposited structure factors, and the model may get a new revision:
+// its entry and model are active and its active revision has a coordinate file.
+func staleValue(claim models.ModelComputationClaim) []modelcomputation.Stale {
+	if reason, _ := modelcomputation.Eligible(claim); reason != "" || claim.StaleRSCCMetricID == nil {
+		return nil
+	}
+	return []modelcomputation.Stale{{Key: models.MetricKeyRSCC, MetricID: *claim.StaleRSCCMetricID, Name: rsccName}}
+}
+
+// score is Score without the stale value.
+func (c *RSCC) score(
 	ctx context.Context,
 	claim models.ModelComputationClaim,
 	workspace *modelcomputation.Workspace,
@@ -163,7 +189,7 @@ func values(
 		Summary: changeSummary(claim, rscc),
 		Run: revisions.ComputedRun{
 			Ref:             runRef,
-			Name:            runName,
+			Name:            models.ModelRSCCRunName,
 			SoftwareName:    rscc.Software.Name,
 			SoftwareVersion: rscc.Software.Version,
 			Command:         rscc.Command,
@@ -186,7 +212,7 @@ func values(
 func changeSummary(claim models.ModelComputationClaim, rscc mmtbx.RSCCResult) string {
 	software := strings.TrimSpace(rscc.Software.Name + " " + rscc.Software.Version)
 	if claim.RSCCMetricID != nil {
-		return "Recomputed whole-model RSCC (CC_mask) with " + software
+		return "Recomputed " + rsccName + " with " + software
 	}
-	return "Added whole-model RSCC (CC_mask) computed with " + software
+	return "Added " + rsccName + " computed with " + software
 }

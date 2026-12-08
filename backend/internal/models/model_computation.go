@@ -26,6 +26,10 @@ var ModelComputationKinds = []ModelComputationKind{ModelComputationKindRSCC, Mod
 // depositor or uploaded one.
 const MolProbityRunName = "MolProbity validation (mmtbx)"
 
+// ModelRSCCRunName names the model RSCC calculator's runs. An rscc is the calculator's own when its
+// run has this name and the system user made it: only its own values are ever removed.
+const ModelRSCCRunName = "model RSCC (CC_mask)"
+
 // HeldMetric is a metric a model's active revision holds for one key, as a computation sees it.
 type HeldMetric struct {
 	ID uuid.UUID
@@ -36,6 +40,10 @@ type HeldMetric struct {
 	// and the revision's coordinate file. A metric that is not kept is the computation's own value
 	// from another coordinate file or software version: the computation replaces it.
 	Kept bool
+	// Stale: the computation's own value from another coordinate file than the revision's. A run
+	// on the revision's file that gives no value for the key removes it, so the model never shows
+	// it next to a file it was not computed from.
+	Stale bool
 }
 
 // MolProbityTarget is what the MolProbity calculator needs to know about a model's active revision
@@ -154,6 +162,8 @@ type ModelComputationClaim struct {
 	PDBID *string
 	// RevisionID is the model's active revision; nil when it has none.
 	RevisionID *uuid.UUID
+	// EntryRevisionID is the entry's active revision; nil when it has none.
+	EntryRevisionID *uuid.UUID
 	// ModelFile is the active revision's primary (coordinate) file.
 	ModelFile *ComputationFile
 	// DataFile is the entry's deposited structure-factor file (https://files.rcsb.org/download/
@@ -165,6 +175,10 @@ type ModelComputationClaim struct {
 	// pinned software from the revision's coordinate file and deposited structure factors. The
 	// model then no longer needs a value (it got one while its row waited), unless Rescore.
 	CurrentRSCCMetricID *uuid.UUID
+	// StaleRSCCMetricID is the active revision's rscc metric when the RSCC calculator made it
+	// (models.ModelRSCCRunName) from other files than the revision's coordinate file and deposited
+	// structure factors. A run on the revision's files that gives no value removes it.
+	StaleRSCCMetricID *uuid.UUID
 	// Rescore: the row was set by hand to replace even a current value.
 	Rescore bool
 }
@@ -178,13 +192,19 @@ type ModelComputationResult struct {
 	Detail string
 	// ModelArtifactID is the coordinate file the result is about.
 	ModelArtifactID uuid.UUID
-	// ModelRevisionID is the revision the job wrote; set for done.
+	// ModelRevisionID is the model's revision the verdict holds for: for done the revision with the
+	// value, for no_value the active revision the model had no value in; nil for failed, and for a
+	// no_value model that had no active revision.
 	ModelRevisionID *uuid.UUID
+	// EntryRevisionID is the entry's active revision the verdict holds for (done, no_value); nil
+	// for failed, and when the entry had none. The queue fill takes a no_value row back when the
+	// model's or the entry's active revision is no longer the one recorded.
+	EntryRevisionID *uuid.UUID
 	FinishedAt      time.Time
 }
 
-// Validate checks that the result finishes a row: done with the written revision, no_value or
-// failed with a reason.
+// Validate checks that the result finishes a row: done with the revision that has the value,
+// no_value with a reason, failed with a reason and no revision.
 func (result ModelComputationResult) Validate() error {
 	if result.ModelArtifactID == uuid.Nil {
 		return fmt.Errorf("model computation result: no model file")
@@ -195,9 +215,14 @@ func (result ModelComputationResult) Validate() error {
 			return fmt.Errorf("model computation result: done needs the written revision and no reason")
 		}
 		return nil
-	case ModelComputationStatusNoValue, ModelComputationStatusFailed:
-		if result.Reason == "" || result.ModelRevisionID != nil {
-			return fmt.Errorf("model computation result: %s needs a reason and no revision", result.Status)
+	case ModelComputationStatusNoValue:
+		if result.Reason == "" {
+			return fmt.Errorf("model computation result: no_value needs a reason")
+		}
+		return nil
+	case ModelComputationStatusFailed:
+		if result.Reason == "" || result.ModelRevisionID != nil || result.EntryRevisionID != nil {
+			return fmt.Errorf("model computation result: failed needs a reason and no revision")
 		}
 		return nil
 	case ModelComputationStatusPending:

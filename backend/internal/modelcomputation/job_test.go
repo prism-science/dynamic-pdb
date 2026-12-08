@@ -120,15 +120,17 @@ func (test testJob) claim(t *testing.T) models.ModelComputationClaim {
 	key := "entry/models/" + modelID + "/model.cif.gz"
 	test.files.Objects[key] = modelcomputationtest.Gzipped(t, modelCIF)
 	revisionID := uuid.New()
+	entryRevisionID := uuid.New()
 	return models.ModelComputationClaim{
-		ModelID:      modelID,
-		ClaimID:      uuid.New(),
-		Attempts:     1,
-		QueuedFileID: uuid.New(),
-		EntryID:      "dpdb_entry",
-		EntryActive:  true,
-		ModelActive:  true,
-		RevisionID:   &revisionID,
+		ModelID:         modelID,
+		ClaimID:         uuid.New(),
+		Attempts:        1,
+		QueuedFileID:    uuid.New(),
+		EntryID:         "dpdb_entry",
+		EntryActive:     true,
+		ModelActive:     true,
+		RevisionID:      &revisionID,
+		EntryRevisionID: &entryRevisionID,
 		ModelFile: &models.ComputationFile{
 			ArtifactID: uuid.New(),
 			Name:       "model.cif.gz",
@@ -204,10 +206,15 @@ func Test_should_finish_each_row_with_the_computations_verdict_when_models_are_c
 			case testCase.written:
 				require.Len(t, test.writer.Changes, 1)
 				assert.Equal(t, &test.writer.Outcome.RevisionID, finished.ModelRevisionID)
-			case testCase.active:
-				assert.Equal(t, claim.RevisionID, finished.ModelRevisionID)
-			default:
+			case testCase.status == models.ModelComputationStatusFailed:
 				assert.Nil(t, finished.ModelRevisionID)
+			default:
+				assert.Equal(t, claim.RevisionID, finished.ModelRevisionID, "the revision the verdict holds for")
+			}
+			if testCase.status == models.ModelComputationStatusFailed {
+				assert.Nil(t, finished.EntryRevisionID)
+			} else {
+				assert.Equal(t, claim.EntryRevisionID, finished.EntryRevisionID, "the entry revision the verdict holds for")
 			}
 			assert.Equal(t, "test.py", test.checker.Script)
 			require.Len(t, test.computation.dirs, 1)

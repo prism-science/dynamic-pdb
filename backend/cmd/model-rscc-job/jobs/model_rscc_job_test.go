@@ -348,7 +348,7 @@ func Test_should_write_the_value_with_its_run_inputs_and_report_and_finish_the_r
 
 	require.Len(t, change.Runs, 1)
 	run := change.Runs[0]
-	assert.Equal(t, runName, run.Name)
+	assert.Equal(t, models.ModelRSCCRunName, run.Name)
 	assert.Equal(t, "cctbx", run.SoftwareName)
 	assert.Equal(t, pinnedVersion, run.SoftwareVersion)
 	assert.Equal(t, testCommand, run.Command)

@@ -16,9 +16,10 @@ import (
 // from software (molProbityDue). A model that already has a row gets it back as pending when
 // molProbityRequeued holds. A row done with the active revision stays done even when a value is
 // still missing: the run found the model cannot have it (a model without side chains has no
-// MolProbity score), and a rerun gives the same answer. A no_value or failed row about the same
-// file stays as it is. A reset ends the row's claim, if it has one. It returns how many rows it
-// added or reset.
+// MolProbity score), and a rerun gives the same answer. A no_value row stays as it is while the
+// model, its entry and its coordinate file are the ones its verdict held for; a failed row about
+// the same file stays as it is. A reset ends the row's claim, if it has one. It returns how many
+// rows it added or reset.
 func (r *ModelComputationsRepository) AddMolProbityDue(
 	ctx context.Context,
 	software models.ComputationSoftware,
@@ -33,14 +34,11 @@ func (r *ModelComputationsRepository) AddMolProbityDue(
 			  left join model_computations queued on queued.model_id = due.model_id and queued.kind = $2
 			  where queued.model_id is null or ` + molProbityRequeued("$4", "$5") + `
 			  on conflict (model_id, kind) do update
-			  set status = 'pending', reason = null, detail = null, model_revision_id = null,
-			      attempts = 0, finished_at = null, claim_id = null, rescore = false,
-			      next_attempt_at = excluded.next_attempt_at,
-			      model_artifact_id = excluded.model_artifact_id
-			  where ` + modelComputationRequeued("model_computations", "excluded")
-	// The conflict check repeats only the part of molProbityRequeued it can see (excluded has no
-	// revision): a row the job finished after this statement's snapshot may go back to pending,
-	// and its next run finds the values kept and writes nothing.
+			  set ` + requeuedRow + `
+			  where ` + requeueGuard
+	// The conflict check repeats only what it can see (excluded has no revisions): a row the job
+	// finished after this statement's snapshot may go back to pending, and its next run finds the
+	// values kept and writes nothing, or records the same no_value verdict.
 	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query,
 		models.MolProbityRunName, string(models.ModelComputationKindMolProbity), now,
 		software.Name, software.Version)
@@ -73,18 +71,20 @@ func (r *ModelComputationsRepository) DueMolProbityCount(ctx context.Context, so
 	return count, nil
 }
 
-// molProbityDue selects (model_id, revision_id, model_artifact_id) of every model that needs a
-// MolProbity value: an active model of an active entry, of any type (an Ensemble is scored per
-// member), whose active revision has a primary (coordinate) file and lacks a kept
-// molprobity_score, or lacks a kept clashscore that the calculator writes (writesClashscore).
-// $1 is models.MolProbityRunName; softwareName and softwareVersion are the placeholders of the
-// job's pinned cctbx.
+// molProbityDue selects (model_id, revision_id, entry_revision_id, model_artifact_id) of every
+// model that needs a MolProbity value: an active model of an active entry, of any type (an
+// Ensemble is scored per member), whose active revision has a primary (coordinate) file and lacks
+// a kept molprobity_score, or lacks a kept clashscore that the calculator writes
+// (writesClashscore). entry_revision_id is the entry's active revision, null when it has none. $1
+// is models.MolProbityRunName; softwareName and softwareVersion are the placeholders of the job's
+// pinned cctbx.
 func molProbityDue(softwareName string, softwareVersion string) string {
-	return `select models.id as model_id, revision.id as revision_id,
+	return `select models.id as model_id, revision.id as revision_id, entry.id as entry_revision_id,
 			         revision.primary_artifact_id as model_artifact_id
 			  from models
 			  join model_revisions revision on revision.model_id = models.id and revision.state = 'active'
 			  join entries on entries.id = models.entry_id and entries.state = 'active'
+			  left join entry_revisions entry on entry.entry_id = entries.id and entry.state = 'active'
 			  where models.state = 'active'
 			    and revision.primary_artifact_id is not null
 			    and (not exists (` + keptMolProbityMetric(models.MetricKeyMolProbityScore, softwareName, softwareVersion) + `)
@@ -132,19 +132,29 @@ func keptByMolProbity(softwareName string, softwareVersion string) string {
 	return `(not ` + ourMolProbityMetric + `
 			          or (metrics.software_name = ` + softwareName + `
 			            and metrics.software_version = ` + softwareVersion + `
-			            and exists (
+			            and ` + molProbityReadRevisionFile + `))`
+}
+
+// staleForMolProbity holds for the metric "metrics" of the model revision "revision" when it is the
+// MolProbity calculator's own value from another coordinate file than the revision's: a run on the
+// revision's file that gives no value for its key removes it.
+const staleForMolProbity = `(` + ourMolProbityMetric + ` and not ` + molProbityReadRevisionFile + `)`
+
+// molProbityReadRevisionFile holds for the metric "metrics" of the model revision "revision" when
+// its run read the revision's coordinate file.
+const molProbityReadRevisionFile = `exists (
 			              select 1 from run_artifacts input
 			              where input.run_id = metrics.run_id
 			                and input.direction = 'input'
 			                and input.artifact_id = revision.primary_artifact_id
-			            )))`
-}
+			            )`
 
 // molProbityRequeued holds when the existing row "queued" goes back to pending for the due model
-// "due" (AddMolProbityDue): the row is about another coordinate file, or it is done and the model
-// changed since (another revision: an archive sync, an approved edit) or holds a due value the
-// calculator made and no longer keeps (the job's pinned cctbx changed). softwareName and
-// softwareVersion are the placeholders of the job's pinned cctbx.
+// "due" (AddMolProbityDue): the row is about another coordinate file, it is no_value and the model
+// or its entry changed since (noValueOutdated), or it is done and the model changed since (another
+// revision: an archive sync, an approved edit) or holds a due value the calculator made and no
+// longer keeps (the job's pinned cctbx changed). softwareName and softwareVersion are the
+// placeholders of the job's pinned cctbx.
 func molProbityRequeued(softwareName string, softwareVersion string) string {
 	return `((queued.status = 'done'
 			      and (queued.model_revision_id is distinct from due.revision_id
@@ -159,23 +169,26 @@ func molProbityRequeued(softwareName string, softwareVersion string) string {
 			            and ` + ourMolProbityMetric + `
 			            and not ` + keptByMolProbity(softwareName, softwareVersion) + `
 			        )))
+			    or ` + noValueOutdated("queued", "due") + `
 			    or queued.model_artifact_id <> due.model_artifact_id)`
 }
 
 type molProbityTargetRow struct {
-	ModelType      sql.NullString `db:"model_type"`
-	Origin         sql.NullString `db:"origin"`
-	ScoreID        uuid.NullUUID  `db:"score_id"`
-	ScoreOurs      sql.NullBool   `db:"score_ours"`
-	ScoreKept      sql.NullBool   `db:"score_kept"`
-	ClashscoreID   uuid.NullUUID  `db:"clashscore_id"`
-	ClashscoreOurs sql.NullBool   `db:"clashscore_ours"`
-	ClashscoreKept sql.NullBool   `db:"clashscore_kept"`
+	ModelType       sql.NullString `db:"model_type"`
+	Origin          sql.NullString `db:"origin"`
+	ScoreID         uuid.NullUUID  `db:"score_id"`
+	ScoreOurs       sql.NullBool   `db:"score_ours"`
+	ScoreKept       sql.NullBool   `db:"score_kept"`
+	ClashscoreID    uuid.NullUUID  `db:"clashscore_id"`
+	ClashscoreOurs  sql.NullBool   `db:"clashscore_ours"`
+	ClashscoreKept  sql.NullBool   `db:"clashscore_kept"`
+	ScoreStale      sql.NullBool   `db:"score_stale"`
+	ClashscoreStale sql.NullBool   `db:"clashscore_stale"`
 }
 
 // MolProbityTarget reads the model revision's type and origin, and the molprobity_score and
-// clashscore it holds, each with whether the MolProbity calculator made it and keeps it, for the
-// job's pinned software. The writer checks the metrics again under the entry's lock.
+// clashscore it holds, each with whether the MolProbity calculator made it, keeps it (for the
+// job's pinned software) and made it from another coordinate file (stale). The writer checks the metrics again under the entry's lock.
 func (r *ModelComputationsRepository) MolProbityTarget(
 	ctx context.Context,
 	software models.ComputationSoftware,
@@ -187,7 +200,8 @@ func (r *ModelComputationsRepository) MolProbityTarget(
 	held := func(key models.MetricKey) string {
 		return `left join lateral (
 				    select metrics.id, ` + ourMolProbityMetric + ` as ours,
-				           ` + keptByMolProbity("$3", "$4") + ` as kept
+				           ` + keptByMolProbity("$3", "$4") + ` as kept,
+			           ` + staleForMolProbity + ` as stale
 				    from model_revision_metrics held
 				    join metrics on metrics.id = held.metric_id
 				    where held.model_revision_id = revision.id and metrics.key = '` + string(key) + `'
@@ -198,9 +212,9 @@ func (r *ModelComputationsRepository) MolProbityTarget(
 	query := `select revision.metadata ->> 'model_type' as model_type,
 			         revision.metadata ->> 'origin' as origin,
 			         molprobity_score.id as score_id, molprobity_score.ours as score_ours,
-			         molprobity_score.kept as score_kept,
+			         molprobity_score.kept as score_kept, molprobity_score.stale as score_stale,
 			         clashscore.id as clashscore_id, clashscore.ours as clashscore_ours,
-			         clashscore.kept as clashscore_kept
+			         clashscore.kept as clashscore_kept, clashscore.stale as clashscore_stale
 			  from model_revisions revision
 			  ` + held(models.MetricKeyMolProbityScore) + `
 			  ` + held(models.MetricKeyClashscore) + `
@@ -217,14 +231,19 @@ func (r *ModelComputationsRepository) MolProbityTarget(
 	return models.MolProbityTarget{
 		ModelType:       stringPtrFromSQL(row.ModelType),
 		Origin:          stringPtrFromSQL(row.Origin),
-		MolProbityScore: heldMetric(row.ScoreID, row.ScoreOurs, row.ScoreKept),
-		Clashscore:      heldMetric(row.ClashscoreID, row.ClashscoreOurs, row.ClashscoreKept),
+		MolProbityScore: heldMetric(row.ScoreID, row.ScoreOurs, row.ScoreKept, row.ScoreStale),
+		Clashscore:      heldMetric(row.ClashscoreID, row.ClashscoreOurs, row.ClashscoreKept, row.ClashscoreStale),
 	}, nil
 }
 
-func heldMetric(id uuid.NullUUID, ours sql.NullBool, kept sql.NullBool) *models.HeldMetric {
+func heldMetric(id uuid.NullUUID, ours sql.NullBool, kept sql.NullBool, stale sql.NullBool) *models.HeldMetric {
 	if !id.Valid {
 		return nil
 	}
-	return &models.HeldMetric{ID: id.UUID, Ours: ours.Valid && ours.Bool, Kept: kept.Valid && kept.Bool}
+	return &models.HeldMetric{
+		ID:    id.UUID,
+		Ours:  ours.Valid && ours.Bool,
+		Kept:  kept.Valid && kept.Bool,
+		Stale: stale.Valid && stale.Bool,
+	}
 }

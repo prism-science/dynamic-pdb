@@ -19,8 +19,10 @@ import (
 // has none, computed with the pinned cctbx by backend/mmtbx/scripts/molprobity.py (Reduce and
 // Probe). An Ensemble's values are the means over its members, each scored alone, with equal
 // weights (the researchers' rule). A value from elsewhere (an archive, a depositor, an upload) is
-// never replaced; one the calculator computed from another coordinate file or cctbx version is. An
-// archive model's clashscore is the archive sync's to write, so it gets only the score.
+// never replaced; one the calculator computed from another coordinate file or cctbx version is. A
+// value the calculator computed from another coordinate file is removed when the revision's file
+// gives none for its key, so it never shows next to a file it was not computed from. An archive
+// model's clashscore is the archive sync's to write, so it gets only the score.
 
 const (
 	// molProbityRunRef names the MolProbity run in the change, which makes its metrics.
@@ -95,7 +97,8 @@ type dueValue struct {
 }
 
 // Score computes the claimed model's due values and returns them to write, or says why there are
-// none.
+// none. Either way, it removes the calculator's own values from another coordinate file that the
+// revision's file gives no value for (staleValues).
 func (m *MolProbity) Score(
 	ctx context.Context,
 	claim models.ModelComputationClaim,
@@ -104,13 +107,31 @@ func (m *MolProbity) Score(
 	if reason, detail := modelcomputation.Eligible(claim); reason != "" {
 		return modelcomputation.NoValue(reason, detail), nil
 	}
-	positions, reason, detail := hydrogenPositions(claim.Method)
-	if reason != "" {
-		return modelcomputation.NoValue(reason, detail), nil
-	}
 	target, err := m.targets.MolProbityTarget(ctx, m.software, *claim.RevisionID)
 	if err != nil {
 		return modelcomputation.Verdict{}, fmt.Errorf("read the model's molprobity values: %w", err)
+	}
+	verdict, err := m.score(ctx, claim, workspace, target)
+	if err != nil {
+		return modelcomputation.Verdict{}, err
+	}
+	stale, err := staleValues(target)
+	if err != nil {
+		return modelcomputation.Verdict{}, fmt.Errorf("the model's stale molprobity values: %w", err)
+	}
+	return verdict.RemoveStale(stale), nil
+}
+
+// score is Score for an eligible model, without the stale values.
+func (m *MolProbity) score(
+	ctx context.Context,
+	claim models.ModelComputationClaim,
+	workspace *modelcomputation.Workspace,
+	target models.MolProbityTarget,
+) (modelcomputation.Verdict, error) {
+	positions, reason, detail := hydrogenPositions(claim.Method)
+	if reason != "" {
+		return modelcomputation.NoValue(reason, detail), nil
 	}
 	mode, reason, detail := molProbityMode(target.ModelType)
 	if reason != "" {
@@ -200,9 +221,32 @@ func dueValues(target models.MolProbityTarget, rescore bool) []dueValue {
 	return due
 }
 
+// staleValues are the values the model holds that the calculator computed from another coordinate
+// file than the revision's, among those it writes: an archive model's clashscore stays the archive
+// sync's.
+func staleValues(target models.MolProbityTarget) ([]modelcomputation.Stale, error) {
+	candidates := []dueValue{{key: models.MetricKeyMolProbityScore, held: target.MolProbityScore}}
+	if target.WritesClashscore() {
+		candidates = append(candidates, dueValue{key: models.MetricKeyClashscore, held: target.Clashscore})
+	}
+	var stale []modelcomputation.Stale
+	for _, value := range candidates {
+		if value.held == nil || !value.held.Stale {
+			continue
+		}
+		name, err := metricName(value.key)
+		if err != nil {
+			return nil, fmt.Errorf("name of %s: %w", value.key, err)
+		}
+		stale = append(stale, modelcomputation.Stale{Key: value.key, MetricID: value.held.ID, Name: name})
+	}
+	return stale, nil
+}
+
 // molProbityValues are the due values the run gave, with the run and its report, to write. A due
 // value the model cannot have (a model without side chains has no MolProbity score) is left out,
-// and the row says why; when the run gave none of the due values, there is nothing to write.
+// and the row says why (Score removes it when the model held the calculator's value from another
+// coordinate file); when the run gave none of the due values, there is nothing to write.
 func molProbityValues(
 	claim models.ModelComputationClaim,
 	result mmtbx.MolProbityResult,

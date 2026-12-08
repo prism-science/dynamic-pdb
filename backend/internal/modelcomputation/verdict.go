@@ -1,9 +1,15 @@
 package modelcomputation
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
+	revisions "dynamic-pdb/backend/internal/jobs"
+	"dynamic-pdb/backend/internal/models"
 )
 
 // The reasons a model gets no value, common to every kind, before its script runs. A kind's own
@@ -64,6 +70,26 @@ type Verdict struct {
 	wait time.Duration
 	// values are what a write verdict writes.
 	values *Values
+	// removal is what a write, no-value or failed verdict removes from the model (RemoveStale).
+	removal *removal
+}
+
+// removal is the calculator's own values from other files than the model's that a verdict leaves
+// without a new value: the job removes them in the model's new revision.
+type removal struct {
+	// summary is the verdict's part of the revision's change summary: "Removed …".
+	summary string
+	metrics []revisions.RemovedMetric
+}
+
+// Stale is a value the model's active revision holds that the calculator made from other files
+// than the revision's: a value that describes other coordinates or data.
+type Stale struct {
+	Key models.MetricKey
+	// MetricID is the held metric.
+	MetricID uuid.UUID
+	// Name names the value in the change summary, such as "MolProbity score".
+	Name string
 }
 
 // WriteValues: the computation computed values; the job writes them in the model's new revision.
@@ -105,6 +131,54 @@ func Defer(wait time.Duration, detail string) Verdict {
 // Stopped: the run ended during the model.
 func Stopped() Verdict {
 	return Verdict{kind: verdictStopped}
+}
+
+// RemoveStale is the verdict that also removes each of stale the verdict gives no new value for,
+// so a model never shows a value next to files it was not computed from: the job removes them in
+// the model's new revision, with whatever the model's calculators write, and then records the
+// verdict. Only a write, no-value or failed verdict ends a row without a new value for a key; any
+// other verdict is returned as it is, since its row is current (already_current) or is scored
+// again (retry, defer, stopped).
+func (v Verdict) RemoveStale(stale []Stale) Verdict {
+	switch v.kind {
+	case verdictWrite, verdictNoValue, verdictFailed:
+	case verdictDone, verdictCurrent, verdictRetry, verdictDefer, verdictStopped, verdictSuperseded:
+		return v
+	default:
+		panic(fmt.Sprintf("unknown verdict %q", v.kind))
+	}
+	var names []string
+	var metrics []revisions.RemovedMetric
+	for _, value := range stale {
+		if v.kind == verdictWrite && slices.ContainsFunc(v.values.Metrics, func(metric revisions.ComputedMetric) bool {
+			return metric.Key == value.Key
+		}) {
+			continue
+		}
+		names = append(names, value.Name)
+		metrics = append(metrics, revisions.RemovedMetric{Key: value.Key, ID: value.MetricID})
+	}
+	if len(metrics) == 0 {
+		return v
+	}
+	why := v.reason
+	if v.kind == verdictWrite {
+		why = v.values.Detail
+	}
+	summary := "Removed " + strings.Join(names, " and ") + " computed from earlier files"
+	if why != "" {
+		summary += " (no value from the current ones: " + why + ")"
+	}
+	v.removal = &removal{summary: summary, metrics: metrics}
+	return v
+}
+
+// withRevision is the verdict recorded with revisionID, the model's revision it holds for: the
+// one the job wrote with the verdict's values or removals, or wrote from the revision the verdict
+// was made on.
+func (v Verdict) withRevision(revisionID uuid.UUID) Verdict {
+	v.revisionID = revisionID
+	return v
 }
 
 // summaryKey is how the run's summary counts a verdict: by kind, and by reason when it has one.
