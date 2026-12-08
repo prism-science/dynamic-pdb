@@ -49,3 +49,20 @@ When The Dynamic PDB computes a MolProbity score or a clashscore itself, it uses
 - **Clashscore:** serious atomic overlaps (0.4 Å or more) per 1,000 atoms, hydrogens included, found by Probe after Reduce rebuilds every hydrogen. Hydrogens sit at electron-cloud positions for X-ray, electron and cryo-EM data, and at nuclear positions for neutron data. A deposited model keeps the clashscore of its wwPDB validation report.
 - **MolProbity score:** The Dynamic PDB's definition; the wwPDB validation dictionary has no item for it. It is mmtbx's formula of three values the same run computes: 0.426 · ln(1 + clashscore) + 0.33 · ln(1 + max(0, rotamer outliers % − 1)) + 0.25 · ln(1 + max(0, Ramachandran not-favoured % − 2)) + 0.5. Lower is better. The formula uses the run's own clashscore, on deposited models too.
 - **Ensembles:** each member is scored on its own, and the model's clashscore and MolProbity score are the means over its members with equal weights. The run's report file lists every member's values by PDB model number, with their standard deviation, minimum and maximum. Do not rank an Ensemble's mean against a single model's value.
+
+### Whole-model RSCC
+
+The `rscc` metric that The Dynamic PDB computes for an X-ray model is its whole-model real-space correlation coefficient, CC_mask ([Afonine et al. 2018](https://doi.org/10.1107/S2059798318009324)). CC_mask is the correlation between two maps over the grid points inside a mask around the model's atoms:
+
+- **The model's 2mFo-DFc map**, from the model's own Fmodel: its coordinates, the entry's deposited structure factors, bulk solvent and scaling. The phases come from the model itself. Missing reflections are filled with DFc and the map is isotropized, as mmtbx does by default for this map.
+- **The model's calculated (Fc) map**, from its atoms at the resolution of the data.
+
+The value covers:
+
+- every non-hydrogen atom, waters and ligands included;
+- every alternate conformer (altloc), each atom weighted by its own occupancy;
+- every member of an Ensemble. The members are scored together as one model, with one Fmodel and one calculated map from all of them. The value is not an average of per-member values.
+
+Every value comes from one pinned version of cctbx (mmtbx), 2026.10. The metric names the program and its version and links the run that computed it. The run records the command, settings, input files and full report, including the Fmodel R-work and R-free.
+
+> **This is not `_refine.pdbx_density_correlation`.** That PDBx/mmCIF item correlates densities sampled at each atom, within 2.5 Å of its centre, rather than over a mask. The two numbers are not interchangeable. An `rscc` metric that links no run came with the model from its source and may follow another definition.
