@@ -12,6 +12,7 @@ import (
 	"dynamic-pdb/backend/cmd/coordinate-index-job/jobs"
 	"dynamic-pdb/backend/internal/db"
 	"dynamic-pdb/backend/internal/integrations/s3"
+	internaljobs "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/services/cdn"
 )
 
@@ -55,7 +56,15 @@ func execute() error {
 		return fmt.Errorf("create artifact store: %w", err)
 	}
 
-	job, err := jobs.NewCoordinateIndexJob(jobs.NewDatabaseQueue(database), files, cfg.CoordinateIndex, slog.Default())
+	options := []jobs.Option{}
+	if cfg.CoordinateIndex.MemberCounts {
+		writer, err := internaljobs.NewMemberCountWriter(database, slog.Default(), cfg.CoordinateIndex.MemberCountsRate)
+		if err != nil {
+			return fmt.Errorf("create member count writer: %w", err)
+		}
+		options = append(options, jobs.WithMemberCounts(writer))
+	}
+	job, err := jobs.NewCoordinateIndexJob(jobs.NewDatabaseQueue(database), files, cfg.CoordinateIndex, slog.Default(), options...)
 	if err != nil {
 		return fmt.Errorf("create coordinate index job: %w", err)
 	}

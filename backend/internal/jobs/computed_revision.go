@@ -112,6 +112,8 @@ type ComputedMetadataField string
 const (
 	// ComputedMetadataAltLocFraction is metadata.altloc_fraction: a float64 between 0 and 1.
 	ComputedMetadataAltLocFraction ComputedMetadataField = "altloc_fraction"
+	// ComputedMetadataMemberCount is metadata.member_count: an int, 2 or more, on an Ensemble only.
+	ComputedMetadataMemberCount ComputedMetadataField = "member_count"
 )
 
 // ComputedMetadataValue sets one metadata field.
@@ -806,6 +808,14 @@ func (field ComputedMetadataField) checkValue(value any) error {
 			return fmt.Errorf("%v is not a finite number", fraction)
 		}
 		return nil
+	case ComputedMetadataMemberCount:
+		if value == nil {
+			return nil
+		}
+		if _, ok := value.(int); !ok {
+			return fmt.Errorf("is a %T, not an int", value)
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown computed metadata field: %s", field)
 	}
@@ -819,6 +829,11 @@ func (field ComputedMetadataField) current(metadata models.ModelMetadata) any {
 			return nil
 		}
 		return *metadata.AltLocFraction
+	case ComputedMetadataMemberCount:
+		if metadata.MemberCount == nil {
+			return nil
+		}
+		return *metadata.MemberCount
 	default:
 		panic(fmt.Sprintf("unknown computed metadata field: %s", field))
 	}
@@ -833,6 +848,12 @@ func (field ComputedMetadataField) apply(metadata *models.ModelMetadata, value a
 			return
 		}
 		metadata.AltLocFraction = new(value.(float64))
+	case ComputedMetadataMemberCount:
+		if value == nil {
+			metadata.MemberCount = nil
+			return
+		}
+		metadata.MemberCount = new(value.(int))
 	default:
 		panic(fmt.Sprintf("unknown computed metadata field: %s", field))
 	}

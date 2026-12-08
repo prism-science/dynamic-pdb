@@ -79,12 +79,9 @@ type instanceFacts struct {
 // coordinateTally reduces coordinate rows to counts as they arrive, with every
 // set bounded, so a large or hostile coordinate block never has to be held.
 type coordinateTally struct {
-	atomCount int
-	// modelCount is how many coordinate models the file lists.
-	modelCount int
+	atomCount  int
 	residues   map[residueKey]struct{}
 	chains     map[string]struct{}
-	positions  map[residueKey]map[string]float64
 	hetero     map[compoundInstance]instanceAtoms
 	declared   map[compoundInstance]int
 	lastHetero compoundInstance
@@ -95,11 +92,10 @@ type coordinateTally struct {
 
 func newCoordinateTally() *coordinateTally {
 	return &coordinateTally{
-		residues:  map[residueKey]struct{}{},
-		chains:    map[string]struct{}{},
-		positions: map[residueKey]map[string]float64{},
-		hetero:    map[compoundInstance]instanceAtoms{},
-		declared:  map[compoundInstance]int{},
+		residues: map[residueKey]struct{}{},
+		chains:   map[string]struct{}{},
+		hetero:   map[compoundInstance]instanceAtoms{},
+		declared: map[compoundInstance]int{},
 	}
 }
 
@@ -140,9 +136,8 @@ func (t *coordinateTally) declare(instance compoundInstance, count int) {
 	t.declared[instance] = count
 }
 
-// addResidue records one polymer atom. altID is empty without an alternate
-// location; occupancy is only read when there is one.
-func (t *coordinateTally) addResidue(chain string, residue residueKey, altID string, occupancy func() float64) {
+// addResidue records one polymer atom.
+func (t *coordinateTally) addResidue(chain string, residue residueKey) {
 	if t.overflow != "" {
 		return
 	}
@@ -162,18 +157,6 @@ func (t *coordinateTally) addResidue(chain string, residue residueKey, altID str
 			t.chains[chain] = struct{}{}
 		}
 	}
-	if altID == "" {
-		return
-	}
-	byAltID := t.positions[residue]
-	if byAltID == nil {
-		byAltID = map[string]float64{}
-		t.positions[residue] = byAltID
-	}
-	if _, seen := byAltID[altID]; !seen && len(byAltID) >= maxAltPositionsPerResidue {
-		return
-	}
-	byAltID[altID] = max(byAltID[altID], occupancy())
 }
 
 // instanceFacts returns, per instance, the number of distinct atoms (1 or 2

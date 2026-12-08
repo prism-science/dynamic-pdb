@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
 
+	internaljobs "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/modelfiles"
 	"dynamic-pdb/backend/internal/models"
 	"dynamic-pdb/lib/cif"
@@ -60,6 +62,10 @@ type Queue interface {
 	// RequeueForConformersAfter sends the done sets in the next page after an artifact id whose
 	// conformer counts are missing or from another version back to pending as fill rows.
 	RequeueForConformersAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
+	// RequeueForMemberCountsAfter sends the done sets in the next page after an artifact id that were
+	// read before a reader version without a member count, and whose file is the primary file of an
+	// active Ensemble revision without member_count, back to pending as fill rows.
+	RequeueForMemberCountsAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
 	// DepositedFileOf returns the deposited mmCIF of the entry of a model file's models, nil when
 	// there is none to map residue numbering through.
 	DepositedFileOf(ctx context.Context, artifactID uuid.UUID) (*models.DepositedFile, error)
@@ -112,6 +118,21 @@ type Config struct {
 	// without it the reads would store no counts and the fill would queue the files forever. Off
 	// once a run requeues none.
 	ResidueFill bool `mapstructure:"residue_fill"`
+	// MemberCounts gives each active Ensemble revision without member_count, whose primary file's
+	// set has one, a new revision with it (internaljobs.MemberCountWriter): up to MemberCountsPerRun a
+	// run, at most MemberCountsRate a second, before the run reads files. Each read stores its file's
+	// member count whatever this says. Off, no revision is written.
+	MemberCounts bool `mapstructure:"member_counts"`
+	// MemberCountsPerRun caps the revisions one run writes.
+	MemberCountsPerRun int `mapstructure:"member_counts_per_run"`
+	// MemberCountsRate caps the revisions written a second.
+	MemberCountsRate float64 `mapstructure:"member_counts_rate"`
+	// MemberCountFill turns on the paced member-count fill: done sets read before
+	// cif.CoordinateIndexVersion without a member count, whose file is the primary file of an active
+	// Ensemble revision without member_count, go back to pending as fill rows, so their files are
+	// read again. Like Fill, a run adds nothing while fill rows are pending. Off once a run requeues
+	// none.
+	MemberCountFill bool `mapstructure:"member_count_fill"`
 }
 
 func (c Config) validate() error {
@@ -128,8 +149,29 @@ func (c Config) validate() error {
 		return errors.New("fill_batch_size must be positive")
 	case c.ResidueFill && !c.ResidueCounts:
 		return errors.New("residue_fill needs residue_counts")
+	case c.MemberCounts && c.MemberCountsPerRun <= 0:
+		return errors.New("member_counts_per_run must be positive")
+	case c.MemberCounts && (!(c.MemberCountsRate > 0) || math.IsInf(c.MemberCountsRate, 0)):
+		return errors.New("member_counts_rate must be a positive number")
 	}
 	return nil
+}
+
+// MemberCountWriter writes member_count revisions (internaljobs.MemberCountWriter).
+type MemberCountWriter interface {
+	// Write writes up to limit revisions and reports what it did.
+	Write(ctx context.Context, limit int) (internaljobs.MemberCountReport, error)
+}
+
+// Option configures a CoordinateIndexJob.
+type Option func(*CoordinateIndexJob)
+
+// WithMemberCounts gives the job the writer of member_count revisions; Config.MemberCounts needs
+// it.
+func WithMemberCounts(writer MemberCountWriter) Option {
+	return func(job *CoordinateIndexJob) {
+		job.memberCountWriter = writer
+	}
 }
 
 // CoordinateIndexJob reads every model file with a pending set and stores its chains
@@ -144,16 +186,24 @@ type CoordinateIndexJob struct {
 	sleep  func(ctx context.Context, pause time.Duration) error
 	// mappings caches the deposited mmCIFs' residue mappings read this run, by deposited file.
 	mappings *residueMappings
+	// memberCountWriter writes member_count revisions; set when Config.MemberCounts is on.
+	memberCountWriter MemberCountWriter
 }
 
-func NewCoordinateIndexJob(queue Queue, files modelfiles.StoredFiles, cfg Config, logger *slog.Logger) (*CoordinateIndexJob, error) {
+func NewCoordinateIndexJob(
+	queue Queue,
+	files modelfiles.StoredFiles,
+	cfg Config,
+	logger *slog.Logger,
+	options ...Option,
+) (*CoordinateIndexJob, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("coordinate index job config: %w", err)
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &CoordinateIndexJob{
+	job := &CoordinateIndexJob{
 		queue:    queue,
 		files:    files,
 		cfg:      cfg,
@@ -161,7 +211,14 @@ func NewCoordinateIndexJob(queue Queue, files modelfiles.StoredFiles, cfg Config
 		now:      func() time.Time { return time.Now().UTC() },
 		sleep:    sleepContext,
 		mappings: newResidueMappings(),
-	}, nil
+	}
+	for _, option := range options {
+		option(job)
+	}
+	if cfg.MemberCounts && job.memberCountWriter == nil {
+		return nil, errors.New("coordinate index job config: member_counts needs a member count writer")
+	}
+	return job, nil
 }
 
 // sleepContext waits for pause, or returns the context's error if it ends first.
@@ -236,6 +293,13 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 			return fmt.Errorf("queue model files for conformer counts: %w", err)
 		}
 	}
+	memberCountFill, memberCountFillWaiting := int64(0), false
+	if j.cfg.MemberCountFill {
+		memberCountFill, memberCountFillWaiting, err = j.memberCountFill(ctx)
+		if err != nil {
+			return fmt.Errorf("queue model files for member counts: %w", err)
+		}
+	}
 	j.logger.Info("coordinate index job started",
 		"recent_sets_added", recent,
 		"new_entry_sets_requeued", requeued,
@@ -245,19 +309,29 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 		"fill_waiting_for_pending", fillWaiting,
 		"residue_counts", j.cfg.ResidueCounts,
 		"residue_fill_sets_requeued", residueFill,
-		"residue_fill_waiting_for_pending", residueFillWaiting)
+		"residue_fill_waiting_for_pending", residueFillWaiting,
+		"member_count_fill_sets_requeued", memberCountFill,
+		"member_count_fill_waiting_for_pending", memberCountFillWaiting)
+	// Before the reads, so the writes have their time however many files are due; the files read
+	// this run give their counts to the next one. The writes spend the run's claim window
+	// (ClaimFor), at most MemberCountsPerRun / MemberCountsRate seconds of it. A failed write keeps
+	// no file from being read: the run reads, then fails with the write's error.
+	var memberCountErr error
+	if j.cfg.MemberCounts {
+		memberCountErr = j.writeMemberCounts(ctx)
+	}
 	summary := runSummary{outcomes: map[outcome]int{}}
 	for (j.cfg.MaxFilesPerRun == 0 || summary.files < j.cfg.MaxFilesPerRun) && j.now().Before(claimUntil) {
 		claims, err := j.queue.ClaimDue(ctx, j.now(), 1, j.cfg.FileTimeout+leaseMargin, maxAttempts)
 		if err != nil {
-			return fmt.Errorf("claim a due model file: %w", err)
+			return errors.Join(memberCountErr, fmt.Errorf("claim a due model file: %w", err))
 		}
 		if len(claims) == 0 {
 			break
 		}
 		result, err := j.readClaim(ctx, claims[0])
 		if err != nil {
-			return fmt.Errorf("read model file of artifact %s: %w", claims[0].ArtifactID, err)
+			return errors.Join(memberCountErr, fmt.Errorf("read model file of artifact %s: %w", claims[0].ArtifactID, err))
 		}
 		summary.files++
 		summary.outcomes[result]++
@@ -272,9 +346,9 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 		"failed", summary.outcomes[outcomeFailed],
 		"duration", j.now().Sub(started).String())
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("coordinate index run stopped: %w", err)
+		return errors.Join(memberCountErr, fmt.Errorf("coordinate index run stopped: %w", err))
 	}
-	return nil
+	return memberCountErr
 }
 
 // fill gives a pending fill set to every model file that has none, and returns how many it added.
@@ -322,6 +396,42 @@ func (j *CoordinateIndexJob) fill(ctx context.Context) (int64, bool, error) {
 // the page took, as fill does. Each page commits on its own. A set whose read with counts fails is
 // marked failed; its chains stay, and a later run of this fill leaves it alone.
 func (j *CoordinateIndexJob) residueFill(ctx context.Context) (int64, bool, error) {
+	return j.requeueFill(ctx, cif.ResidueCountVersion, j.queue.RequeueForConformersAfter)
+}
+
+// memberCountFill sends every done set read before cif.CoordinateIndexVersion without a member
+// count, whose file is the primary file of an active Ensemble revision without member_count, back
+// to pending as a fill row, and returns how many it sent; paced and waiting as residueFill. Only
+// these files are read again: NMR Deposited files with several models get their count on their next
+// read for another reason.
+func (j *CoordinateIndexJob) memberCountFill(ctx context.Context) (int64, bool, error) {
+	return j.requeueFill(ctx, cif.CoordinateIndexVersion, j.queue.RequeueForMemberCountsAfter)
+}
+
+// writeMemberCounts gives up to MemberCountsPerRun active Ensemble revisions the member count of
+// their file, and logs what it did.
+func (j *CoordinateIndexJob) writeMemberCounts(ctx context.Context) error {
+	started := j.now()
+	report, err := j.memberCountWriter.Write(ctx, j.cfg.MemberCountsPerRun)
+	attributes := []any{"listed", report.Listed}
+	for _, outcome := range internaljobs.MemberCountOutcomes {
+		attributes = append(attributes, string(outcome), report.Outcomes[outcome])
+	}
+	attributes = append(attributes, "per_run", j.cfg.MemberCountsPerRun, "duration", j.now().Sub(started).String())
+	if err != nil {
+		j.logger.Error("member counts stopped", append(attributes, "err", err)...)
+		return fmt.Errorf("write member counts: %w", err)
+	}
+	j.logger.Info("member counts written", attributes...)
+	return nil
+}
+
+// requeuePage is one page of a requeueing fill (Queue.RequeueForConformersAfter,
+// Queue.RequeueForMemberCountsAfter).
+type requeuePage func(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
+
+// requeueFill walks the sets with requeue, as residueFill describes.
+func (j *CoordinateIndexJob) requeueFill(ctx context.Context, version string, requeue requeuePage) (int64, bool, error) {
 	waiting, err := j.queue.HasPendingFill(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("check pending fill sets: %w", err)
@@ -334,7 +444,7 @@ func (j *CoordinateIndexJob) residueFill(ctx context.Context) (int64, bool, erro
 	after := uuid.Nil
 	for {
 		pageStarted := j.now()
-		page, err := j.queue.RequeueForConformersAfter(ctx, after, j.cfg.FillBatchSize, cif.ResidueCountVersion, pageStarted)
+		page, err := requeue(ctx, after, j.cfg.FillBatchSize, version, pageStarted)
 		if err != nil {
 			return requeued, false, fmt.Errorf("page after artifact %s: %w", after, err)
 		}

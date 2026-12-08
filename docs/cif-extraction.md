@@ -14,6 +14,7 @@ ligand rule with the same reference lists (generated from the JSON files, see
 | `modeled_residues` | Distinct residues (chain, number, insertion code) of `ATOM` records. |
 | `unique_protein_chains` | Distinct chains of `ATOM` records: polymer chain copies of the first model, DNA and RNA included (schema amendment of 17 Nov). |
 | `altloc_fraction` | Polymer residues of the first model with a conformer count of 2 or more, divided by those residues: one rule with the coordinate index's `conformer_count`. Polymer residues are `ATOM` rows and `HETATM` rows inside a chain (mmCIF: with a `label_seq_id`; PDB: between `ATOM` residues of the chain, or named in its `SEQRES` before its `TER`). A residue is label chain + label number + residue type (author chain + number + insertion code + type without label numbering), so two residue types at one position are two residues. Its conformer count is the number of altloc letters whose highest heavy-atom occupancy is >= 0.1, minimum 1; letters only on hydrogens (element H or D, or a name starting with H or D) never count. Residues are counted, not atoms. Reported whenever polymer residues were counted, also for a polymer written only as `HETATM` (an all-MSE chain, with no `ATOM` residues); a file with `ATOM` residues but none counted reports 0. The website preview counts the same way (`website/src/lib/parse/conformers.ts`, checked by the parity golden). |
+| `member_count` | How many whole-model states the coordinates hold (`cif.Members`, one rule with the coordinate index): with 2 or more model frames that hold a coordinate row, one per frame (in a PDB-format file with `MODEL` records only the `MODEL` blocks are frames; records outside them open none); with one frame, one per alternate location letter found on a heavy atom of every polymer residue, at any occupancy (a residue whose rows come with and without `label_seq_id` counts once) (an ensemble of N letters gives each about 1/N, below the conformer floor once N passes 10). Left out when there are fewer than 2, when a residue has more than 16 letters or a polymer row could not be read (either may hide a letter), and when the read may have missed coordinates: an mmCIF head gives it only when the whole `_atom_site` loop lies inside the head, a PDB-format head never does, and the website preview leaves it out of any file longer than its 4 MiB read. The CLI and the website send it only for an Ensemble; the coordinate-index job gives Ensembles uploaded without it their count (deploy/README.md, "Member counts"). |
 | `ligands`, `cofactors` | The ligand rule below. |
 | `compound_sources` | The decision record: the rule that placed each compound, including the ones left out (see "Decision record"). |
 | `glycans` | One record per branched entity (a glycan): its sugars and its WURCS descriptors. |
@@ -106,7 +107,8 @@ which come before the coordinates. When only the head of a file is read, a
 partial last line is dropped, and unless an `ENDMDL`, `CONECT`, `MASTER` or `END`
 record shows that the coordinates ended, `atom_count`, `modeled_residues`,
 `unique_protein_chains` and `altloc_fraction` are left out (with a warning),
-exactly as for mmCIF. The number of atoms of a `HET` compound comes from its
+exactly as for mmCIF. `member_count` counts every `MODEL` block's frame and is left out
+of any head, even one that shows an `ENDMDL`: nothing in a head says no `MODEL` follows. The number of atoms of a `HET` compound comes from its
 `HET` record when that has one; a compound whose atoms were cut off by the read
 limit is not called single-atom, it is flagged with the reason "atom count
 unknown" (the same applies to mmCIF).
@@ -453,9 +455,11 @@ left out), glycans and counts, for mmCIF and PDB-format files. The preview sends
 the flags as `extensions.compound_review` on the model metadata, like the CLI;
 it does not send the decision record or the glycans yet.
 
-The preview reads the first 4 MiB of a file, like the CLI, but does not know when
-it was cut: it applies what it read, where the Go parser skips a rule whose
-category may have been cut off. Otherwise it reads a file as the Go parser does:
+The preview reads the first 4 MiB of a file, like the CLI. It is told only
+whether the file was longer: then it leaves out `member_count`, mmCIF included, where the Go
+parser keeps it when the whole `_atom_site` loop is in the head. Otherwise it
+applies what it read, where the Go parser skips a rule whose category may have
+been cut off. Otherwise it reads a file as the Go parser does:
 only the first data block, single-row categories as tokens (indented tags and
 `#` comments allowed; a file with one connection writes `_struct_conn` that
 way, as 6TQP does), and compounds sorted even when the file has no
@@ -464,7 +468,7 @@ coordinates. Its CCD type switch is checked against the Go parser's by
 
 ## CLI upload
 
-The CLI uploads `ligands` and `cofactors` for coordinate files. It reads the first 4 MiB of the file and parses it **once per artifact**: the parsed fields are cached on the uploader, so the ten or so manifest fields of one artifact cost one parse. When the file is longer, the truncation-aware parser is used, so atom counts, residue counts and altloc fraction are left out instead of being undercounted (for PDB files too). As with `ligands`, an empty list is not uploaded: a missing `cofactors` field means none were found (or the coordinates were cut off), while `POST /v1/artifacts/{id}/extract` reports `[]` when the coordinates were read in full and held none.
+The CLI uploads `ligands` and `cofactors` for coordinate files. It reads the first 4 MiB of the file and parses it **once per artifact**: the parsed fields are cached on the uploader, so the ten or so manifest fields of one artifact cost one parse. When the file is longer, the truncation-aware parser is used, so atom counts, residue counts, altloc fraction and member count are left out instead of being undercounted (for PDB files too). As with `ligands`, an empty list is not uploaded: a missing `cofactors` field means none were found (or the coordinates were cut off), while `POST /v1/artifacts/{id}/extract` reports `[]` when the coordinates were read in full and held none.
 
 Scalar fields read from a data-folder file (for example R-free from `models/5amf_model.cif`) are streamed with `cif.ScalarValueFromReader`; the file is never loaded whole.
 

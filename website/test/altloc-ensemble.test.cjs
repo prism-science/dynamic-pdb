@@ -156,10 +156,22 @@ test("should send only altloc ensembles through the frames", () => {
   const qfit = { model_type: "Multiconformer", altloc_fraction: 0.8 };
 
   // when
-  const members = [altlocEnsemble, multiModel, uncounted, qfit].map(altlocEnsembleMembers);
+  const members = [altlocEnsemble, multiModel, uncounted, qfit].map((metadata) => altlocEnsembleMembers(metadata, "mmcif"));
 
   // then
   assert.deepEqual(members, [6, null, null, null]);
+});
+
+test("should keep the file of an ensemble when its coordinates are not mmcif", () => {
+  // given: a multi-MODEL PDB ensemble whose stored altloc_fraction is above 0; the frames are made
+  // from mmCIF only, so this file would show nothing.
+  const pdbEnsemble = { model_type: "Ensemble", member_count: 67, altloc_fraction: 0.02 };
+
+  // when
+  const members = [altlocEnsembleMembers(pdbEnsemble, "pdb"), altlocEnsembleMembers(pdbEnsemble, null)];
+
+  // then
+  assert.deepEqual(members, [null, null]);
 });
 
 // These two pin what the frames rely on inside the vendored viewer, so a submodule bump that
