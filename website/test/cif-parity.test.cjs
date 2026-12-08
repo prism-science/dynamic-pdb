@@ -60,6 +60,9 @@ for (const [name, expected] of Object.entries(golden)) {
     // One rule for conformer_count and altloc_fraction (researchers, 17 Nov, Q1): the preview counts
     // conformers as lib/cif does, so the fraction is the same number.
     assert.equal(facts.metadata.altloc_fraction ?? 0, expected.altloc_fraction);
+    // member_count: one member rule (lib/cif's fileMembers): model frames, else the altloc letters
+    // on every polymer residue at any occupancy.
+    assert.equal(facts.metadata.member_count, expected.member_count);
     // The header values the server returns for an uploaded mmCIF. The server
     // gives the method as the file writes it; the form shows it canonical.
     if (expected.header) {

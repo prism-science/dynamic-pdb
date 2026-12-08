@@ -102,6 +102,10 @@ coordinate_index:
   # residueFill: false (the fill needs counts); stored counts stay. See deploy/README.md,
   # "Conformer counts".
   residue_counts: true
+  # Each active Ensemble revision without member_count gets the member count its primary file's
+  # read found, as a new revision (#237). Merged dark: off until its switch-on PR. See
+  # deploy/README.md, "Member counts".
+  member_counts: false
 model_search:
   # Search filters, the capped total and the entry and review warnings on GET /v1/models (S1) are
   # on. Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_FILTERS_ENABLED=false. count_cap and

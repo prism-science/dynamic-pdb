@@ -219,6 +219,11 @@ func (u *Uploader) prepareModel(
 	if strings.TrimSpace(model.ModelType) != "" {
 		metadata["model_type"] = strings.TrimSpace(model.ModelType)
 	}
+	// A file's whole-model states are members only of an Ensemble; the API refuses member_count on
+	// any other type, as the website upload drops it.
+	if metadata["model_type"] != manifest.ModelTypeEnsemble {
+		delete(metadata, "member_count")
+	}
 	if strings.TrimSpace(model.Purpose) != "" {
 		metadata["purpose"] = strings.TrimSpace(model.Purpose)
 	}

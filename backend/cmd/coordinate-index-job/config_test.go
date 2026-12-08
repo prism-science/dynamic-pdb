@@ -43,6 +43,10 @@ cdn:
 	assert.False(t, cfg.CoordinateIndex.ArchiveFiles)
 	assert.False(t, cfg.CoordinateIndex.ResidueCounts)
 	assert.False(t, cfg.CoordinateIndex.ResidueFill)
+	assert.False(t, cfg.CoordinateIndex.MemberCounts)
+	assert.Equal(t, 500, cfg.CoordinateIndex.MemberCountsPerRun)
+	assert.InDelta(t, 5.0, cfg.CoordinateIndex.MemberCountsRate, 0)
+	assert.False(t, cfg.CoordinateIndex.MemberCountFill)
 	assert.Equal(t, "localhost", cfg.DB.Host)
 }
 
@@ -133,6 +137,47 @@ func Test_should_turn_archive_files_on_in_dev_and_production_only_when_the_repos
 			require.NoError(t, err)
 			assert.Equal(t, want, cfg.CoordinateIndex.ArchiveFiles)
 			assert.False(t, cfg.CoordinateIndex.Fill, "the fill is turned on in deploy/values.yaml only")
+		})
+	}
+}
+
+func Test_should_read_the_member_count_switches_from_the_section_and_the_environment_when_both_set_them(t *testing.T) {
+	// given: the section turns member counts on and paces them; the CronJob's environment turns
+	// their fill on.
+	writeTestConfig(t, `
+db:
+  host: localhost
+coordinate_index:
+  member_counts: true
+  member_counts_per_run: 50
+  member_counts_rate: 2.5
+`)
+	t.Setenv("DYNAMIC_PDB_COORDINATE_INDEX_MEMBER_COUNT_FILL", "true")
+
+	// when
+	cfg, err := readConfig("test")
+
+	// then
+	require.NoError(t, err)
+	assert.True(t, cfg.CoordinateIndex.MemberCounts)
+	assert.Equal(t, 50, cfg.CoordinateIndex.MemberCountsPerRun)
+	assert.InDelta(t, 2.5, cfg.CoordinateIndex.MemberCountsRate, 0)
+	assert.True(t, cfg.CoordinateIndex.MemberCountFill)
+}
+
+func Test_should_write_no_member_counts_in_any_environment_when_the_repository_configs_are_read(t *testing.T) {
+	for _, env := range []string{"local", "dev", "production"} {
+		t.Run(env, func(t *testing.T) {
+			// given
+			t.Chdir("../..")
+
+			// when
+			cfg, err := readConfig(env)
+
+			// then: merged dark; each environment switches them on in its own PR.
+			require.NoError(t, err)
+			assert.False(t, cfg.CoordinateIndex.MemberCounts)
+			assert.False(t, cfg.CoordinateIndex.MemberCountFill, "the member-count fill is turned on in deploy/values.yaml only")
 		})
 	}
 }

@@ -50,12 +50,14 @@ type parityCompound struct {
 }
 
 type parityEntry struct {
-	AtomCount           int              `json:"atom_count"`
-	ModeledResidues     int              `json:"modeled_residues"`
-	UniqueProteinChains int              `json:"unique_protein_chains"`
-	AltlocFraction      float64          `json:"altloc_fraction"`
-	Compounds           []parityCompound `json:"compounds"`
-	Glycans             []Glycan         `json:"glycans,omitempty"`
+	AtomCount           int     `json:"atom_count"`
+	ModeledResidues     int     `json:"modeled_residues"`
+	UniqueProteinChains int     `json:"unique_protein_chains"`
+	AltlocFraction      float64 `json:"altloc_fraction"`
+	// MemberCount is set where extraction gives member_count (fields.go: with modeled residues).
+	MemberCount *int             `json:"member_count,omitempty"`
+	Compounds   []parityCompound `json:"compounds"`
+	Glycans     []Glycan         `json:"glycans,omitempty"`
 	// Header is read from mmCIF only: a PDB-format file's header stays the preview's.
 	Header *Header `json:"header,omitempty"`
 }
@@ -80,6 +82,9 @@ func parityExtraction(t *testing.T, name string) Result {
 		result.Atoms.ModeledResidues, _ = extraction.Fields["modeled_residues"].(int)
 		result.Atoms.ProteinChains, _ = extraction.Fields["unique_protein_chains"].(int)
 		result.Atoms.AltlocFraction, _ = extraction.Fields["altloc_fraction"].(float64)
+		if members, ok := extraction.Fields["member_count"].(int); ok {
+			result.Atoms.MemberCount = &members
+		}
 	}
 	reviews := map[string]ReviewItem{}
 	for _, item := range extraction.Review {
@@ -112,6 +117,9 @@ func parityGolden(t *testing.T) map[string]parityEntry {
 			entry.ModeledResidues = result.Atoms.ModeledResidues
 			entry.UniqueProteinChains = result.Atoms.ProteinChains
 			entry.AltlocFraction = result.Atoms.AltlocFraction
+			if result.Atoms.ModeledResidues > 0 {
+				entry.MemberCount = result.Atoms.MemberCount
+			}
 		}
 		for _, group := range []struct {
 			list      string

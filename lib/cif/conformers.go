@@ -119,6 +119,9 @@ type conformerResidue struct {
 	occupancy     map[string]float64
 	author        *authorResidue
 	authorOfLabel string
+	// letterOrder holds, for each letter in occupancy, when the first model first gave it: lower is
+	// earlier in the file (Members.Letters). Residues merged by a mapping do not have it.
+	letterOrder map[string]int
 }
 
 // authorResidue is a residue's author numbering and type, as a PDB-format file writes them.
@@ -147,6 +150,8 @@ type conformerAccumulator struct {
 	lettersDropped int
 	// overflow is set once the residues ran past maxIndexedResidues.
 	overflow bool
+	// keptLetters counts the letters kept so far, over every residue: the next letterOrder.
+	keptLetters int
 }
 
 func newConformerAccumulator() *conformerAccumulator {
@@ -187,6 +192,7 @@ func (a *conformerAccumulator) addAtom(atom polymerAtom) {
 	}
 	if residue.occupancy == nil {
 		residue.occupancy = map[string]float64{}
+		residue.letterOrder = map[string]int{}
 	}
 	highest, seenLetter := residue.occupancy[atom.altID]
 	if !seenLetter && len(residue.occupancy) >= maxAltPositionsPerResidue {
@@ -196,7 +202,12 @@ func (a *conformerAccumulator) addAtom(atom polymerAtom) {
 	occupancy := parseOccupancy(atom.occupancy)
 	// Assigning to a string key replaces the stored key too, so every assignment clones it: the
 	// row's strings share memory with the line or buffer they were read from.
-	if !seenLetter || occupancy > highest {
+	if !seenLetter {
+		letter := strings.Clone(atom.altID)
+		residue.occupancy[letter] = occupancy
+		residue.letterOrder[letter] = a.keptLetters
+		a.keptLetters++
+	} else if occupancy > highest {
 		residue.occupancy[strings.Clone(atom.altID)] = occupancy
 	}
 }

@@ -25,7 +25,8 @@ func PDBFields(text string) (map[string]any, error) {
 // Only the first model is counted, as for mmCIF. Set truncated when text is only the head of a larger
 // file: a line cut off at the end is dropped, and when the coordinates were not
 // seen to end (no ENDMDL, CONECT, MASTER or END record) the counts that need all
-// of them are omitted.
+// of them are omitted. member_count needs every model, so a truncated read never
+// gives it.
 // The read stops after TimeBudget, see ExtractText.
 func PDBExtraction(text string, truncated bool) (Extraction, error) {
 	ctx, cancel := withTimeBudget(context.Background())
@@ -58,6 +59,8 @@ func pdbExtraction(ctx context.Context, text string, truncated bool, reference *
 	// altloc_fraction: the same counting as conformer_count.
 	conformers := newConformerAccumulator()
 	polymer := newPDBIndexReader([]polymerAtomSink{conformers}, &notes)
+	// Every model's frame counts toward member_count, though only the first model is read.
+	frames := pdbModelFrames{}
 	modelStarted := false
 	firstModelDone := false
 	coordinatesEnded := false
@@ -106,11 +109,12 @@ func pdbExtraction(ctx context.Context, text string, truncated bool, reference *
 				firstModelDone = true
 			}
 			modelStarted = true
-			tally.modelCount++
+			frames.model()
 			continue
 		case "ENDMDL":
 			firstModelDone = true
 			coordinatesEnded = true
+			frames.endModel()
 			continue
 		case "CONECT", "MASTER", "END":
 			coordinatesEnded = true
@@ -120,6 +124,7 @@ func pdbExtraction(ctx context.Context, text string, truncated bool, reference *
 			// Every other record (CRYST1, HELIX, ...) carries nothing we read.
 			continue
 		}
+		frames.coordinate()
 		if firstModelDone {
 			continue
 		}
@@ -148,11 +153,10 @@ func pdbExtraction(ctx context.Context, text string, truncated bool, reference *
 		}
 		chain := slice(line, 21, 22)
 		residue := residueKey{chain: chain, seq: slice(line, 22, 26), insCode: slice(line, 26, 27)}
-		tally.addResidue(chain, residue, slice(line, 16, 17), func() float64 {
-			return parseOccupancy(slice(line, 54, 60))
-		})
+		tally.addResidue(chain, residue)
 	}
 	polymer.endModel()
+	frames.end()
 	coordinatesRead := (!truncated || coordinatesEnded) && check.err == nil
 	instances := tally.instanceFacts(coordinatesRead)
 	for instance, facts := range instances {
@@ -176,8 +180,10 @@ func pdbExtraction(ctx context.Context, text string, truncated bool, reference *
 		if fraction, counted := conformers.counts(false, nil).AltlocFraction(); counted {
 			addField(fields, "altloc_fraction", fraction)
 		}
-		if members := wholeModelStates(tally.modelCount, tally); members != nil {
-			addPositiveInt(fields, "member_count", *members)
+		// A head of the file holds only its first frames: an ENDMDL record in it ends the first
+		// model's coordinates but says nothing of how many models follow.
+		if members := fileMembers(frames.count, polymer.firstModelSkipped, conformers); members != nil && !truncated {
+			addPositiveInt(fields, "member_count", members.Count)
 		}
 	default:
 		warnings = append(warnings, "PDB coordinates were cut off by the read limit: atom counts, residue counts and altloc fraction not extracted")

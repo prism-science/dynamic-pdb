@@ -13,8 +13,8 @@ import (
 // CoordinateIndexVersion identifies the rules of ReadCoordinateIndex. The coordinate-index job
 // stores it with every read; bump it when what the index holds changes, so stored reads can be
 // told apart and read again. 1.1.0: a chain whose entity has an _entity_poly.type is a protein
-// chain by that type.
-const CoordinateIndexVersion = "1.1.0"
+// chain by that type. 1.2.0: the index holds the file's ensemble members (Members).
+const CoordinateIndexVersion = "1.2.0"
 
 // ChainLengthSource names where a chain's deposited sequence length was read in the file.
 type ChainLengthSource string
@@ -72,7 +72,10 @@ type CoordinateIndex struct {
 	// Conformers counts the alternate conformations of the first model's polymer residues, residues
 	// without label numbering keyed by author numbering; ConformersMapped recounts with a mapping.
 	Conformers ConformerCounts
-	Warnings   []string
+	// Members is how many whole-model states the file holds (fileMembers); nil for fewer than two.
+	// A residue mapping does not change it.
+	Members  *Members
+	Warnings []string
 
 	conformerTally      *conformerAccumulator
 	multipleModelFrames bool
@@ -149,6 +152,7 @@ func ReadCoordinateIndex(ctx context.Context, source io.Reader, format Structure
 	index := CoordinateIndex{
 		Chains:              chains.indexedChains(read, reference),
 		Conformers:          conformers.counts(read.multipleModelFrames, nil),
+		Members:             fileMembers(read.modelFrames, read.droppedFirstModelRows, conformers),
 		Warnings:            read.warnings,
 		conformerTally:      conformers,
 		multipleModelFrames: read.multipleModelFrames,
@@ -206,7 +210,13 @@ type fileFacts struct {
 	// multipleModelFrames is set when coordinate rows of a model after the first were read,
 	// whatever they hold (polymer, ligands or water).
 	multipleModelFrames bool
-	warnings            []string
+	// modelFrames counts the model frames with a coordinate row of any kind, 0 when the file has
+	// no coordinate rows.
+	modelFrames int
+	// droppedFirstModelRows counts the first model's coordinate rows left out of the polymer
+	// atoms because a chain, residue or compound field is not plain text (fileMembers).
+	droppedFirstModelRows int
+	warnings              []string
 }
 
 // residuePosition is one residue of a chain: author residue number and insertion code.
@@ -323,9 +333,13 @@ type indexAtomSite struct {
 	sinks []polymerAtomSink
 	// firstModel is the pdbx_PDB_model_num of the first row; laterModel is set once a row of
 	// another model was read, whatever it holds.
-	firstModel    string
-	modelSeen     bool
-	laterModel    bool
+	firstModel string
+	modelSeen  bool
+	laterModel bool
+	// lastModel is the pdbx_PDB_model_num of the last row; frame counts the times it changed, so
+	// each run of rows of one model is a frame (frames).
+	lastModel     string
+	frame         int
 	unknownGroups int
 	skipped       int
 	// noGroupColumn is set when the loop has no group_PDB column.
@@ -353,16 +367,29 @@ func newIndexAtomSite(columns []string, sinks []polymerAtomSink) *indexAtomSite 
 	return site
 }
 
+// frames counts the model frames of the rows read so far: runs of rows of one model.
+func (s *indexAtomSite) frames() int {
+	if !s.modelSeen {
+		return 0
+	}
+	return s.frame + 1
+}
+
 func (s *indexAtomSite) add(row []string) {
 	// The first model is the one of the file's first coordinate row, whatever that row holds: a
 	// first model of ligands and water only has no chains.
 	model := cell(row, s.columns.model)
 	if !s.modelSeen {
 		s.firstModel = strings.Clone(model)
+		s.lastModel = s.firstModel
 		s.modelSeen = true
 	}
 	if model != s.firstModel {
 		s.laterModel = true
+	}
+	if model != s.lastModel {
+		s.lastModel = strings.Clone(model)
+		s.frame++
 	}
 	labelSeqID := cell(row, s.columns.labelSeqID)
 	if !s.isPolymerRow(row, labelSeqID != "") {
@@ -591,6 +618,9 @@ func readIndexMMCIF(ctx context.Context, source io.Reader, atoms []polymerAtomSi
 	}
 	if site := categories.atomSite; site != nil {
 		read.multipleModelFrames = site.laterModel
+		read.modelFrames = site.frames()
+		// With one frame every row is the first model's, and with more the count is not used.
+		read.droppedFirstModelRows = site.skipped
 		if site.noGroupColumn {
 			read.warnings = append(read.warnings, noGroupIndexWarning)
 		}
@@ -621,10 +651,9 @@ type pdbIndexReader struct {
 	seqresLengths map[string]int
 	nameCount     int
 	notes         *limitNotes
-	// member counts the models before the current one; memberHasCoordinates is set once the
-	// current one has a coordinate record.
-	member               int
-	memberHasCoordinates bool
+	// frames counts the models before the current one that have a coordinate record; its open
+	// is set once the current one has one.
+	frames pdbModelFrames
 	// Per model: the chains with an ATOM record so far, the chains past their TER record, the
 	// HETATM records waiting for their chain's next ATOM record or its end, and the chain of the
 	// last coordinate record (for a TER record that names none).
@@ -633,8 +662,11 @@ type pdbIndexReader struct {
 	pending       map[string][]pendingAtom
 	pendingCount  int
 	lastChain     string
-	skipped       int
-	overflow      bool
+	// skipped counts the coordinate records left out because a chain, residue or compound field
+	// is not plain text; firstModelSkipped those of them in the first model.
+	skipped           int
+	firstModelSkipped int
+	overflow          bool
 }
 
 func newPDBIndexReader(sinks []polymerAtomSink, notes *limitNotes) *pdbIndexReader {
@@ -684,10 +716,6 @@ func (r *pdbIndexReader) endModel() {
 	for _, chain := range slices.Sorted(maps.Keys(r.pending)) {
 		r.resolve(chain, false)
 	}
-	if r.memberHasCoordinates {
-		r.member++
-		r.memberHasCoordinates = false
-	}
 	r.startModel()
 }
 
@@ -704,10 +732,10 @@ func (r *pdbIndexReader) addTer(line string) {
 
 // addCoordinate reads an ATOM or HETATM record of the current model.
 func (r *pdbIndexReader) addCoordinate(record string, line string) {
-	r.memberHasCoordinates = true
+	r.frames.coordinate()
 	compound := upperSlice(line, 17, 20)
 	atom := polymerAtom{
-		firstModel: r.member == 0,
+		firstModel: r.frames.count == 0,
 		chain:      slice(line, 21, 22),
 		authSeqID:  slice(line, 22, 26),
 		insCode:    slice(line, 26, 27),
@@ -724,6 +752,9 @@ func (r *pdbIndexReader) addCoordinate(record string, line string) {
 	}
 	if atom.authSeqID == "" || !plainCopyText(atom.chain, atom.authSeqID, atom.insCode, atom.compound) {
 		r.skipped++
+		if atom.firstModel {
+			r.firstModelSkipped++
+		}
 		return
 	}
 	switch record {
@@ -794,11 +825,11 @@ func readIndexPDB(ctx context.Context, source io.Reader, atoms []polymerAtomSink
 		case "SEQRES":
 			reader.addSeqres(line)
 		case "MODEL":
-			if reader.memberHasCoordinates {
-				reader.endModel()
-			}
+			reader.endModel()
+			reader.frames.model()
 		case "ENDMDL":
 			reader.endModel()
+			reader.frames.endModel()
 		case "TER":
 			reader.addTer(line)
 		case "ATOM", "HETATM":
@@ -814,13 +845,16 @@ func readIndexPDB(ctx context.Context, source io.Reader, atoms []polymerAtomSink
 		return fileFacts{}, fmt.Errorf("read PDB file: %w", err)
 	}
 	reader.endModel()
+	reader.frames.end()
 	read := fileFacts{
 		entityTypes:   map[string]string{},
 		entityLengths: map[string]int{},
 		seqresLengths: reader.seqresLengths,
-		// member counts the models with a coordinate record of any kind.
-		multipleModelFrames: reader.member > 1,
-		warnings:            []string{},
+		// frames counts the models with a coordinate record of any kind.
+		multipleModelFrames:   reader.frames.count > 1,
+		modelFrames:           reader.frames.count,
+		droppedFirstModelRows: reader.firstModelSkipped,
+		warnings:              []string{},
 	}
 	for _, note := range notes.messages {
 		read.warnings = append(read.warnings, "parser limit: "+note)

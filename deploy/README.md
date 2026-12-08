@@ -891,6 +891,118 @@ The counts take about 866 MB with their index for all models (5.75 million rows,
 the fill writes about 70 rows a second: watch RDS free storage, WAL and the EBS balances. The
 residue-level altloc fraction of a file is `multi_conformer_residues / residues`.
 
+### Member counts
+
+An Ensemble's `member_count` (schema v0.3.0, "Counts") is how many whole-model states its
+coordinates hold. Uploads read at most the first 4 MiB of a file, and most Ensemble files are
+larger, so only this job, which reads every file whole, can give it (issue #237).
+
+- **The rule** (`cif.Members`, reader 1.2.0, the same in upload extraction and the website
+  preview): a file with 2 or more model frames that hold a coordinate row has one member per
+  frame; in a PDB-format file with MODEL records only the MODEL blocks are frames, and records
+  outside them (waters after the last ENDMDL) open none. A file with one frame has one member
+  per alternate location letter found on a heavy atom of every polymer residue, at any
+  occupancy. A residue with more than 16 letters, a polymer row the reader could not read, or a
+  read cut off by a limit gives no count, never a low one. Fewer than 2 gives none. Each read
+  stores the count on the file's set (`member_count`, null or 2 or more).
+- **What it writes.** With `coordinate_index.member_counts: true`, each run first gives up to
+  `member_counts_per_run` (500) active Ensemble revisions without `member_count`, whose primary
+  file's set has one, a new revision with it, at most `member_counts_rate` (5) a second, then reads
+  files. The writes spend the run's `claim_for` window, at most `member_counts_per_run` /
+  `member_counts_rate` seconds of it (100 s of 4 minutes at the defaults). It uses the shared
+  writer of the altloc_fraction recompute (`backend/internal/jobs/computed_revision.go`): the
+  active revision copied with the new value, its links and field sources, created by the system
+  user, change summary `member_count from the coordinate index (reader 1.2.0): none → 67`, the
+  old revision archived.
+  Under the entry's lock it checks again that the listed revision is still active without
+  `member_count`, that no revision waits for review, and that the file's set still holds the
+  listed count; otherwise it leaves the model for a later run. It never changes a stored
+  `member_count`. New Ensemble uploads get theirs within a run or two of their file's first read.
+- **What it leaves.** Revisions of models with a revision waiting for review, of deleted entries,
+  and of models whose file has no count (not read since 1.2.0, pending, failed, or one frame
+  without shared letters) are not listed.
+- **The fill.** `coordinateIndexJob.memberCountFill` sends back to pending, as fill rows, the done
+  sets read before 1.2.0 without a count whose file is the primary file of such a revision; only
+  Ensemble files are read again. It waits while fill rows are pending, as the other fills do.
+- **Logs.** `member_count_fill_sets_requeued` and `member_count_fill_waiting_for_pending` on the
+  `coordinate index job started` line; `member counts written` with `listed`, `written`,
+  `in_review`, `entry_not_active`, `model_deleted`, `changed_meanwhile`, `per_run` and `duration`;
+  `member count left for a later run` per model left (`outcome`); `member counts stopped` (ERROR)
+  when the database fails: the run still reads its files, then ends with that error.
+- **Side effects.** As for the altloc_fraction recompute: the models move to the end of the
+  default model list, entry pages show one more revision, and the coordinate index's requeues
+  queue none of the new revisions' files (same file, entries and type). The archive sync keeps
+  `member_count`.
+
+Both are off in every environment (merged dark). Rollout, dev first, each step its own PR,
+daytime, with watch-deploy:
+
+1. Before: read the baseline (RDS `FreeStorageSpace`, `TransactionLogsDiskUsage`) and the counts:
+
+   ```sql
+   select (r.metadata ? 'member_count') as has_member_count, s.status, s.reader_version, s.member_count is not null as set_has_count, count(*)
+   from model_revisions r
+   join models m on m.id = r.model_id
+   join entries e on e.id = m.entry_id and e.state = 'active'
+   left join coordinate_index_sets s on s.artifact_id = r.primary_artifact_id
+   where r.state = 'active' and r.model_state = 'active' and r.metadata ->> 'model_type' = 'Ensemble'
+   group by 1, 2, 3, 4 order by 1, 2, 3, 4;
+   ```
+
+2. Switch-on PR: `member_counts: true` in `backend/config/<env>.yml` and
+   `coordinateIndexJob.memberCountFill: true`. The first run queues the Ensemble files (about
+   36,000 on prod, about 1.4 TB from S3); each run then writes up to 500 revisions for the files
+   read so far. About 2.5 kB of disk and 42 kB of WAL per revision (about 90 MB and 1.5 GB for
+   all of prod): a revision copies the active one's metadata, and Ensembles carry no
+   `residue_data` (the archive sync's residue-data fill gives it to archive models only).
+3. Stop rule: `TransactionLogsDiskUsage` over 1.5 GB, `FreeStorageSpace` under 5.5 GB, CPU over
+   80 % for 5 minutes, API p95 or 5xx up, or an ERROR line: suspend the CronJob at once (as in
+   "Coordinate index job"), then `member_counts: false` and `memberCountFill: false`. Written
+   revisions stay; a set already queued stays pending until it is read.
+4. Fill-off PR: `memberCountFill: false` once a run logs `member_count_fill_sets_requeued=0` and
+   none are pending. `member_counts` stays on, so new uploads get their count.
+5. Done check: the counts above show no active Ensemble without `member_count` whose set has one.
+   The rest, by reason (a failed set with its error; a read without a count with the set warning
+   that explains it):
+
+   ```sql
+   select case
+            when r.primary_artifact_id is null then 'no primary file'
+            when s.artifact_id is null then 'file has no set'
+            when s.status = 'failed' then 'set failed: ' || coalesce(left(s.last_error, 100), 'no error recorded')
+            when s.status <> 'done' then 'set ' || s.status
+            when s.reader_version is distinct from '1.2.0' then 'read before 1.2.0'
+            when s.member_count is null and s.warnings::text like '%alternate location letters were left out%'
+              then 'no count: a residue has more than 16 letters'
+            when s.member_count is null and s.warnings::text like '%coordinate rows were%'
+              then 'no count: rows the reader could not read'
+            when s.member_count is null then 'no count: one frame, fewer than 2 shared letters'
+            when exists (select 1 from model_revisions p where p.model_id = r.model_id and p.state = 'in_review') then 'revision in review'
+            else 'waiting for the writer'
+          end as reason, count(*)
+   from model_revisions r
+   join models m on m.id = r.model_id
+   join entries e on e.id = m.entry_id and e.state = 'active'
+   left join coordinate_index_sets s on s.artifact_id = r.primary_artifact_id
+   where r.state = 'active' and r.model_state = 'active' and r.metadata ->> 'model_type' = 'Ensemble'
+     and jsonb_typeof(r.metadata -> 'member_count') is distinct from 'number'
+   group by 1 order by 2 desc;
+   ```
+
+   And a stored value the index disagrees with (never changed by the job):
+
+   ```sql
+   select r.model_id, r.metadata -> 'member_count' as stored, s.member_count as index
+   from model_revisions r
+   join coordinate_index_sets s on s.artifact_id = r.primary_artifact_id and s.status = 'done'
+   where r.state = 'active' and r.metadata ->> 'model_type' = 'Ensemble'
+     and jsonb_typeof(r.metadata -> 'member_count') = 'number'
+     and s.member_count is not null and (r.metadata ->> 'member_count')::int <> s.member_count;
+   ```
+
+A rollback goes forward: published revisions cannot be made active again. Switching off stops new
+writes; a wrong count is corrected by a curator's revision.
+
 ### Failures and reading again
 
 A file is retried after 10 and 20 minutes, then marked `failed` with the reason in
