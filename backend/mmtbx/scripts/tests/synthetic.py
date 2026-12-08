@@ -3,7 +3,8 @@
 A small helix of ALA residues (N, CA, C, O; optional riding hydrogens) in a P 21 21 21 cell, and
 structure factors computed from it: amplitudes or intensities with sigmas and wwPDB's
 _refln.status free set, in one or more data blocks, labelled the way wwPDB SF files are. The data
-are the model's own Fcalc, so the model's CC_mask against them is close to 1.
+are the model's own Fcalc, so the model's CC_mask against them is close to 1. A block can hold
+several column sets (COLUMN_SETS), as wwPDB files with merged and anomalous data do.
 
 altloc_atoms gives the same helix with SER side chains in two conformers (altlocs A and B) at
 ALTLOC_RESIDUES, each conformer at the occupancy asked for. Data computed from it use those
@@ -124,19 +125,52 @@ def calculated_amplitudes(members, d_min):
   return abs(structure.structure_factors(d_min=d_min).f_calc())
 
 
+def sigma(value):
+  return 0.02 * value + 0.1
+
+
+def anomalous_pair(value, centric):
+  """value and its sigma for both Bijvoet mates; wwPDB writes no minus mate for a centric
+  reflection."""
+  if centric:
+    return (value, sigma(value), None, None)
+  return (value, sigma(value), value, sigma(value))
+
+
+# The column sets a structure-factor block can hold, by name: wwPDB's columns, and their values
+# from a reflection's |Fcalc| and whether it is centric (None where wwPDB writes "?"). The data
+# have no anomalous signal: both Bijvoet mates are |Fcalc|.
+COLUMN_SETS = {
+  "amplitudes": (("_refln.F_meas_au", "_refln.F_meas_sigma_au"),
+                 lambda f, centric: (f, sigma(f))),
+  "intensities": (("_refln.intensity_meas", "_refln.intensity_sigma"),
+                  lambda f, centric: (f * f, sigma(f * f))),
+  # Merged intensities in the older F-squared columns, which cctbx reads as intensities too.
+  "squared_amplitudes": (("_refln.F_squared_meas", "_refln.F_squared_sigma"),
+                         lambda f, centric: (f * f, sigma(f * f))),
+  "anomalous_amplitudes": (("_refln.pdbx_F_plus", "_refln.pdbx_F_plus_sigma",
+                            "_refln.pdbx_F_minus", "_refln.pdbx_F_minus_sigma"),
+                           lambda f, centric: anomalous_pair(f, centric)),
+  "anomalous_intensities": (("_refln.pdbx_I_plus", "_refln.pdbx_I_plus_sigma",
+                             "_refln.pdbx_I_minus", "_refln.pdbx_I_minus_sigma"),
+                            lambda f, centric: anomalous_pair(f * f, centric)),
+  # Not observations, but mmtbx scores them as a merged amplitude array (6ONG has them).
+  "anomalous_differences": (("_refln.pdbx_anom_difference", "_refln.pdbx_anom_difference_sigma"),
+                            lambda f, centric: (0.05 * f, sigma(0.05 * f))),
+}
+
+
 def refln_block(name, members, d_min, kind):
-  """One wwPDB-style structure-factor data block."""
-  from scitbx.array_family import flex
+  """One wwPDB-style structure-factor data block with the column set kind, or with each column
+  set of kind, in that order, when it is a tuple."""
   amplitudes = calculated_amplitudes(members, d_min)
   flags = amplitudes.generate_r_free_flags(fraction=0.1, max_free=None)
-  if kind == "amplitudes":
-    columns = ("_refln.F_meas_au", "_refln.F_meas_sigma_au")
-    values = amplitudes.data()
-  elif kind == "intensities":
-    columns = ("_refln.intensity_meas", "_refln.intensity_sigma")
-    values = flex.pow2(amplitudes.data())
-  else:
-    raise ValueError("unknown data kind %r" % kind)
+  centric = amplitudes.centric_flags().data()
+  kinds = (kind,) if isinstance(kind, str) else tuple(kind)
+  for each in kinds:
+    if each not in COLUMN_SETS:
+      raise ValueError("unknown data kind %r" % each)
+  columns = [column for each in kinds for column in COLUMN_SETS[each][0]]
   cell = CELL
   lines = [
     "data_%s" % name,
@@ -146,16 +180,19 @@ def refln_block(name, members, d_min, kind):
     "loop_",
     "_refln.crystal_id", "_refln.wavelength_id", "_refln.scale_group_code",
     "_refln.index_h", "_refln.index_k", "_refln.index_l",
-    "_refln.status", columns[0], columns[1],
-  ]
-  for index, value, free in zip(amplitudes.indices(), values, flags.data()):
-    lines.append("1 1 1 %d %d %d %s %.4f %.4f"
-                 % (index[0], index[1], index[2], "f" if free else "o", value, 0.02 * value + 0.1))
+    "_refln.status",
+  ] + columns
+  for index, f, free, is_centric in zip(amplitudes.indices(), amplitudes.data(), flags.data(), centric):
+    values = [value for each in kinds for value in COLUMN_SETS[each][1](f, is_centric)]
+    lines.append("1 1 1 %d %d %d %s %s" % (
+      index[0], index[1], index[2], "f" if free else "o",
+      " ".join("?" if value is None else "%.4f" % value for value in values)))
   return "\n".join(lines) + "\n"
 
 
 def structure_factors_cif(blocks, d_min=2.0, kind="amplitudes"):
-  """Structure-factor text with one block per (name, members) in blocks, in that order."""
+  """Structure-factor text with one block per (name, members) in blocks, in that order. kind is a
+  name in COLUMN_SETS, or a tuple of them."""
   return "".join(refln_block(name, members, d_min, kind) for name, members in blocks)
 
 
