@@ -74,7 +74,8 @@ coordinate_index:
   residue_counts: true
   # Each active Ensemble revision without member_count gets the member count its primary file's
   # read found, as a new revision (#237), and member_count_fill reads the files read before reader
-  # 1.2.0 again for it. Off locally; dev has them on. See deploy/README.md, "Member counts".
+  # 1.2.0 again for it. Off locally; dev and production have them on. See deploy/README.md,
+  # "Member counts".
   member_counts: false
   member_count_fill: false
 model_search:
