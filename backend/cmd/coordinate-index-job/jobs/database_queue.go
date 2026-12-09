@@ -107,9 +107,10 @@ func (q *DatabaseQueue) RequeueForResidueRowsAfter(
 	after uuid.UUID,
 	limit int,
 	version string,
+	archiveCopies bool,
 	now time.Time,
 ) (models.RequeuedSetsPage, error) {
-	page, err := q.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, after, limit, version, now)
+	page, err := q.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, after, limit, version, archiveCopies, now)
 	if err != nil {
 		return models.RequeuedSetsPage{}, fmt.Errorf("coordinate index queue: %w", err)
 	}

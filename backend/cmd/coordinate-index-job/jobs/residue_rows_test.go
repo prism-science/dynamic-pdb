@@ -50,6 +50,7 @@ func Test_should_store_the_residue_rows_with_the_chains_when_residue_rows_are_on
 	claim := storedClaim("model.cif", ptr("mmcif"), 1)
 	queue := &fakeQueue{claims: []models.CoordinateIndexClaim{claim}}
 	cfg := testConfig()
+	cfg.ResidueCounts = true
 	cfg.ResidueRows = true
 	job := newTestJob(t, queue, &fakeFiles{contents: map[string][]byte{"model.cif": []byte(mmcifWithAlternates)}}, cfg)
 
@@ -76,6 +77,7 @@ func Test_should_store_no_residue_rows_when_the_file_is_read_from_an_archive_cop
 	}
 	queue := &fakeQueue{claims: []models.CoordinateIndexClaim{claim}}
 	cfg := testConfig()
+	cfg.ResidueCounts = true
 	cfg.ResidueRows = true
 	job := newTestJob(t, queue, &fakeFiles{contents: map[string][]byte{"copies/1ABC.cif": []byte(mmcifWithAlternates)}}, cfg)
 
@@ -127,6 +129,7 @@ func Test_should_warn_and_store_no_rows_when_no_mapping_numbers_the_residues(t *
 	claim := storedClaim("model.pdb", ptr("pdb"), 1)
 	queue := &fakeQueue{claims: []models.CoordinateIndexClaim{claim}}
 	cfg := testConfig()
+	cfg.ResidueCounts = true
 	cfg.ResidueRows = true
 	job := newTestJob(t, queue, &fakeFiles{contents: map[string][]byte{"model.pdb": []byte(pdbWithAlternates)}}, cfg)
 
@@ -154,6 +157,7 @@ func Test_should_queue_every_page_for_residue_rows_when_the_residue_rows_fill_is
 		{Scanned: 1, Requeued: 0, LastArtifactID: uuid.New()},
 	}}
 	cfg := testConfig()
+	cfg.ResidueCounts = true
 	cfg.ResidueRows = true
 	cfg.ResidueRowsFill = true
 	job := newTestJob(t, queue, &fakeFiles{}, cfg)
@@ -166,14 +170,15 @@ func Test_should_queue_every_page_for_residue_rows_when_the_residue_rows_fill_is
 	assert.Equal(t, []uuid.UUID{uuid.Nil, first, second}, queue.rowAfter)
 	assert.Equal(t, []string{cif.ResidueRowsVersion, cif.ResidueRowsVersion, cif.ResidueRowsVersion}, queue.rowVersion)
 	assert.Len(t, queue.depositedFilesSince, 1, "reads with rows record mappings to retry")
-	assert.Equal(t, []models.ResidueMappingRetries{{ResidueRows: true}}, queue.depositedFilesRetries,
-		"only the rows' outcomes, while no counts are stored")
+	assert.Equal(t, []models.ResidueMappingRetries{{Counts: true, ResidueRows: true}}, queue.depositedFilesRetries,
+		"the counts' and the rows' outcomes: rows need counts")
 }
 
 func Test_should_queue_nothing_for_residue_rows_when_fill_rows_are_pending(t *testing.T) {
 	// given
 	queue := &fakeQueue{pendingFill: true, rowPages: []models.RequeuedSetsPage{{Scanned: 1, Requeued: 1}}}
 	cfg := testConfig()
+	cfg.ResidueCounts = true
 	cfg.ResidueRows = true
 	cfg.ResidueRowsFill = true
 	job := newTestJob(t, queue, &fakeFiles{}, cfg)

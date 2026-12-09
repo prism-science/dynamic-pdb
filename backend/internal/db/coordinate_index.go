@@ -424,30 +424,44 @@ func (r *CoordinateIndexRepository) RequeueForDepositedFiles(
 
 // RequeueForResidueRowsAfter takes the next limit sets in artifact order after the given id and
 // sends each done one of a file in our bucket whose residue rows (residue_value_sets, producer
-// coordinate_read) are missing or from another rules version back to pending as a fill row: the
-// file is read again, its chains and counts as before, with residue rows. Attempts start over. A
-// file is in our bucket when the checksum job found it there (copy_status own_storage, whatever its
-// key), or, before the checksum job has checked it, when its URI is in its artifact's own folder
-// (.../artifacts/<id>/...), the rule that gives an uploaded file its set: the fill does not wait
-// for the checksum job. Archive copies are left alone: the job writes no rows for them (their
-// models have RCSB's rows). Pending and failed sets are left as they are, as in
-// RequeueForConformersAfter. One page is one short statement; running it again is harmless.
+// coordinate_read) are missing, from another rules version, or from an older read than the set's
+// (kept while residue rows were off: their conformer counts can differ from the search's) back to
+// pending as a fill row: the file is read again, its chains and counts as before, with residue
+// rows. Attempts start over. A file is in our bucket when the checksum job found it there
+// (copy_status own_storage, whatever its key), or, before the checksum job has checked it, when its
+// URI is in its artifact's own folder (.../artifacts/<id>/...), the rule that gives an uploaded
+// file its set: the fill does not wait for the checksum job. Archive copies (copy_status copied)
+// are taken only with archiveCopies, while the job stores their conformer counts as rows, and only
+// those whose last read counted conformers (coordinate_index_sets.conformers is counted): an
+// ensemble's copy would store an empty set, as the schema gives it no conformer counts. Without
+// archiveCopies the job writes no rows for archive copies (their models have RCSB's rows). Pending
+// and failed sets are left as they are, as in RequeueForConformersAfter. One page is one short
+// statement; running it again is harmless.
 func (r *CoordinateIndexRepository) RequeueForResidueRowsAfter(
 	ctx context.Context,
 	after uuid.UUID,
 	limit int,
 	version string,
+	archiveCopies bool,
 	now time.Time,
 ) (models.RequeuedSetsPage, error) {
+	// Archive copies join the files in our bucket only while they get rows; both conditions are
+	// constant SQL, picked here.
+	files := `checksums.copy_status = 'own_storage'
+			       or strpos(artifacts.uri, '/artifacts/' || cast(artifacts.id as text) || '/') > 0`
+	if archiveCopies {
+		files += `
+			       or (checksums.copy_status = 'copied' and sets.conformers = 'counted')`
+	}
 	return r.requeueFillPage(ctx, fillRequeue{
 		what: "residue rows",
 		join: `join artifacts on artifacts.id = page.artifact_id
 			     left join artifact_checksums checksums on checksums.artifact_id = page.artifact_id`,
-		where: `(checksums.copy_status = 'own_storage'
-			       or strpos(artifacts.uri, '/artifacts/' || cast(artifacts.id as text) || '/') > 0)
+		where: `(` + files + `)
 			      and not exists (
 			        select 1 from residue_value_sets rows
 			        where rows.artifact_id = sets.artifact_id and rows.producer = 'coordinate_read' and rows.rules_version = $3
+			          and rows.read_at = sets.read_at
 			      )`,
 	}, after, limit, version, now)
 }
@@ -804,6 +818,33 @@ type coordinateIndexChainRow struct {
 	ModeledResidues int            `db:"modeled_residues"`
 	Protein         bool           `db:"protein"`
 	ProteinSource   string         `db:"protein_source"`
+}
+
+// ConformerCountsReadOf returns the conformer scope the last read of a model file stored
+// (coordinate_index_sets.conformers), which the residue search reads, and that read's time
+// (read_at): nil when the file has no set or was never read with counts. The API shows a file's
+// conformer counts only where the search counts them, from rows of the same read.
+func (r *CoordinateIndexRepository) ConformerCountsReadOf(ctx context.Context, artifactID uuid.UUID) (*models.ConformerCountsRead, error) {
+	var stored struct {
+		Conformers sql.NullString `db:"conformers"`
+		ReadAt     sql.NullTime   `db:"read_at"`
+	}
+	err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &stored,
+		`select conformers, read_at from coordinate_index_sets where artifact_id = $1`, artifactID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get the conformer counts read of model file %s: %w", artifactID, err)
+	}
+	if !stored.Conformers.Valid || !stored.ReadAt.Valid {
+		return nil, nil
+	}
+	scope := models.ConformerScope(stored.Conformers.String)
+	if err := scope.Validate(); err != nil {
+		return nil, fmt.Errorf("read the conformer scope of model file %s: %w", artifactID, err)
+	}
+	return &models.ConformerCountsRead{Scope: scope, ReadAt: stored.ReadAt.Time}, nil
 }
 
 // Get returns the set of a model file with its chains, or ErrCoordinateIndexSetNotFound when the

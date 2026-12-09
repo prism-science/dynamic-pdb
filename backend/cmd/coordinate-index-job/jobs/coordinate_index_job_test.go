@@ -104,6 +104,8 @@ type fakeQueue struct {
 	rowAfter   []uuid.UUID
 	rowVersion []string
 	savedRows  map[uuid.UUID]*StoredResidueRows
+	// rowArchiveCopies records whether each residue-rows fill request took archive copies too.
+	rowArchiveCopies []bool
 	// fileModels is what ModelOfFile answers for each model file; fileModelErr fails it.
 	fileModels   map[uuid.UUID]*models.FileModel
 	fileModelErr error
@@ -189,9 +191,17 @@ func (q *fakeQueue) RequeueForMemberCountsAfter(_ context.Context, after uuid.UU
 	return page, nil
 }
 
-func (q *fakeQueue) RequeueForResidueRowsAfter(_ context.Context, after uuid.UUID, _ int, version string, _ time.Time) (models.RequeuedSetsPage, error) {
+func (q *fakeQueue) RequeueForResidueRowsAfter(
+	_ context.Context,
+	after uuid.UUID,
+	_ int,
+	version string,
+	archiveCopies bool,
+	_ time.Time,
+) (models.RequeuedSetsPage, error) {
 	q.rowAfter = append(q.rowAfter, after)
 	q.rowVersion = append(q.rowVersion, version)
+	q.rowArchiveCopies = append(q.rowArchiveCopies, archiveCopies)
 	if len(q.rowPages) == 0 {
 		return models.RequeuedSetsPage{}, nil
 	}

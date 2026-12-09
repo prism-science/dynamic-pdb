@@ -32,9 +32,11 @@ const twoMemberEnsemble = "data_TEST\nloop_\n_atom_site.group_PDB\n_atom_site.id
 	"ATOM 5 C CA . LYS A 1 1 1.00 1 A 2 30.0\n" +
 	"ATOM 6 C CA . GLY A 1 2 1.00 2 A 2 15.0\n#\n"
 
-// memberReportConfig has residue rows and member reports on.
+// memberReportConfig has residue rows and member reports on, and the conformer counts the rows
+// need.
 func memberReportConfig() Config {
 	cfg := testConfig()
+	cfg.ResidueCounts = true
 	cfg.ResidueRows = true
 	cfg.ResidueMemberReports = true
 	return cfg

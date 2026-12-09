@@ -103,8 +103,9 @@ coordinate_index:
   archive_files: true
   # Conformer counts (S3) are on: each read also stores the file's conformer counts, and
   # coordinateIndexJob.residueFill reads the files read before. To stop: false here together with
-  # residueFill: false (the fill needs counts); stored counts stay. See deploy/README.md,
-  # "Conformer counts".
+  # residueFill: false (the fill needs counts), and residue_rows false with every switch that needs
+  # it (residue rows need counts, or the job refuses its config); stored counts stay. See
+  # deploy/README.md, "Conformer counts".
   residue_counts: true
   # Member counts (#237) are on for production (S10): each run first gives every active Ensemble
   # revision without member_count the member count its primary file's read found, as a new
@@ -126,6 +127,10 @@ coordinate_index:
   # also writes its per-member report, a gzip CSV next to its model's files, recorded as a file of
   # the rows' run. See deploy/README.md, "Residue rows".
   residue_member_reports: false
+  # Archive copies (#236) are off: on, with residue_rows, each read of an archive copy (a Deposited
+  # model's file, the checksum job's copy) also stores its conformer counts, and residue_rows_fill
+  # reads those files again too. See deploy/README.md, "Residue rows".
+  residue_rows_archive_copies: false
 model_search:
   # Search filters, the capped total and the entry and review warnings on GET /v1/models (S1) are
   # on. Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_FILTERS_ENABLED=false. count_cap and

@@ -6098,6 +6098,17 @@ components:
           format: double
         conformer_count:
           type: integer
+          description: >
+            The residue's conformers: alternate location letters whose highest heavy-atom
+            occupancy in the residue is 0.1 or more, minimum 1. On the whole-residue row only.
+            Once the API returns residue_data_sources, always computed from the revision's model
+            file by the same read whose counts the residue search uses, on rows the revision
+            holds itself too (archive rows), so the two agree; a value sent in a request is
+            stored but not returned then, even in a response that omits residue_data_sources
+            because none of its fields has a value. Omitted for ensembles, for a residue the
+            read does not cover, and until the file is read. Before the API returns
+            residue_data_sources, the value stored with the revision is returned as sent. A
+            residue's number of conformer rows can differ from it.
         rmsf:
           type: number
           format: double

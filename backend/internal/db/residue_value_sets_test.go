@@ -86,9 +86,12 @@ func (f *modelSearchTestDB) residueRowsSet(t *testing.T, artifactID uuid.UUID, r
 	f.exec(t, `insert into runs (id, name, created_by) values ($1, 'residue rows read', $2)`, runID, f.userID)
 	data, err := residuevalues.Encode(nil)
 	require.NoError(t, err)
+	// The rows have the read time of the file's set, as the job saves both in one read.
 	f.exec(t, `insert into residue_value_sets (artifact_id, producer, run_id, rules_version, read_at, residues, conformer_rows,
 	                                          unnumbered_residues, data)
-	           values ($1, 'coordinate_read', $2, $3, now(), 0, 0, 0, $4)`, artifactID, runID, rulesVersion, data)
+	           values ($1, 'coordinate_read', $2, $3,
+	                   coalesce((select read_at from coordinate_index_sets where artifact_id = $1), now()), 0, 0, 0, $4)`,
+		artifactID, runID, rulesVersion, data)
 }
 
 func Test_should_store_the_rows_under_a_new_run_when_a_read_first_saves_residue_rows(t *testing.T) {
@@ -374,7 +377,7 @@ func Test_should_queue_own_files_page_by_page_when_their_residue_rows_are_missin
 	scanned := 0
 	after := uuid.Nil
 	for {
-		page, err := fixture.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, after, 2, "1.0.0", now)
+		page, err := fixture.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, after, 2, "1.0.0", false, now)
 		require.NoError(t, err)
 		requeued += page.Requeued
 		scanned += page.Scanned
@@ -405,8 +408,8 @@ func Test_should_refuse_a_residue_rows_page_when_its_limit_or_version_is_missing
 	ctx := context.Background()
 
 	// when
-	_, noLimit := fixture.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, uuid.Nil, 0, "1.0.0", time.Now())
-	_, noVersion := fixture.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, uuid.Nil, 10, "", time.Now())
+	_, noLimit := fixture.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, uuid.Nil, 0, "1.0.0", false, time.Now())
+	_, noVersion := fixture.database.CoordinateIndex.RequeueForResidueRowsAfter(ctx, uuid.Nil, 10, "", false, time.Now())
 
 	// then
 	require.ErrorContains(t, noLimit, "page limit must be positive")
