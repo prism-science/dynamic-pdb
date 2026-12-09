@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"dynamic-pdb/backend/internal/db"
 	domainmodels "dynamic-pdb/backend/internal/models"
 )
 
@@ -137,6 +138,43 @@ func Test_should_bound_pdb_filters_when_list_entries_has_too_many_long_values(t 
 	require.NoError(t, err)
 	require.Len(t, got.EntryOrModelPDBIDs, maxListFilterValues)
 	assert.Equal(t, strings.Repeat("A", maxEntryPDBIDLength), got.EntryOrModelPDBIDs[0])
+}
+
+func Test_should_leave_removed_entries_out_except_those_named_when_list_entries_has_no_include_obsolete(t *testing.T) {
+	// given
+	query := " 8cm8 "
+	pdbIDs := []string{"5W90"}
+
+	// when
+	got, _, err := entryFiltersFromParams(ListEntriesParams{Query: &query, PdbId: &pdbIDs})
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, &db.RemovedEntryExclusion{NamedPDBIDs: []string{"5W90", "8cm8"}}, got.ExcludeRemovedEntries)
+}
+
+func Test_should_keep_removed_entries_when_list_entries_sets_include_obsolete(t *testing.T) {
+	// given
+	params := ListEntriesParams{IncludeObsolete: ptr(true)}
+
+	// when
+	got, _, err := entryFiltersFromParams(params)
+
+	// then
+	require.NoError(t, err)
+	assert.Nil(t, got.ExcludeRemovedEntries)
+}
+
+func Test_should_leave_removed_entries_out_when_list_entries_sets_include_obsolete_false(t *testing.T) {
+	// given
+	params := ListEntriesParams{IncludeObsolete: ptr(false)}
+
+	// when
+	got, _, err := entryFiltersFromParams(params)
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, &db.RemovedEntryExclusion{}, got.ExcludeRemovedEntries)
 }
 
 func Test_should_bound_levels_when_list_artifacts_has_too_many_values(t *testing.T) {

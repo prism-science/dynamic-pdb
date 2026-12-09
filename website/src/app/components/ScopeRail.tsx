@@ -3,13 +3,16 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 
+import type { ArchiveStatus } from "@/lib/archive-status";
 import type { EntryModel } from "@/lib/entry-models";
 import { MODEL_FIGURES_HINT } from "@/lib/hints";
+import { WithdrawnCoordinatesLabel } from "./ArchiveLabels";
 import DeleteEntryButton from "./DeleteEntryButton";
 import Hint from "./Hint";
 import {
   bestMetricValues,
   formatMetric,
+  isBestMetricValue,
   metricSpec,
   metricSpecs,
   sortModelsByMetric,
@@ -51,6 +54,7 @@ export default function ScopeRail({
   editEntryHref,
   editModelHref,
   canDeleteEntry = false,
+  entryArchiveStatus = null,
 }: {
   entryId: string;
   models: EntryModel[];
@@ -69,6 +73,8 @@ export default function ScopeRail({
   editModelHref?: string | null;
   /** True only for sessions holding entries.delete (reviewers, on dev). */
   canDeleteEntry?: boolean;
+  /** The entry's archive status: when the PDB removed the entry, its computed models are labelled. */
+  entryArchiveStatus?: ArchiveStatus | null;
 }) {
   const [order, setOrder] = useState<{ spec: MetricSpec | null; ascending: boolean }>(
     () => {
@@ -263,6 +269,7 @@ export default function ScopeRail({
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
+                  <WithdrawnCoordinatesLabel modelType={model.modelType} entryStatus={entryArchiveStatus} />
                 </span>
               </span>
 
@@ -276,7 +283,7 @@ export default function ScopeRail({
                       className={styles.stripCell}
                       data-status={has ? spec.status(value) : "none"}
                       data-sorted={order.spec?.key === spec.key ? "true" : undefined}
-                      data-best={has && value === best.get(spec.key) ? "true" : undefined}
+                      data-best={isBestMetricValue(model, spec.key, best) ? "true" : undefined}
                       title={
                         has
                           ? `${spec.label} ${formatMetric(spec, value)}`

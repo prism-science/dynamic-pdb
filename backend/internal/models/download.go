@@ -140,4 +140,7 @@ type DownloadSelectionModel struct {
 	Affiliation     *string
 	EntryPDBID      *string
 	RelatedDatasets []RelatedDataset
+	// ArchiveStatus is the entry's archive status when the archive is prepared, not when the
+	// selection was saved: the PDB may have obsoleted the entry since. Nil while the PDB serves it.
+	ArchiveStatus *EntryArchiveStatus
 }

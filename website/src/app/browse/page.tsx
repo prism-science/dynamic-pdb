@@ -16,9 +16,11 @@ import { getAuthSession } from "@/lib/auth/session";
 import { canDeleteEntries } from "@/lib/auth/permissions";
 import { BROWSE_VIEW_COOKIE, type BrowseView, parseBrowseView, toBrowseItem } from "@/lib/browse-items";
 import {
+  browseEntriesHref,
   browseSearchHref,
   modelSearchApiUrl,
   modelSearchQuery,
+  readIncludeObsolete,
   readModelSearch,
   type ModelSearchCriteria,
   type SearchFailure,
@@ -70,6 +72,9 @@ export default async function Browse({ searchParams }: BrowseProps) {
       ? firstQueryValue(resolvedSearchParams[ENTRY_DELETED_PARAM])
       : undefined;
   const criteria = readModelSearch(resolvedSearchParams);
+  // The entries the PDB removed are left out unless the reader asks for them
+  // (or names one by PDB ID, which the API handles).
+  const includeObsolete = readIncludeObsolete(resolvedSearchParams);
   const view = parseBrowseView((await cookies()).get(BROWSE_VIEW_COOKIE)?.value);
   const bulkDownload = await bulkDownloadAvailable();
 
@@ -83,13 +88,19 @@ export default async function Browse({ searchParams }: BrowseProps) {
       <div className={styles.layout}>
         <aside className={styles.filters}>
           {/* Remounted per search, so Back and Forward show the URL's filters. */}
-          <FilterPanel key={modelSearchQuery(criteria)} criteria={criteria} />
+          <FilterPanel
+            key={modelSearchQuery(criteria, includeObsolete)}
+            criteria={criteria}
+            includeObsolete={includeObsolete}
+            textQuery={query}
+          />
         </aside>
         <section className={styles.entriesShell}>
           {criteria.length > 0 ? (
             <ModelSearch
               token={session?.token}
               criteria={criteria}
+              includeObsolete={includeObsolete}
               textQuery={query}
               selectable={bulkDownload}
             />
@@ -101,7 +112,13 @@ export default async function Browse({ searchParams }: BrowseProps) {
                   To download models, use Select on an entry, or pick a filter to select many at once.
                 </p>
               ) : null}
-              <Entries token={session?.token} query={query} selectable={bulkDownload} view={view} />
+              <Entries
+                token={session?.token}
+                query={query}
+                includeObsolete={includeObsolete}
+                selectable={bulkDownload}
+                view={view}
+              />
             </>
           )}
         </section>
@@ -115,15 +132,17 @@ export default async function Browse({ searchParams }: BrowseProps) {
 async function Entries({
   token,
   query,
+  includeObsolete,
   selectable,
   view,
 }: {
   token?: string;
   query: string;
+  includeObsolete: boolean;
   selectable: boolean;
   view: BrowseView;
 }) {
-  const firstPage = await loadEntries(token, query);
+  const firstPage = await loadEntries(token, query, includeObsolete);
   return (
     <>
       {/* Only the fields the layouts draw travel to the browser, not the whole entry. */}
@@ -131,6 +150,7 @@ async function Entries({
         items={firstPage.items.map(toBrowseItem)}
         nextCursor={firstPage.nextCursor}
         query={query}
+        includeObsolete={includeObsolete}
         selectable={selectable}
         initialView={view}
       />
@@ -142,16 +162,19 @@ async function Entries({
 async function ModelSearch({
   token,
   criteria,
+  includeObsolete,
   textQuery,
   selectable,
 }: {
   token?: string;
   criteria: ModelSearchCriteria;
+  includeObsolete: boolean;
   textQuery: string;
   selectable: boolean;
 }) {
-  const searchQuery = modelSearchQuery(criteria);
-  const outcome = await runModelSearch(criteria, token);
+  // The search as the API, the scroll and a selected search read it, include_obsolete included.
+  const searchQuery = modelSearchQuery(criteria, includeObsolete);
+  const outcome = await runModelSearch(criteria, includeObsolete, token);
 
   return (
     <>
@@ -161,21 +184,21 @@ async function ModelSearch({
         <p className={styles.textQueryNote} role="note">
           The text search &ldquo;{textQuery}&rdquo; is not applied here: filters search models, the
           text search finds entries.{" "}
-          <Link href={`/browse?query=${encodeURIComponent(textQuery)}`}>
+          <Link href={browseEntriesHref(textQuery, includeObsolete)}>
             Search &ldquo;{textQuery}&rdquo; alone
           </Link>
         </p>
       ) : null}
       {"failure" in outcome ? (
         <SearchErrorNotice failure={outcome.failure}>
-          <FailureActions failure={outcome.failure} criteria={criteria} />
+          <FailureActions failure={outcome.failure} criteria={criteria} includeObsolete={includeObsolete} />
         </SearchErrorNotice>
       ) : (
         <>
           <ModelResults
             page={outcome.page}
             searchQuery={searchQuery}
-            apiUrl={modelSearchApiUrl(getApiBaseUrl(), criteria)}
+            apiUrl={modelSearchApiUrl(getApiBaseUrl(), criteria, includeObsolete)}
             selectable={selectable}
           />
           <ModelSearchTracker
@@ -196,16 +219,18 @@ async function ModelSearch({
 function FailureActions({
   failure,
   criteria,
+  includeObsolete,
 }: {
   failure: SearchFailure;
   criteria: ModelSearchCriteria;
+  includeObsolete: boolean;
 }) {
   const retryHelps = failure.status !== 400 && failure.status !== 403;
   return (
     <>
       {retryHelps ? (
         // A full reload: the search runs again on the server.
-        <a href={browseSearchHref(criteria)}>Try again</a>
+        <a href={browseSearchHref(criteria, includeObsolete)}>Try again</a>
       ) : null}
       <Link href="/browse">Clear filters</Link>
     </>
@@ -214,10 +239,11 @@ function FailureActions({
 
 async function runModelSearch(
   criteria: ModelSearchCriteria,
+  includeObsolete: boolean,
   token?: string,
 ): Promise<{ page: ModelSearchPage } | { failure: SearchFailure }> {
   try {
-    return { page: await searchModels(criteria, { token }) };
+    return { page: await searchModels(criteria, { token, includeObsolete }) };
   } catch (error) {
     if (error instanceof ApiRequestError) {
       return { failure: searchFailureFromError(error) };
@@ -229,11 +255,12 @@ async function runModelSearch(
 // The entries list is public. A missing/invalid session just yields whatever
 // the backend returns for an anonymous request (empty on 401), never a gate.
 async function loadEntries(
-  token?: string,
-  query?: string,
+  token: string | undefined,
+  query: string,
+  includeObsolete: boolean,
 ): Promise<ListPage<Entry>> {
   try {
-    return await listEntriesPage(token, { query, limit: entriesPageSize });
+    return await listEntriesPage(token, { query, limit: entriesPageSize, includeObsolete });
   } catch (error) {
     if (error instanceof ApiRequestError) {
       return { items: [], nextCursor: null };

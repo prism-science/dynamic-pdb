@@ -141,3 +141,98 @@ func Test_should_fail_when_archive_state_is_unknown(t *testing.T) {
 	// then
 	require.ErrorContains(t, err, "unknown entry archive state: gone")
 }
+
+func Test_should_carry_archive_status_with_registry_successor_when_entry_info_is_built_for_obsolete_entry(t *testing.T) {
+	// given
+	obsoletedAt := time.Date(2025, 7, 16, 0, 0, 0, 0, time.UTC)
+	revision := domainmodels.EntryRevision{
+		EntryID: "dpdb_g88ss939",
+		Metadata: domainmodels.EntryMetadata{
+			ArchiveStatus: &domainmodels.EntryArchiveStatus{
+				State:        domainmodels.EntryArchiveStateObsolete,
+				ObsoletedAt:  &obsoletedAt,
+				SupersededBy: []string{"9FXZ"},
+			},
+		},
+	}
+	registryEntries := map[string]string{"9FXZ": "dpdb_successor"}
+
+	// when
+	info, err := entryInfoAttributesFromRevision(revision, registryEntries)
+
+	// then
+	require.NoError(t, err)
+	require.NotNil(t, info.ArchiveStatus)
+	assert.Equal(t, EntryArchiveStatus{
+		State:        EntryArchiveStatusStateObsolete,
+		ObsoletedAt:  &obsoletedAt,
+		SupersededBy: []EntrySuccessor{{PdbId: "9FXZ", EntryId: new("dpdb_successor")}},
+	}, *info.ArchiveStatus)
+}
+
+func Test_should_carry_each_archive_state_when_entry_info_is_built_for_entry_removed_another_way(t *testing.T) {
+	// given
+	states := map[domainmodels.EntryArchiveState]EntryArchiveStatusState{
+		domainmodels.EntryArchiveStateWithdrawn:   EntryArchiveStatusStateWithdrawn,
+		domainmodels.EntryArchiveStateRemoved:     EntryArchiveStatusStateRemoved,
+		domainmodels.EntryArchiveStateTransferred: EntryArchiveStatusStateTransferred,
+	}
+
+	for state, want := range states {
+		revision := domainmodels.EntryRevision{
+			EntryID:  "dpdb_removed",
+			Metadata: domainmodels.EntryMetadata{ArchiveStatus: &domainmodels.EntryArchiveStatus{State: state}},
+		}
+
+		// when
+		info, err := entryInfoAttributesFromRevision(revision, nil)
+
+		// then
+		require.NoError(t, err, state)
+		require.NotNil(t, info.ArchiveStatus, state)
+		assert.Equal(t, want, info.ArchiveStatus.State, state)
+		assert.Nil(t, info.ArchiveStatus.ObsoletedAt, state)
+		assert.Empty(t, info.ArchiveStatus.SupersededBy, state)
+	}
+}
+
+func Test_should_omit_archive_status_when_entry_info_is_built_for_current_entry(t *testing.T) {
+	// given
+	revision := domainmodels.EntryRevision{EntryID: "dpdb_current"}
+
+	// when
+	info, err := entryInfoAttributesFromRevision(revision, nil)
+
+	// then
+	require.NoError(t, err)
+	assert.Nil(t, info.ArchiveStatus)
+}
+
+func Test_should_fail_when_entry_info_has_unknown_archive_state(t *testing.T) {
+	// given
+	revision := domainmodels.EntryRevision{
+		EntryID:  "dpdb_unknown",
+		Metadata: domainmodels.EntryMetadata{ArchiveStatus: &domainmodels.EntryArchiveStatus{State: "gone"}},
+	}
+
+	// when
+	_, err := entryInfoAttributesFromRevision(revision, nil)
+
+	// then
+	require.ErrorContains(t, err, "unknown entry archive state: gone")
+}
+
+func Test_should_list_archive_statuses_in_revision_order_when_some_entries_are_current(t *testing.T) {
+	// given
+	obsolete := &domainmodels.EntryArchiveStatus{State: domainmodels.EntryArchiveStateObsolete}
+	revisions := []domainmodels.EntryRevision{
+		{EntryID: "current"},
+		{EntryID: "obsolete", Metadata: domainmodels.EntryMetadata{ArchiveStatus: obsolete}},
+	}
+
+	// when
+	statuses := archiveStatusesOf(revisions)
+
+	// then
+	assert.Equal(t, []*domainmodels.EntryArchiveStatus{nil, obsolete}, statuses)
+}

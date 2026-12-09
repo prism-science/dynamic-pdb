@@ -20,6 +20,7 @@ if [ ! -f "$2" ]; then echo "no model file $2 in $(pwd)" >&2; exit 1; fi
 echo "$@" > arguments.txt
 printf '%s' "$FAKE_OUTPUT"
 if [ -n "$FAKE_STDERR" ]; then printf '%s' "$FAKE_STDERR" >&2; fi
+if [ -n "$FAKE_CHILD_PID_FILE" ]; then sleep 30 & echo $! > "$FAKE_CHILD_PID_FILE"; fi
 if [ -n "$FAKE_SLEEP" ]; then exec sleep "$FAKE_SLEEP"; fi
 exit "${FAKE_EXIT:-0}"
 `

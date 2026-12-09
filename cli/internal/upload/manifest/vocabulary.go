@@ -33,6 +33,9 @@ var ModelPurposes = []string{"Model Building", "Refinement", "Reference"}
 // Deposited model needs no run, and its metrics need not name their software.
 const ModelTypeDeposited = "Deposited"
 
+// ModelTypeEnsemble is the only model type the API accepts a member_count on.
+const ModelTypeEnsemble = "Ensemble"
+
 // ModelOriginArchive makes the API treat a model of any type as not computed, as
 // ModelTypeDeposited does.
 const ModelOriginArchive = "archive"

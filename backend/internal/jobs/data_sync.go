@@ -46,6 +46,10 @@ type DataSyncConfig struct {
 	// coordinate file when RCSB changes an entry's atomic model. It stays off until the checksum
 	// job has copied the current coordinate files, because RCSB's URL serves only the newest file.
 	CoordinateRevisions bool `mapstructure:"coordinate_revisions"`
+	// FillMissingResidueData lets the model sync add residue data to an archive model that has
+	// none on a run that applies no newer RCSB version, the first run included
+	// (fillMissingResidueData).
+	FillMissingResidueData bool `mapstructure:"fill_missing_residue_data"`
 }
 
 type DataSyncJob struct {
@@ -86,7 +90,9 @@ func NewDataSyncJob(
 		logger:   logger,
 		strategies: []dataSyncStrategy{
 			newEntrySyncStrategy(database, rcsbClient, siftsClient, logger, now, validationMode),
-			newModelSyncStrategy(database, rcsbClient, logger, now, validationMode, config.CoordinateRevisions),
+			newModelSyncStrategy(
+				database, rcsbClient, logger, now, validationMode, config.CoordinateRevisions, config.FillMissingResidueData,
+			),
 		},
 		now:             now,
 		nextScheduledAt: nextDataSyncScheduledAt,
@@ -255,13 +261,13 @@ func (j *entrySyncStrategy) saveEntryUpdate(
 	return j.saveSyncEntryRevision(ctx, currentRevision, revision, desiredPolymerEntities, polymerEntitiesChanged)
 }
 
-// saveObsoleteEntry activates a sync revision that marks the entry obsolete and, when the entry
-// has no title, gives it the title of RCSB's removal record. It changes nothing else.
-func (j *entrySyncStrategy) saveObsoleteEntry(
+// saveRemovedEntry activates a sync revision that records how RCSB removed the entry and, when
+// the entry has no title, gives it the title of RCSB's removal record. It changes nothing else.
+func (j *entrySyncStrategy) saveRemovedEntry(
 	ctx context.Context,
 	currentRevision models.EntryRevision,
 	pdbID string,
-	update obsoleteEntryUpdate,
+	update removedEntryUpdate,
 ) error {
 	now := j.now()
 	revision := newSyncEntryRevision(currentRevision, update.summary, now)

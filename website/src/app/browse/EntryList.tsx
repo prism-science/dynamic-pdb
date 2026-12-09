@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import PrismLoader from "@/app/components/PrismLoader";
+import { INCLUDE_OBSOLETE_PARAMETER } from "@/lib/model-search";
 import {
   BROWSE_VIEW_COOKIE,
   BROWSE_VIEW_LABELS,
@@ -37,6 +38,7 @@ export default function EntryList({
   items,
   nextCursor,
   query,
+  includeObsolete,
   selectable,
   initialView,
 }: {
@@ -45,6 +47,8 @@ export default function EntryList({
   /** Cursor of the page after `items`; null when they are the whole list. */
   nextCursor: string | null;
   query: string;
+  /** The list holds the entries the PDB removed too, so every page asks for them. */
+  includeObsolete: boolean;
   /** Each entry offers its models for download; only inside the download panel's provider. */
   selectable: boolean;
   initialView: BrowseView;
@@ -60,7 +64,7 @@ export default function EntryList({
     setMore([]);
     setCursor(nextCursor);
     setLoading(false);
-  }, [nextCursor, query]);
+  }, [nextCursor, query, includeObsolete]);
 
   const chooseView = useCallback((next: BrowseView) => {
     setView(next);
@@ -77,6 +81,9 @@ export default function EntryList({
       if (query.trim()) {
         params.set("query", query.trim());
       }
+      if (includeObsolete) {
+        params.set(INCLUDE_OBSOLETE_PARAMETER, "true");
+      }
       const response = await fetch(`/browse/feed?${params.toString()}`, {
         cache: "no-store",
       });
@@ -91,7 +98,7 @@ export default function EntryList({
     } finally {
       setLoading(false);
     }
-  }, [cursor, loading, query]);
+  }, [cursor, includeObsolete, loading, query]);
 
   useEffect(() => {
     const sentinel = sentinelRef.current;

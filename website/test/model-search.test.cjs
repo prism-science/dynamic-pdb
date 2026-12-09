@@ -8,11 +8,13 @@ const ts = require("typescript");
 
 const {
   activeFilterCount,
+  browseEntriesHref,
   browseSearchHref,
   criteriaFromPanel,
   filterParameters,
   formatModelTotal,
   MAX_FILTER_VALUES,
+  INCLUDE_OBSOLETE_PARAMETER,
   MODEL_LIST_PAGING_PARAMETERS,
   MODEL_SEARCH_FILTERS,
   MODEL_SEARCH_PARAMETERS,
@@ -20,6 +22,7 @@ const {
   modelSearchApiUrl,
   optionApplies,
   modelSearchQuery,
+  readIncludeObsolete,
   modelTotalLine,
   panelProblems,
   panelValuesFromCriteria,
@@ -47,8 +50,9 @@ function apiModelListParameters() {
 }
 
 test("should offer every filter parameter of GET /v1/models but the ones not offered yet, and no other", () => {
+  // include_obsolete is a browse option, not a filter: the panel offers it apart.
   const apiFilters = apiModelListParameters().filter(
-    (name) => !MODEL_LIST_PAGING_PARAMETERS.includes(name),
+    (name) => !MODEL_LIST_PAGING_PARAMETERS.includes(name) && name !== INCLUDE_OBSOLETE_PARAMETER,
   );
   const accountedFor = [...MODEL_SEARCH_PARAMETERS, ...MODEL_SEARCH_PARAMETERS_NOT_OFFERED];
 
@@ -536,6 +540,66 @@ test("should show the residue block, and its counts only once a residue type is 
   assert.doesNotMatch(withType, /Add a residue type to count its conformers and residues\./);
   assert.match(withType, /With at least<\/span><input[^>]*value="4"/);
   assert.match(withType, /At least<\/span><input[^>]*placeholder="1"/);
+});
+
+test("should include obsolete entries only when the URL says include_obsolete=true", () => {
+  // given: the texts Go's strconv.ParseBool, the API's binder, reads as true, then others
+  const inputs = [
+    new URLSearchParams("include_obsolete=true&model_type=Ensemble"),
+    { include_obsolete: ["false", "true"] },
+    new URLSearchParams("include_obsolete=1"),
+    new URLSearchParams("include_obsolete=TRUE"),
+    new URLSearchParams("include_obsolete=t"),
+    new URLSearchParams("include_obsolete=false"),
+    new URLSearchParams("include_obsolete=yes"),
+    {},
+  ];
+
+  // when
+  const included = inputs.map((input) => readIncludeObsolete(input));
+
+  // then
+  assert.deepEqual(included, [true, true, true, true, true, false, false, false]);
+});
+
+test("should keep the text search and include_obsolete in an entry list URL", () => {
+  // given
+  const searches = [
+    ["kinase domain", true],
+    ["kinase", false],
+    ["", true],
+    ["", false],
+  ];
+
+  // when
+  const hrefs = searches.map(([textQuery, includeObsolete]) => browseEntriesHref(textQuery, includeObsolete));
+
+  // then
+  assert.deepEqual(hrefs, [
+    "/browse?query=kinase+domain&include_obsolete=true",
+    "/browse?query=kinase",
+    "/browse?include_obsolete=true",
+    "/browse",
+  ]);
+});
+
+test("should keep include_obsolete out of the filters and put it last in every search URL", () => {
+  // given
+  const url = new URLSearchParams("include_obsolete=true&model_type=Ensemble");
+  const criteria = readModelSearch(url);
+
+  // when
+  const query = modelSearchQuery(criteria, true);
+
+  // then
+  assert.deepEqual(criteria, [["model_type", "Ensemble"]]);
+  assert.equal(query, "model_type=Ensemble&include_obsolete=true");
+  assert.equal(browseSearchHref([], true), "/browse?include_obsolete=true");
+  assert.equal(browseSearchHref(criteria), "/browse?model_type=Ensemble");
+  assert.equal(
+    modelSearchApiUrl("https://dynamicpdb.com/api/", criteria, true),
+    "https://dynamicpdb.com/api/v1/models?model_type=Ensemble&include_obsolete=true",
+  );
 });
 
 // ---------------------------------------------------------------------------

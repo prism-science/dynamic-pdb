@@ -25,7 +25,8 @@ func Test_should_create_data_sync_job_when_database_passed(t *testing.T) {
 
 	// when
 	job, err := NewDataSyncJob(
-		database, rcsbClient, siftsClient, nil, validation.ModeLogOnly, DataSyncConfig{CoordinateRevisions: true},
+		database, rcsbClient, siftsClient, nil, validation.ModeLogOnly,
+		DataSyncConfig{CoordinateRevisions: true, FillMissingResidueData: true},
 	)
 
 	// then
@@ -44,6 +45,7 @@ func Test_should_create_data_sync_job_when_database_passed(t *testing.T) {
 	assert.Equal(t, database, modelStrategy.database)
 	assert.Equal(t, rcsbClient, modelStrategy.rcsbClient)
 	assert.True(t, modelStrategy.coordinateRevisions)
+	assert.True(t, modelStrategy.residueDataFill)
 }
 
 func Test_should_reject_data_sync_job_when_database_missing(t *testing.T) {

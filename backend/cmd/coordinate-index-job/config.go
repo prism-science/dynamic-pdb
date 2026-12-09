@@ -37,6 +37,13 @@ func readConfig(filename string) (config, error) {
 	// fill only where the deploy's values do.
 	v.SetDefault("coordinate_index::residue_counts", false)
 	v.SetDefault("coordinate_index::residue_fill", false)
+	// member_count revisions (#237) are written only where config/<env>.yml turns them on; their
+	// fill only where the deploy's values do. A run writes at most 500, 5 a second: under two of
+	// its minutes.
+	v.SetDefault("coordinate_index::member_counts", false)
+	v.SetDefault("coordinate_index::member_counts_per_run", 500)
+	v.SetDefault("coordinate_index::member_counts_rate", 5.0)
+	v.SetDefault("coordinate_index::member_count_fill", false)
 	v.SetConfigType("yaml")
 	v.AddConfigPath("config")
 	v.SetConfigName(filename)

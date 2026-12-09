@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	internaljobs "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/models"
 	"dynamic-pdb/lib/cif"
 )
@@ -86,6 +88,14 @@ type fakeQueue struct {
 	deposited      map[uuid.UUID]*models.DepositedFile
 	depositedErr   error
 	depositedAsked []uuid.UUID
+	// memberPages are the member-count fill's pages, served in order; memberAfter and memberVersion
+	// record each request. savedMembers records the member count each save was given (nil for none).
+	memberPages   []models.RequeuedSetsPage
+	memberAfter   []uuid.UUID
+	memberVersion []string
+	savedMembers  map[uuid.UUID]*int
+	// calls records the order of the fill and claim calls a run makes.
+	calls []string
 }
 
 func (q *fakeQueue) AddMissingSince(_ context.Context, since time.Time, archiveFiles bool) (int64, error) {
@@ -144,8 +154,20 @@ func (q *fakeQueue) RequeueForConformersAfter(_ context.Context, after uuid.UUID
 	return page, nil
 }
 
+func (q *fakeQueue) RequeueForMemberCountsAfter(_ context.Context, after uuid.UUID, _ int, version string, _ time.Time) (models.RequeuedSetsPage, error) {
+	q.memberAfter = append(q.memberAfter, after)
+	q.memberVersion = append(q.memberVersion, version)
+	if len(q.memberPages) == 0 {
+		return models.RequeuedSetsPage{}, nil
+	}
+	page := q.memberPages[0]
+	q.memberPages = q.memberPages[1:]
+	return page, nil
+}
+
 func (q *fakeQueue) ClaimDue(_ context.Context, _ time.Time, limit int, _ time.Duration, maxAttempts int) ([]models.CoordinateIndexClaim, error) {
 	q.maxAttempts = maxAttempts
+	q.calls = append(q.calls, "claim")
 	taken := q.claims[:min(limit, len(q.claims))]
 	q.claims = q.claims[len(taken):]
 	return taken, nil
@@ -184,6 +206,10 @@ func (q *fakeQueue) Save(
 		}
 		index.Conformers = &stored
 	}
+	if q.savedMembers == nil {
+		q.savedMembers = map[uuid.UUID]*int{}
+	}
+	q.savedMembers[artifactID] = read.MemberCount()
 	q.saved[artifactID] = savedIndex{index: index, readAt: readAt}
 	return index, nil
 }
@@ -251,10 +277,15 @@ var testNow = time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
 
 func newTestJob(t *testing.T, queue *fakeQueue, files *fakeFiles, cfg Config) *CoordinateIndexJob {
 	t.Helper()
+	return newTestJobWith(t, queue, files, cfg)
+}
+
+func newTestJobWith(t *testing.T, queue *fakeQueue, files *fakeFiles, cfg Config, options ...Option) *CoordinateIndexJob {
+	t.Helper()
 	if queue.saved == nil {
 		queue.saved = map[uuid.UUID]savedIndex{}
 	}
-	job, err := NewCoordinateIndexJob(queue, files, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	job, err := NewCoordinateIndexJob(queue, files, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), options...)
 	require.NoError(t, err)
 	job.now = func() time.Time { return testNow }
 	job.sleep = func(context.Context, time.Duration) error { return nil }
@@ -1184,4 +1215,220 @@ func Test_should_start_the_mapping_cache_over_when_it_would_hold_too_many_residu
 	assert.False(t, secondAfter)
 	assert.True(t, thirdAfter)
 	assert.Equal(t, 10, cache.residues)
+}
+
+// fakeMemberCountWriter is a member-count writer that records each Write.
+type fakeMemberCountWriter struct {
+	queue  *fakeQueue
+	limits []int
+	report internaljobs.MemberCountReport
+	err    error
+}
+
+func (f *fakeMemberCountWriter) Write(_ context.Context, limit int) (internaljobs.MemberCountReport, error) {
+	f.limits = append(f.limits, limit)
+	f.queue.calls = append(f.queue.calls, "member counts")
+	return f.report, f.err
+}
+
+func memberCountConfig() Config {
+	cfg := testConfig()
+	cfg.MemberCounts = true
+	cfg.MemberCountsPerRun = 7
+	cfg.MemberCountsRate = 5
+	return cfg
+}
+
+// pdbThreeModels is a PDB-format file with three MODEL blocks of one residue each.
+const pdbThreeModels = "MODEL        1\n" +
+	"ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 20.00           C\n" +
+	"ENDMDL\n" +
+	"MODEL        2\n" +
+	"ATOM      1  CA  ALA A   1       1.100   2.000   3.000  1.00 20.00           C\n" +
+	"ENDMDL\n" +
+	"MODEL        3\n" +
+	"ATOM      1  CA  ALA A   1       1.200   2.000   3.000  1.00 20.00           C\n" +
+	"ENDMDL\n" +
+	"END\n"
+
+func Test_should_save_the_member_count_the_read_finds_when_a_file_is_read(t *testing.T) {
+	cases := map[string]struct {
+		contents string
+		want     *int
+	}{
+		"three models":   {contents: pdbThreeModels, want: ptr(3)},
+		"a single model": {contents: pdbWithSeqres, want: nil},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			// given
+			claim := storedClaim("e1/models/m1/artifacts/a1/model", ptr("pdb"), 1)
+			queue := &fakeQueue{claims: []models.CoordinateIndexClaim{claim}}
+			files := &fakeFiles{contents: map[string][]byte{"e1/models/m1/artifacts/a1/model": []byte(testCase.contents)}}
+			job := newTestJob(t, queue, files, testConfig())
+
+			// when
+			err := job.Run(context.Background())
+
+			// then
+			require.NoError(t, err)
+			assert.Empty(t, queue.failures)
+			require.Contains(t, queue.savedMembers, claim.ArtifactID)
+			assert.Equal(t, testCase.want, queue.savedMembers[claim.ArtifactID])
+		})
+	}
+}
+
+func Test_should_queue_every_page_for_member_counts_when_the_member_count_fill_is_on(t *testing.T) {
+	// given: a full page and a short one.
+	first := uuid.New()
+	queue := &fakeQueue{memberPages: []models.RequeuedSetsPage{
+		{Scanned: 2, Requeued: 2, LastArtifactID: first},
+		{Scanned: 1, Requeued: 1, LastArtifactID: uuid.New()},
+	}}
+	cfg := testConfig()
+	cfg.MemberCountFill = true
+	job := newTestJob(t, queue, &fakeFiles{}, cfg)
+
+	// when
+	err := job.Run(context.Background())
+
+	// then: each page starts after the last one, for files read before this reader.
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{uuid.Nil, first}, queue.memberAfter)
+	assert.Equal(t, []string{cif.CoordinateIndexVersion, cif.CoordinateIndexVersion}, queue.memberVersion)
+}
+
+func Test_should_queue_nothing_for_member_counts_when_fill_rows_are_pending(t *testing.T) {
+	// given
+	queue := &fakeQueue{pendingFill: true, memberPages: []models.RequeuedSetsPage{{Scanned: 1, Requeued: 1}}}
+	cfg := testConfig()
+	cfg.MemberCountFill = true
+	job := newTestJob(t, queue, &fakeFiles{}, cfg)
+
+	// when
+	err := job.Run(context.Background())
+
+	// then
+	require.NoError(t, err)
+	assert.Empty(t, queue.memberAfter)
+}
+
+func Test_should_queue_nothing_for_member_counts_when_the_member_count_fill_is_off(t *testing.T) {
+	// given
+	queue := &fakeQueue{memberPages: []models.RequeuedSetsPage{{Scanned: 1, Requeued: 1}}}
+	job := newTestJob(t, queue, &fakeFiles{}, testConfig())
+
+	// when
+	err := job.Run(context.Background())
+
+	// then
+	require.NoError(t, err)
+	assert.Empty(t, queue.memberAfter)
+}
+
+func Test_should_write_member_counts_before_reading_files_when_member_counts_are_on(t *testing.T) {
+	// given
+	claim := storedClaim("e1/models/m1/artifacts/a1/model", ptr("pdb"), 1)
+	queue := &fakeQueue{claims: []models.CoordinateIndexClaim{claim}}
+	files := &fakeFiles{contents: map[string][]byte{"e1/models/m1/artifacts/a1/model": []byte(pdbWithSeqres)}}
+	writer := &fakeMemberCountWriter{queue: queue, report: internaljobs.MemberCountReport{
+		Listed:   2,
+		Outcomes: map[internaljobs.MemberCountOutcome]int{internaljobs.MemberCountWritten: 2},
+	}}
+	job := newTestJobWith(t, queue, files, memberCountConfig(), WithMemberCounts(writer))
+
+	// when
+	err := job.Run(context.Background())
+
+	// then: one write of the run's cap, then the reads.
+	require.NoError(t, err)
+	assert.Equal(t, []int{7}, writer.limits)
+	require.NotEmpty(t, queue.calls)
+	assert.Equal(t, "member counts", queue.calls[0])
+	assert.Contains(t, queue.saved, claim.ArtifactID)
+}
+
+func Test_should_write_no_member_counts_when_member_counts_are_off(t *testing.T) {
+	// given
+	queue := &fakeQueue{}
+	writer := &fakeMemberCountWriter{queue: queue}
+	job := newTestJobWith(t, queue, &fakeFiles{}, testConfig(), WithMemberCounts(writer))
+
+	// when
+	err := job.Run(context.Background())
+
+	// then
+	require.NoError(t, err)
+	assert.Empty(t, writer.limits)
+}
+
+func Test_should_read_the_due_files_and_then_fail_the_run_when_the_member_count_writes_fail(t *testing.T) {
+	// given
+	claim := storedClaim("e1/models/m1/artifacts/a1/model", ptr("pdb"), 1)
+	queue := &fakeQueue{claims: []models.CoordinateIndexClaim{claim}}
+	files := &fakeFiles{contents: map[string][]byte{"e1/models/m1/artifacts/a1/model": []byte(pdbThreeModels)}}
+	writer := &fakeMemberCountWriter{queue: queue, err: errors.New("database gone")}
+	job := newTestJobWith(t, queue, files, memberCountConfig(), WithMemberCounts(writer))
+
+	// when
+	err := job.Run(context.Background())
+
+	// then
+	require.ErrorContains(t, err, "write member counts: database gone")
+	assert.Equal(t, []string{"member counts", "claim"}, queue.calls[:2])
+	assert.Contains(t, queue.savedMembers, claim.ArtifactID)
+}
+
+func Test_should_refuse_the_config_when_member_counts_are_on_without_a_writer(t *testing.T) {
+	// given
+	cfg := memberCountConfig()
+
+	// when
+	_, err := NewCoordinateIndexJob(&fakeQueue{}, &fakeFiles{}, cfg, nil)
+
+	// then
+	require.ErrorContains(t, err, "member_counts needs a member count writer")
+}
+
+func Test_should_refuse_the_config_when_a_member_count_setting_is_out_of_range(t *testing.T) {
+	// given
+	withChange := func(change func(*Config)) Config {
+		cfg := memberCountConfig()
+		change(&cfg)
+		return cfg
+	}
+	cases := map[string]struct {
+		cfg  Config
+		want string
+	}{
+		"no writes a run":       {cfg: withChange(func(cfg *Config) { cfg.MemberCountsPerRun = 0 }), want: "member_counts_per_run must be positive"},
+		"negative writes a run": {cfg: withChange(func(cfg *Config) { cfg.MemberCountsPerRun = -1 }), want: "member_counts_per_run must be positive"},
+		"no rate":               {cfg: withChange(func(cfg *Config) { cfg.MemberCountsRate = 0 }), want: "member_counts_rate must be a positive number"},
+		"negative rate":         {cfg: withChange(func(cfg *Config) { cfg.MemberCountsRate = -2 }), want: "member_counts_rate must be a positive number"},
+		"rate not a number":     {cfg: withChange(func(cfg *Config) { cfg.MemberCountsRate = math.NaN() }), want: "member_counts_rate must be a positive number"},
+		"infinite rate":         {cfg: withChange(func(cfg *Config) { cfg.MemberCountsRate = math.Inf(1) }), want: "member_counts_rate must be a positive number"},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			// when
+			_, err := NewCoordinateIndexJob(&fakeQueue{}, &fakeFiles{}, testCase.cfg, nil, WithMemberCounts(&fakeMemberCountWriter{}))
+
+			// then
+			require.ErrorContains(t, err, testCase.want)
+		})
+	}
+}
+
+func Test_should_accept_member_count_settings_when_member_counts_are_off(t *testing.T) {
+	// given: the per-run cap and rate only matter with member_counts on.
+	cfg := testConfig()
+	cfg.MemberCountsPerRun = 0
+	cfg.MemberCountsRate = 0
+
+	// when
+	_, err := NewCoordinateIndexJob(&fakeQueue{}, &fakeFiles{}, cfg, nil)
+
+	// then
+	require.NoError(t, err)
 }

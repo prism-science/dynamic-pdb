@@ -125,6 +125,9 @@ type CoordinateIndexSet struct {
 	Chains []IndexedChain
 	// Conformers is nil until the file is read with conformer counts.
 	Conformers *FileConformers
+	// MemberCount is how many whole-model states the last read found (cif.Members), 2 or more;
+	// nil for fewer, when the read could not tell, or for a read before reader 1.2.0.
+	MemberCount *int
 }
 
 // ConformerScope says whether a model file got conformer counts (cif.ConformerCounts).

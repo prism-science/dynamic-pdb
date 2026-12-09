@@ -288,7 +288,7 @@ func (s *Server) selectionSearches(
 			})
 			continue
 		}
-		parsed, text, err := modelSearchFromQuery(ctx, strings.TrimSpace(value))
+		parsed, search, text, err := modelSearchFromQuery(ctx, strings.TrimSpace(value))
 		var paramErr *modelSearchParamError
 		switch {
 		case errors.As(err, &paramErr):
@@ -299,7 +299,6 @@ func (s *Server) selectionSearches(
 		case err != nil:
 			return nil, nil, nil, fmt.Errorf("read search %d: %w", index, err)
 		}
-		search := db.ModelSearch{}
 		if parsed != nil {
 			if !s.modelSearch.enabled {
 				return nil, nil, nil, fmt.Errorf("%w; remove %s from search %d",
@@ -321,7 +320,6 @@ func (s *Server) selectionSearches(
 				return nil, nil, nil, fmt.Errorf("%w; remove %s from search %d",
 					errMetadataFiltersOff, strings.Join(parsed.metadataParameters, ", "), index)
 			}
-			search = parsed.filters
 		}
 		if !seen[text] {
 			seen[text] = true

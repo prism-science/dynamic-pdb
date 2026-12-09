@@ -583,3 +583,167 @@ test("water is dropped and counts keep draft-list solvents while the lists are n
   assert.deepEqual(facts.metadata.ligands, ["SO4"]);
   assert.equal(facts.metadata.atom_count, 2);
 });
+
+/* ---------------------------------------------------------- member_count -- */
+
+// An mmCIF file of `residues` glycines in chain A, one alpha carbon per altloc letter and model.
+function memberMmcif({ residues = 2, letters = ["."], models = [1], occupancy = "0.50" }) {
+  const header = [
+    "data_TEST",
+    "loop_",
+    "_atom_site.group_PDB",
+    "_atom_site.id",
+    "_atom_site.type_symbol",
+    "_atom_site.label_atom_id",
+    "_atom_site.label_alt_id",
+    "_atom_site.label_comp_id",
+    "_atom_site.label_asym_id",
+    "_atom_site.label_entity_id",
+    "_atom_site.label_seq_id",
+    "_atom_site.pdbx_PDB_ins_code",
+    "_atom_site.occupancy",
+    "_atom_site.auth_seq_id",
+    "_atom_site.auth_asym_id",
+    "_atom_site.pdbx_PDB_model_num",
+  ];
+  const rows = [];
+  for (const model of models) {
+    for (let residue = 1; residue <= residues; residue += 1) {
+      for (const letter of letters) {
+        rows.push(`ATOM ${rows.length + 1} C CA ${letter} GLY A 1 ${residue} ? ${occupancy} ${residue} A ${model}`);
+      }
+    }
+  }
+  return [...header, ...rows, "#"].join("\n");
+}
+
+// A PDB-format file of `models` MODEL blocks, each with one two-residue chain.
+function memberPdb(models) {
+  const lines = [];
+  for (let model = 1; model <= models; model += 1) {
+    lines.push(`MODEL     ${String(model).padStart(4)}`);
+    lines.push(atomLine({ serial: 1, name: " CA ", resName: "ALA", resSeq: 1, element: "C" }));
+    lines.push(atomLine({ serial: 2, name: " CA ", resName: "GLY", resSeq: 2, element: "C" }));
+    lines.push("ENDMDL");
+  }
+  return lines;
+}
+
+test("should_count_the_models_when_a_whole_pdb_file_has_several", () => {
+  // when
+  const facts = parseStructureFacts([...memberPdb(3), "END"].join("\n"), "pdb");
+
+  // then
+  assert.equal(facts.metadata.member_count, 3);
+});
+
+test("should_leave_out_member_count_when_the_pdb_text_is_only_the_head_of_the_file", () => {
+  // given: the head of a larger file holds its first two models whole, as the 4 MiB preview limit
+  // cuts a large ensemble.
+  const head = [...memberPdb(2), "MODEL        3"].join("\n");
+
+  // when
+  const facts = parseStructureFacts(head, "pdb", true);
+
+  // then: the first model's counts are there; how many models follow is not known.
+  assert.equal(facts.metadata.atom_count, 2);
+  assert.equal(facts.metadata.member_count, undefined);
+});
+
+test("should_leave_out_member_count_when_the_mmcif_text_is_only_the_head_of_the_file", () => {
+  // when
+  const facts = parseStructureFacts(memberMmcif({ models: [1, 2, 3] }), "mmcif", true);
+
+  // then
+  assert.equal(facts.metadata.member_count, undefined);
+});
+
+test("should_count_altloc_letters_when_each_is_below_the_conformer_occupancy_floor", () => {
+  // given: an altloc ensemble of 12 members, each letter at 1/12.
+  const letters = [..."ABCDEFGHIJKL"];
+
+  // when
+  const facts = parseStructureFacts(memberMmcif({ letters, occupancy: "0.083" }), "mmcif");
+
+  // then
+  assert.equal(facts.metadata.member_count, 12);
+});
+
+test("should_leave_out_member_count_when_a_residue_has_more_letters_than_are_kept", () => {
+  // given: 17 letters, one more than lib/cif keeps a residue.
+  const letters = [..."ABCDEFGHIJKLMNOPQ"];
+
+  // when
+  const facts = parseStructureFacts(memberMmcif({ letters, occupancy: "0.05" }), "mmcif");
+
+  // then
+  assert.equal(facts.metadata.member_count, undefined);
+});
+
+// PDB-format alpha carbons of chain A, one per residue and altloc letter.
+function memberPdbAltlocAtoms(residues, letters) {
+  const lines = [];
+  for (let resSeq = 1; resSeq <= residues; resSeq += 1) {
+    for (const altLoc of letters) {
+      lines.push(atomLine({ serial: lines.length + 1, name: " CA ", resName: "GLY", altLoc, resSeq, element: "C" }));
+    }
+  }
+  return lines;
+}
+
+test("should_count_the_altloc_letters_when_a_single_pdb_model_block_is_followed_by_waters", () => {
+  // given: one MODEL block whose residues carry letters A, B and C, and a water after its ENDMDL.
+  const water = atomLine({ record: "HETATM", serial: 7, name: " O  ", resName: "HOH", chain: "W", element: "O" });
+  const text = ["MODEL        1", ...memberPdbAltlocAtoms(2, ["A", "B", "C"]), "ENDMDL", water, "END"].join("\n");
+
+  // when
+  const facts = parseStructureFacts(text, "pdb");
+
+  // then: the water outside the block opens no second frame.
+  assert.equal(facts.metadata.member_count, 3);
+});
+
+test("should_count_only_the_model_blocks_when_pdb_coordinates_come_before_the_first_model", () => {
+  // given
+  const before = atomLine({ serial: 1, name: " CA ", resName: "ALA", resSeq: 1, element: "C" });
+  const text = [before, ...memberPdb(2), "END"].join("\n");
+
+  // when
+  const facts = parseStructureFacts(text, "pdb");
+
+  // then
+  assert.equal(facts.metadata.member_count, 2);
+});
+
+test("should_leave_out_member_count_when_the_reader_drops_a_polymer_row_of_the_only_frame", () => {
+  // given: every residue carries letters A, B and C, and one more row has no chain (mmCIF) or no
+  // residue number (PDB), so the reader leaves it out unread.
+  const mmcif = memberMmcif({ letters: ["A", "B", "C"] }).replace(/\n#$/, "\nATOM 99 C CA A GLY . 1 3 ? 0.50 3 . 1\n#");
+  const noResidue = atomLine({ serial: 99, name: " CA ", resName: "GLY", altLoc: "A", resSeq: "", element: "C" });
+  const pdb = [...memberPdbAltlocAtoms(2, ["A", "B", "C"]), noResidue, "END"].join("\n");
+
+  // when
+  const fromMmcif = parseStructureFacts(mmcif, "mmcif");
+  const fromPdb = parseStructureFacts(pdb, "pdb");
+
+  // then
+  assert.equal(fromMmcif.metadata.member_count, undefined);
+  assert.equal(fromPdb.metadata.member_count, undefined);
+});
+
+test("should_count_the_altloc_letters_when_a_residue_gives_some_rows_without_label_numbering", () => {
+  // given: each residue's A rows have a label_seq_id and its B rows none, as some refinement
+  // programs write the conformers they add.
+  const rows = [];
+  for (let residue = 1; residue <= 2; residue += 1) {
+    rows.push(`ATOM ${rows.length + 1} C CA A GLY A 1 ${residue} ? 0.50 ${residue} A 1`);
+    rows.push(`ATOM ${rows.length + 1} C CA B GLY A 1 . ? 0.50 ${residue} A 1`);
+  }
+  const text = memberMmcif({ residues: 0 }).replace(/\n#$/, `\n${rows.join("\n")}\n#`);
+
+  // when
+  const facts = parseStructureFacts(text, "mmcif");
+
+  // then: the two parts of each residue are one residue with letters A and B.
+  assert.equal(facts.metadata.member_count, 2);
+});

@@ -51,6 +51,19 @@ func rsccChange(model fixtureModel, replaces *uuid.UUID) ComputedChange {
 	}
 }
 
+// secondRun is another run of change's program on the same files, with a report of its own.
+func secondRun(change ComputedChange) ComputedRun {
+	run := change.Runs[0]
+	run.Ref = "second"
+	run.Name = "second run"
+	run.Inputs = append([]uuid.UUID(nil), run.Inputs...)
+	report := run.Outputs[0]
+	report.ID = uuid.New()
+	report.URI += ".second.json"
+	run.Outputs = []ComputedFile{report}
+	return run
+}
+
 // rsccMetric links an rscc metric to the model's active revision and returns its ID.
 func (f *revisionFixture) rsccMetric(t *testing.T, model fixtureModel) uuid.UUID {
 	t.Helper()
@@ -164,6 +177,95 @@ func Test_should_replace_only_the_metric_with_the_written_key_when_replaces_name
 	assert.Contains(t, fixture.links(t, "model_revision_metrics", "metric_id", model.revisionID), stale.String())
 }
 
+func Test_should_write_a_computed_archive_metric_only_when_the_model_is_not_an_archive_model(t *testing.T) {
+	archiveOrigin := map[string]any{"model_type": string(models.StructureModelTypeMulticonformer), "origin": "archive",
+		"authors": []string{"A. Author"}, "ligands": []string{}, "cofactors": []string{}}
+	cases := map[string]struct {
+		model   func(t *testing.T, fixture *revisionFixture) fixtureModel
+		written bool
+	}{
+		"multiconformer model": {
+			model: func(t *testing.T, fixture *revisionFixture) fixtureModel {
+				return fixture.typedModel(t, models.StructureModelTypeMulticonformer, nil)
+			},
+			written: true,
+		},
+		"ensemble model": {
+			model: func(t *testing.T, fixture *revisionFixture) fixtureModel {
+				return fixture.typedModel(t, models.StructureModelTypeEnsemble, nil)
+			},
+			written: true,
+		},
+		"deposited model": {
+			model: func(t *testing.T, fixture *revisionFixture) fixtureModel {
+				return fixture.typedModel(t, models.StructureModelTypeDeposited, nil)
+			},
+		},
+		"model of archive origin": {
+			model: func(t *testing.T, fixture *revisionFixture) fixtureModel {
+				return fixture.model(t, fixture.entry(t), archiveOrigin)
+			},
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			// given
+			fixture := newRevisionFixture(t)
+			model := testCase.model(t, fixture)
+			writer := newTestWriter(t, fixture)
+			change := rsccChange(model, nil)
+			change.Metrics[0].Key = models.MetricKeyClashscore
+			before := fixture.revisionCount(t, model)
+
+			// when
+			outcome, err := writer.Write(context.Background(), change)
+
+			// then
+			if !testCase.written {
+				require.ErrorContains(t, err, "metric clashscore is an archive metric")
+				assert.Equal(t, before, fixture.revisionCount(t, model))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, ComputedWritten, outcome.Status)
+			metrics, err := fixture.database.Metrics.List(context.Background(), db.MetricFilters{
+				ModelRevisionID: &outcome.RevisionID, Keys: []models.MetricKey{models.MetricKeyClashscore},
+			})
+			require.NoError(t, err)
+			require.Len(t, metrics, 1)
+			assert.Equal(t, new(outcome.RunIDs[0]), metrics[0].RunID)
+		})
+	}
+}
+
+func Test_should_write_every_run_and_its_metric_in_one_revision_when_two_runs_read_the_same_file(t *testing.T) {
+	// given
+	fixture := newRevisionFixture(t)
+	model := fixture.typedModel(t, models.StructureModelTypeMulticonformer, nil)
+	writer := newTestWriter(t, fixture)
+	change := rsccChange(model, nil)
+	second := secondRun(change)
+	change.Runs = append(change.Runs, second)
+	change.Metrics = append(change.Metrics, ComputedMetric{Key: models.MetricKeyClashscore, Value: 3.5, RunRef: second.Ref})
+
+	// when
+	outcome, err := writer.Write(context.Background(), change)
+
+	// then
+	require.NoError(t, err)
+	require.Equal(t, ComputedWritten, outcome.Status)
+	require.Len(t, outcome.RunIDs, 2)
+	require.Len(t, outcome.MetricIDs, 2)
+	for index, runID := range outcome.RunIDs {
+		assert.ElementsMatch(t, []storedRunFile{
+			{ArtifactID: model.file, Direction: "input"},
+			{ArtifactID: model.linkedFile, Direction: "input"},
+			{ArtifactID: change.Runs[index].Outputs[0].ID, Direction: "output"},
+		}, fixture.runFiles(t, runID))
+	}
+	assert.Equal(t, 2, fixture.revisionCount(t, model), "one new revision")
+}
+
 func Test_should_write_nothing_when_a_run_or_metric_check_fails_under_the_entry_lock(t *testing.T) {
 	cases := map[string]func(t *testing.T, fixture *revisionFixture, model fixtureModel) ComputedChange{
 		"an input is not linked to the base revision": func(_ *testing.T, _ *revisionFixture, model fixtureModel) ComputedChange {
@@ -228,19 +330,28 @@ func Test_should_refuse_the_change_before_any_database_access_when_its_runs_or_m
 		"empty input":             func(change *ComputedChange) { change.Runs[0].Inputs[0] = uuid.Nil },
 		"input twice":             func(change *ComputedChange) { change.Runs[0].Inputs[1] = change.Runs[0].Inputs[0] },
 		"output is also an input": func(change *ComputedChange) { change.Runs[0].Outputs[0].ID = change.Runs[0].Inputs[0] },
-		"output without uri":      func(change *ComputedChange) { change.Runs[0].Outputs[0].URI = "" },
-		"output without format":   func(change *ComputedChange) { change.Runs[0].Outputs[0].Format = "" },
-		"output with bad sha256":  func(change *ComputedChange) { change.Runs[0].Outputs[0].SHA256 = "ABC" },
-		"output with bad level":   func(change *ComputedChange) { change.Runs[0].Outputs[0].Level = "L9" },
-		"output with bad type":    func(change *ComputedChange) { change.Runs[0].Outputs[0].Type = "report" },
-		"negative output size":    func(change *ComputedChange) { change.Runs[0].Outputs[0].SizeBytes = -1 },
-		"unknown metric key":      func(change *ComputedChange) { change.Metrics[0].Key = "cc_mask" },
-		"archive metric key":      func(change *ComputedChange) { change.Metrics[0].Key = models.MetricKeyRFree },
-		"metric twice":            func(change *ComputedChange) { change.Metrics = append(change.Metrics, change.Metrics[0]) },
-		"metric not a number":     func(change *ComputedChange) { change.Metrics[0].Value = math.NaN() },
-		"metric infinite":         func(change *ComputedChange) { change.Metrics[0].Value = math.Inf(1) },
-		"metric of unknown run":   func(change *ComputedChange) { change.Metrics[0].RunRef = "other" },
-		"metric replaces nil id":  func(change *ComputedChange) { change.Metrics[0].Replaces = new(uuid.Nil) },
+		"output is another run's input": func(change *ComputedChange) {
+			other := secondRun(*change)
+			other.Inputs = append(other.Inputs, change.Runs[0].Outputs[0].ID)
+			change.Runs = append(change.Runs, other)
+		},
+		"output of two runs": func(change *ComputedChange) {
+			other := secondRun(*change)
+			other.Outputs[0].ID = change.Runs[0].Outputs[0].ID
+			change.Runs = append(change.Runs, other)
+		},
+		"output without uri":     func(change *ComputedChange) { change.Runs[0].Outputs[0].URI = "" },
+		"output without format":  func(change *ComputedChange) { change.Runs[0].Outputs[0].Format = "" },
+		"output with bad sha256": func(change *ComputedChange) { change.Runs[0].Outputs[0].SHA256 = "ABC" },
+		"output with bad level":  func(change *ComputedChange) { change.Runs[0].Outputs[0].Level = "L9" },
+		"output with bad type":   func(change *ComputedChange) { change.Runs[0].Outputs[0].Type = "report" },
+		"negative output size":   func(change *ComputedChange) { change.Runs[0].Outputs[0].SizeBytes = -1 },
+		"unknown metric key":     func(change *ComputedChange) { change.Metrics[0].Key = "cc_mask" },
+		"metric twice":           func(change *ComputedChange) { change.Metrics = append(change.Metrics, change.Metrics[0]) },
+		"metric not a number":    func(change *ComputedChange) { change.Metrics[0].Value = math.NaN() },
+		"metric infinite":        func(change *ComputedChange) { change.Metrics[0].Value = math.Inf(1) },
+		"metric of unknown run":  func(change *ComputedChange) { change.Metrics[0].RunRef = "other" },
+		"metric replaces nil id": func(change *ComputedChange) { change.Metrics[0].Replaces = new(uuid.Nil) },
 		"neither metric nor metadata": func(change *ComputedChange) {
 			change.Metrics = nil
 		},

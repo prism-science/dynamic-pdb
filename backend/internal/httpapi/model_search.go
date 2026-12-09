@@ -135,6 +135,8 @@ func (s *Server) ListModelsAcrossEntries(
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
 	}
+	searchToRun := modelSearchToRun(search, params.IncludeObsolete)
+	filters.Search = &searchToRun
 	activeState := domainmodels.RevisionStateActive
 	activeEntryState := domainmodels.EntryStateActive
 	activeModelState := domainmodels.ModelStateActive
@@ -189,7 +191,6 @@ func (s *Server) ListModelsAcrossEntries(
 	// which read every match, count against the search limit; other pages are cheap.
 	firstPage := page.Cursor == nil && page.Offset == nil
 	if search != nil {
-		filters.Search = &search.filters
 		filters.SearchMatchesFew = page.Cursor != nil && page.Cursor.ModelSearchMatchesFew
 	}
 	if (firstPage || filters.SearchMatchesFew) && s.modelSearch.limiter.respondOnLimit(w, r) {
@@ -355,8 +356,12 @@ func (s *Server) activeEntryInfoByID(ctx context.Context, entryIDs []string) (ma
 	if err != nil {
 		return nil, fmt.Errorf("list entries of model search results: %w", err)
 	}
+	registryEntries, err := s.registryEntriesOfSuccessors(ctx, archiveStatusesOf(revisions))
+	if err != nil {
+		return nil, fmt.Errorf("read successors of model search result entries: %w", err)
+	}
 	for _, revision := range revisions {
-		info, err := entryInfoAttributesFromRevision(revision)
+		info, err := entryInfoAttributesFromRevision(revision, registryEntries)
 		if err != nil {
 			return nil, fmt.Errorf("build entry of model search result: %w", err)
 		}
@@ -505,6 +510,20 @@ func modelSearchFromParams(params ListModelsAcrossEntriesParams) (*parsedModelSe
 	return search, nil
 }
 
+// modelSearchToRun is the search a GET /v1/models request runs: the filters of parsed (none when
+// it is nil) and, unless includeObsolete is true, the default exclusion of entries the PDB
+// removed from its archive, which keeps the entries the pdb_id filter names.
+func modelSearchToRun(parsed *parsedModelSearch, includeObsolete *bool) db.ModelSearch {
+	search := db.ModelSearch{}
+	if parsed != nil {
+		search = parsed.filters
+	}
+	if !includesObsolete(includeObsolete) {
+		search.ExcludeRemovedEntries = &db.RemovedEntryExclusion{NamedPDBIDs: search.PDBIDs}
+	}
+	return search
+}
+
 // modelSearchPagingParameters are the GET /v1/models parameters that choose a page of results,
 // not which models match.
 var modelSearchPagingParameters = map[string]bool{"limit": true, "offset": true, "cursor": true}
@@ -530,8 +549,9 @@ var modelSearchFilterParameters = sync.OnceValues(func() (map[string]bool, error
 })
 
 // modelSearchFromQuery reads a search given as the query string of a GET /v1/models request,
-// as POST /v1/selections takes it. It returns the search (nil when the query has no filter) and
-// the query in a fixed form: parameters sorted by name. A query that GET /v1/models would read
+// as POST /v1/selections takes it. It returns the search's filters (nil when the query has
+// none), the search to run (modelSearchToRun), and the query in a fixed form: parameters sorted
+// by name. A query that GET /v1/models would read
 // differently is refused with *modelSearchParamError:
 //   - a parameter GET /v1/models does not define, so a misspelled filter never widens the
 //     search to every model;
@@ -539,35 +559,37 @@ var modelSearchFilterParameters = sync.OnceValues(func() (map[string]bool, error
 //
 // Values are read by GET /v1/models's own generated binder, then as modelSearchFromParams reads
 // that request's parameters.
-func modelSearchFromQuery(ctx context.Context, query string) (*parsedModelSearch, string, error) {
+func modelSearchFromQuery(ctx context.Context, query string) (*parsedModelSearch, db.ModelSearch, string, error) {
 	values, err := url.ParseQuery(strings.TrimPrefix(query, "?"))
 	if err != nil {
-		return nil, "", &modelSearchParamError{parameter: "query", problem: "not a URL query string: " + err.Error()}
+		return nil, db.ModelSearch{}, "", &modelSearchParamError{
+			parameter: "query", problem: "not a URL query string: " + err.Error(),
+		}
 	}
 	filterParameters, err := modelSearchFilterParameters()
 	if err != nil {
-		return nil, "", err
+		return nil, db.ModelSearch{}, "", err
 	}
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		switch {
 		case modelSearchPagingParameters[name]:
-			return nil, "", &modelSearchParamError{
+			return nil, db.ModelSearch{}, "", &modelSearchParamError{
 				parameter: name,
 				problem:   "chooses a page of results; a saved search holds every result, so leave it out",
 			}
 		case !filterParameters[name]:
-			return nil, "", &modelSearchParamError{parameter: name, problem: "is not a GET /v1/models filter"}
+			return nil, db.ModelSearch{}, "", &modelSearchParamError{parameter: name, problem: "is not a GET /v1/models filter"}
 		}
 	}
 	params, err := bindModelSearchQuery(ctx, values)
 	if err != nil {
-		return nil, "", err
+		return nil, db.ModelSearch{}, "", err
 	}
 	search, err := modelSearchFromParams(params)
 	if err != nil {
-		return nil, "", err
+		return nil, db.ModelSearch{}, "", err
 	}
-	return search, values.Encode(), nil
+	return search, modelSearchToRun(search, params.IncludeObsolete), values.Encode(), nil
 }
 
 // bindModelSearchQuery reads values with the generated parameter binder of GET /v1/models, so a

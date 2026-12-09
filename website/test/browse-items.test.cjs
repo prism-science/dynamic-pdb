@@ -92,3 +92,17 @@ test("should_shorten_the_method_and_print_dates_in_utc", () => {
   assert.equal(formatBrowseDate("not a date"), null);
   assert.equal(formatBrowseDate(null), null);
 });
+
+test("should_tag_an_entry_the_pdb_removed_when_the_list_includes_it", () => {
+  // given
+  const base = { id: "dpdb_g88ss939", external_refs: { pdb: "8CM8" }, updated_at: "2026-11-30T23:30:00Z" };
+  const removed = { ...base, archive_status: { state: "withdrawn", superseded_by: [] } };
+
+  // when
+  const removedItem = toBrowseItem(removed);
+  const currentItem = toBrowseItem(base);
+
+  // then
+  assert.equal(removedItem.archiveTag, "Withdrawn");
+  assert.equal(currentItem.archiveTag, null);
+});

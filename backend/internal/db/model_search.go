@@ -81,6 +81,9 @@ type ModelSearch struct {
 	MissingMetrics []models.MetricKey
 	// Flagged true matches models with an open review flag, false models without one.
 	Flagged *bool
+	// ExcludeRemovedEntries leaves out the models of entries the PDB removed, except the entries
+	// it names. Nil keeps them.
+	ExcludeRemovedEntries *RemovedEntryExclusion
 }
 
 // ResidueFilter matches a model by the conformer counts of its coordinate file, as the
@@ -209,6 +212,7 @@ func modelSearchConditions(search ModelSearch, shape searchShape, args map[strin
 		metricSearchConditions,
 		refinementSoftwareSearchConditions,
 		reviewFlagSearchConditions,
+		removedEntrySearchConditions,
 	}
 	conditions := make([]string, 0)
 	for _, build := range builders {
@@ -219,6 +223,16 @@ func modelSearchConditions(search ModelSearch, shape searchShape, args map[strin
 		conditions = append(conditions, built...)
 	}
 	return conditions, nil
+}
+
+// removedEntrySearchConditions leaves out the models of entries the PDB removed, as the search's
+// exclusion asks.
+func removedEntrySearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+	if search.ExcludeRemovedEntries == nil {
+		return nil, nil
+	}
+	return []string{removedEntryExclusionCondition(
+		"models.entry_id", *search.ExcludeRemovedEntries, "search_removed_entry_", args)}, nil
 }
 
 func entrySearchConditions(search ModelSearch, args map[string]any) ([]string, error) {

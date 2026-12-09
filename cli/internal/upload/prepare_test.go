@@ -319,3 +319,62 @@ func (g gatedRCSB) GetEntry(ctx context.Context, pdbID string) (map[string]any, 
 	}
 	return g.fakeRCSB.GetEntry(ctx, pdbID)
 }
+
+// pdbThreeModels is a whole PDB-format file of three MODEL blocks.
+const pdbThreeModels = "MODEL        1\n" +
+	"ATOM      1  CA  ALA A   1      11.104  13.207   9.447  1.00 20.00           C\n" +
+	"ENDMDL\nMODEL        2\n" +
+	"ATOM      1  CA  ALA A   1      11.204  13.207   9.447  1.00 20.00           C\n" +
+	"ENDMDL\nMODEL        3\n" +
+	"ATOM      1  CA  ALA A   1      11.304  13.207   9.447  1.00 20.00           C\n" +
+	"ENDMDL\nEND\n"
+
+// uploadMemberCount uploads one model of the given type whose coordinates are pdbThreeModels, with
+// member_count read from them, and returns the model's metadata as sent.
+func uploadMemberCount(t *testing.T, modelType string) map[string]any {
+	t.Helper()
+	dataRoot := t.TempDir()
+	writeFile(t, dataRoot, "models/5amf_model.pdb", pdbThreeModels)
+	uploadManifest := simpleManifest(dataRoot)
+	model := &uploadManifest.Entries[0].Models[0]
+	model.ModelType = modelType
+	model.Metrics = manifest.Metrics{}
+	model.Metadata = manifest.ModelMetadata{"member_count": {{
+		Source:  manifest.Source{Artifact: "coordinates"},
+		Extract: manifest.Extract{PDB: &manifest.ExtractRule{Field: "member_count"}},
+	}}}
+	manifestPath := filepath.Join(t.TempDir(), manifest.DefaultFilename)
+	writeTestManifest(t, manifestPath, uploadManifest)
+	dynamicPDBClient := &fakeDynamicPDBClient{}
+
+	_, err := New(dynamicPDBClient, fakeRCSB{}, NoopProgress{}, 1).Upload(context.Background(), manifestPath)
+
+	require.NoError(t, err)
+	models := modelRequests(dynamicPDBClient.models)
+	require.Len(t, models, 1)
+	return models[0].Metadata
+}
+
+func Test_should_send_the_member_count_as_a_number_when_the_model_is_an_ensemble(t *testing.T) {
+	// given: an Ensemble whose coordinates hold three MODEL blocks.
+	modelType := manifest.ModelTypeEnsemble
+
+	// when
+	metadata := uploadMemberCount(t, modelType)
+
+	// then
+	assert.Equal(t, 3, metadata["member_count"])
+}
+
+func Test_should_leave_out_the_member_count_when_the_model_is_not_an_ensemble(t *testing.T) {
+	// given: a Multiconformer model and a model without a type, each with three MODEL blocks.
+	multiconformerType, noType := "Multiconformer", ""
+
+	// when
+	multiconformer := uploadMemberCount(t, multiconformerType)
+	untyped := uploadMemberCount(t, noType)
+
+	// then: the API takes member_count on Ensembles only, as the website upload sends it.
+	assert.NotContains(t, multiconformer, "member_count")
+	assert.NotContains(t, untyped, "member_count")
+}

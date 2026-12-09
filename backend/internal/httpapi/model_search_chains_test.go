@@ -77,7 +77,7 @@ func Test_should_read_the_mode_when_a_saved_search_query_sets_it(t *testing.T) {
 	query := "protein_chain_mode=every&protein_chain_length_min=301"
 
 	// when
-	search, text, err := modelSearchFromQuery(context.Background(), query)
+	search, _, text, err := modelSearchFromQuery(context.Background(), query)
 
 	// then
 	require.NoError(t, err)

@@ -187,7 +187,9 @@ modelCompoundsJob:
 # structure factors, with the pinned cctbx (backend/mmtbx), and stores each value in a new
 # revision of the model with the run that computed it. Off: dev and production switch it on in
 # their own PRs, and backend/config/<env>.yml keeps a switched-on job in dry runs (counts only)
-# until model_rscc.dry_run is false there. See the README, "Model RSCC job".
+# until model_rscc.dry_run is false there. With molprobity.enabled there, the same pods also
+# compute MolProbity scores and clashscores, within these limits. See the README, "Model RSCC
+# job" and "MolProbity calculator".
 modelRsccJob:
   enabled: false
   schedule: "0 * * * *"
@@ -198,10 +200,11 @@ modelRsccJob:
   backoffLimit: 0
   # Pods that share the queue; each scores one model at a time on one CPU.
   parallelism: 1
-  # A pod claims models for 50 minutes (backend config claim_for); its last model may take
-  # modelTimeout plus two downloads and an upload (10 minutes each at most). This ends a run that
-  # hangs after all of that.
-  activeDeadlineSeconds: 7200
+  # A pod claims models for 50 minutes (backend config claim_for); its last model may take, for
+  # the RSCC and then MolProbity (backend config molprobity.enabled), modelTimeout plus two
+  # downloads and an upload each (10 minutes each at most): 50 + 2 × (30 + 3 × 10) = 170 minutes.
+  # This ends a run that hangs after all of that.
+  activeDeadlineSeconds: 10800
   image:
     repository: harbor.astera.sh/dynamicpdb/dynamic-pdb-mmtbx-job
     # deploy/appset.yaml sets the deployed commit's tag once it is applied with this job in it.
@@ -271,6 +274,12 @@ coordinateIndexJob:
   # its fill of every set (222,236 on prod, 8 on dev) is done. Left on with nothing to queue, each
   # run would page through every set for nothing.
   residueFill: false
+  # Sends every done file read before the reader that counts ensemble members (1.2.0), whose file
+  # is the primary file of an active Ensemble revision without member_count, back to pending as a
+  # fill row, so it is read again with its member count (#237). Waits while fill rows are pending.
+  # Off again once a run logs member_count_fill_sets_requeued=0 and none are pending. See the
+  # README, "Member counts".
+  memberCountFill: false
   # The largest statement stores the chains of one file (2,000 per insert).
   statementTimeout: 30s
   # The largest file (538 MB, 100 members) streamed with a 40 MB peak in the S3 spike; the limit
@@ -341,7 +350,12 @@ archiveRederiveJob:
       memory: 512Mi
 
 altlocRecomputeJob:
-  enabled: false
+  # The CronJob exists only where enabled is true and the environment (backend.configProfile:
+  # dev or production) is listed in environments. Dev and production share this file, so the
+  # list is what switches it per environment; it is on for both. See deploy/README.md,
+  # "altloc_fraction recompute".
+  enabled: true
+  environments: [dev, production]
   # Daily at 03:15, away from the mmseqs job (00:00), the checksum job (every hour at :00) and the
   # archive re-derivation (every hour at :30).
   schedule: "15 3 * * *"
@@ -374,6 +388,38 @@ altlocRecomputeJob:
     limits:
       cpu: 500m
       memory: 256Mi
+
+archiveImportJob:
+  # Adds newly released PDB entries that meet the inclusion rule (backend/config/<env>.yml,
+  # archive_import), each as an active entry with its Deposited model. A CronJob renders only when
+  # its mode is enabled here; a rendered one whose mode is off in backend/config/<env>.yml logs
+  # "archive import disabled" and exits. See README.md, "Archive import job".
+  weekly:
+    enabled: false
+    # Wednesdays 02:15 UTC, after the PDB's weekly release (Wednesday 00:00 UTC), away from the
+    # checksum job (:00), the re-derivation job (:30) and the mmseqs job (00:00).
+    schedule: "15 2 * * 3"
+  backfill:
+    enabled: false
+    # Nightly 23:15 UTC, off-peak; each run adds at most max_entries_per_run entries.
+    schedule: "15 23 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  backoffLimit: 0
+  # A run takes no new page after run_for (110 minutes by default); this ends one that hangs, and
+  # a backfill run before the Wednesday weekly run starts.
+  activeDeadlineSeconds: 7800
+  # Replaces the backend's 10s statement_timeout for the job only.
+  statementTimeout: 30s
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
 
 ingress:
   className: traefik

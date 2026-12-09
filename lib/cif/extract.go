@@ -199,20 +199,20 @@ type atomSiteReader struct {
 	columns atomSiteColumns
 	tally   *coordinateTally
 	// polymer feeds the polymer-residue atoms to conformers, as the coordinate index reads them:
-	// altloc_fraction comes from the same counting as conformer_count.
+	// altloc_fraction comes from the same counting as conformer_count, and member_count from the
+	// same members as the index (fileMembers).
 	polymer    *indexAtomSite
 	conformers *conformerAccumulator
 	// started is set after the first row; firstModel is that row's model number.
 	started    bool
 	firstModel string
-	lastModel  string
 }
 
 // atomSiteColumns holds the index of each column the reader uses, -1 when the
 // loop does not have it.
 type atomSiteColumns struct {
 	model, group, compound, asymID, authSeqID, insCode, atomID, element int
-	authAsymID, labelSeqID, altID, occupancy, entityID                  int
+	authAsymID, labelSeqID, entityID                                    int
 }
 
 func newAtomSiteReader(columns []string) *atomSiteReader {
@@ -237,8 +237,6 @@ func newAtomSiteReader(columns []string) *atomSiteReader {
 			element:    index("type_symbol"),
 			authAsymID: index("auth_asym_id"),
 			labelSeqID: index("label_seq_id"),
-			altID:      index("label_alt_id"),
-			occupancy:  index("occupancy"),
 			entityID:   index("label_entity_id"),
 		},
 		tally:      newCoordinateTally(),
@@ -262,12 +260,6 @@ func (r *atomSiteReader) add(row []string) {
 	if !r.started {
 		r.started = true
 		r.firstModel = model
-		r.lastModel = model
-		tally.modelCount = 1
-	}
-	if model != r.lastModel {
-		r.lastModel = model
-		tally.modelCount++
 	}
 	laterModel := model != r.firstModel
 	group := strings.ToUpper(cell(row, columns.group))
@@ -311,9 +303,7 @@ func (r *atomSiteReader) add(row []string) {
 		seq:     firstNonEmpty(cell(row, columns.authSeqID), cell(row, columns.labelSeqID)),
 		insCode: cell(row, columns.insCode),
 	}
-	tally.addResidue(chain, residue, cell(row, columns.altID), func() float64 {
-		return parseOccupancy(cell(row, columns.occupancy))
-	})
+	tally.addResidue(chain, residue)
 }
 
 const (
@@ -345,7 +335,9 @@ func (r *atomSiteReader) result(complete bool) (*AtomStats, map[compoundInstance
 		stats.AltlocFraction = fraction
 		stats.altlocCounted = true
 	}
-	stats.MemberCount = wholeModelStates(tally.modelCount, tally)
+	if members := fileMembers(r.polymer.frames(), r.polymer.skipped, r.conformers); members != nil {
+		stats.MemberCount = &members.Count
+	}
 	if stats.AtomCount == 0 {
 		return nil, instances, ""
 	}
@@ -378,39 +370,6 @@ func readAtomSite(document *Document) (*AtomStats, map[compoundInstance]instance
 		}
 	}
 	return reader.result(table.Complete && !document.timedOut)
-}
-
-// wholeModelStates returns how many whole-model states the coordinates hold, nil when fewer than
-// two: the coordinate models when there are several, otherwise the altloc letters on every polymer
-// residue. Whether such letters make an ensemble is for the model's type to say.
-func wholeModelStates(modelCount int, tally *coordinateTally) *int {
-	if modelCount > 1 {
-		return &modelCount
-	}
-	if len(tally.residues) == 0 {
-		return nil
-	}
-	var shared map[string]struct{}
-	for residue := range tally.residues {
-		letters := tally.positions[residue]
-		if shared == nil {
-			shared = make(map[string]struct{}, len(letters))
-			for letter := range letters {
-				shared[letter] = struct{}{}
-			}
-			continue
-		}
-		for letter := range shared {
-			if _, present := letters[letter]; !present {
-				delete(shared, letter)
-			}
-		}
-	}
-	if len(shared) < 2 {
-		return nil
-	}
-	count := len(shared)
-	return &count
 }
 
 func isWater(compound string) bool {

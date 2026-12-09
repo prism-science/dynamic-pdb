@@ -83,6 +83,20 @@ func (q *DatabaseQueue) RequeueForConformersAfter(
 	return page, nil
 }
 
+func (q *DatabaseQueue) RequeueForMemberCountsAfter(
+	ctx context.Context,
+	after uuid.UUID,
+	limit int,
+	version string,
+	now time.Time,
+) (models.RequeuedSetsPage, error) {
+	page, err := q.database.CoordinateIndex.RequeueForMemberCountsAfter(ctx, after, limit, version, now)
+	if err != nil {
+		return models.RequeuedSetsPage{}, fmt.Errorf("coordinate index queue: %w", err)
+	}
+	return page, nil
+}
+
 func (q *DatabaseQueue) DepositedFileOf(ctx context.Context, artifactID uuid.UUID) (*models.DepositedFile, error) {
 	file, err := q.database.CoordinateIndex.DepositedFileOf(ctx, artifactID)
 	if err != nil {
@@ -126,6 +140,7 @@ func (q *DatabaseQueue) Save(
 		ArtifactID:    artifactID,
 		ReaderVersion: cif.CoordinateIndexVersion,
 		ReadAt:        readAt,
+		MemberCount:   read.MemberCount(),
 		Resolve: func(fasta models.ModelFileFASTA) (db.ResolvedIndex, error) {
 			resolved, err := resolveIndex(read, fasta)
 			if err != nil {

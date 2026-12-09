@@ -6,6 +6,7 @@ import { useId, useState, useTransition, type FormEvent, type ReactNode } from "
 
 import {
   activeFilterCount,
+  browseEntriesHref,
   browseSearchHref,
   criteriaFromPanel,
   FILTER_BLOCKS,
@@ -49,11 +50,26 @@ const GROUPS_OPEN_BY_DEFAULT = new Set(["entry", "model"]);
  * Every reader gets every filter, the review flags one included (researcher
  * answer of 17 Nov, Q4); only the issues of a flag are for reviewers and
  * admins, and the API decides that per request.
+ *
+ * "Include obsolete entries" is not a filter: it brings back the entries the
+ * PDB removed from its archive, which the list and the search leave out by
+ * default. Ticked alone, /browse stays the entry list and keeps its text
+ * search (textQuery).
  */
-export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteria }) {
+export default function FilterPanel({
+  criteria,
+  includeObsolete,
+  textQuery,
+}: {
+  criteria: ModelSearchCriteria;
+  includeObsolete: boolean;
+  textQuery: string;
+}) {
   const router = useRouter();
   const bodyId = useId();
+  const includeObsoleteHelpId = useId();
   const [values, setValues] = useState<PanelValues>(() => panelValuesFromCriteria(criteria));
+  const [includeObsoleteChecked, setIncludeObsoleteChecked] = useState(includeObsolete);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [problems, setProblems] = useState<PanelProblem[]>([]);
   // Narrow screens only: the panel folds away above the results.
@@ -82,7 +98,12 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
     if (found.length > 0) {
       return;
     }
-    startSearch(() => router.push(browseSearchHref(criteriaFromPanel(merged))));
+    const appliedCriteria = criteriaFromPanel(merged);
+    const href =
+      appliedCriteria.length > 0
+        ? browseSearchHref(appliedCriteria, includeObsoleteChecked)
+        : browseEntriesHref(textQuery, includeObsoleteChecked);
+    startSearch(() => router.push(href));
   }
 
   function renderFilter(filter: ModelSearchFilter) {
@@ -256,6 +277,22 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
           );
         })}
 
+        <div className={styles.option} data-include-obsolete="">
+          <label className={styles.choice}>
+            <input
+              type="checkbox"
+              checked={includeObsoleteChecked}
+              aria-describedby={includeObsoleteHelpId}
+              onChange={(event) => setIncludeObsoleteChecked(event.target.checked)}
+            />
+            <span>Include obsolete entries</span>
+          </label>
+          <p className={styles.fieldHelp} id={includeObsoleteHelpId}>
+            Entries the PDB obsoleted, withdrew, removed or transferred, which the list leaves out
+            unless this is ticked. A search by PDB ID finds them anyway.
+          </p>
+        </div>
+
         {problems.length > 0 ? (
           <p className={styles.panelProblem} role="alert">
             Fix the marked fields to search.
@@ -265,8 +302,8 @@ export default function FilterPanel({ criteria }: { criteria: ModelSearchCriteri
           <button type="submit" className={styles.applyButton} disabled={searching}>
             {searching ? "Searching…" : "Apply filters"}
           </button>
-          {activeCount > 0 ? (
-            <Link className={styles.clearLink} href="/browse">
+          {activeCount > 0 || includeObsolete ? (
+            <Link className={styles.clearLink} href={browseEntriesHref(textQuery)}>
               Clear filters
             </Link>
           ) : null}

@@ -24,6 +24,8 @@ env:
   # The mmtbx job image's (backend/mmtbx/Dockerfile), shared the same way.
   DYNAMIC_PDB_MMTBX_GO_IMAGE: golang:1.26-alpine
   DYNAMIC_PDB_MMTBX_RUNTIME_IMAGE: mambaorg/micromamba:2.10.0-debian13-slim
+  # The stage that builds Reduce and Probe for the molprobity job.
+  DYNAMIC_PDB_MMTBX_TOOLS_IMAGE: debian:trixie-slim
   BACKEND_COVERAGE_THRESHOLD: "30"
   WEBSITE_COVERAGE_THRESHOLD: "45"
   GOLANGCI_LINT_VERSION: "v2.11"
@@ -499,6 +501,7 @@ jobs:
             --build-context lib=lib \
             --build-arg GO_IMAGE="${DYNAMIC_PDB_MMTBX_GO_IMAGE}" \
             --build-arg RUNTIME_IMAGE="${DYNAMIC_PDB_MMTBX_RUNTIME_IMAGE}" \
+            --build-arg TOOLS_IMAGE="${DYNAMIC_PDB_MMTBX_TOOLS_IMAGE}" \
             -t "${IMAGE}:${DEPLOY_IMAGE_TAG}" \
             -t "${IMAGE}:${MOVING_IMAGE_TAG}" \
             -t "${IMAGE}:${DEV_DEPLOY_IMAGE_TAG}" \

@@ -43,6 +43,10 @@ validation:
 data_sync:
   # Coordinate-change revisions stay off until the checksum job has copied the coordinate files.
   coordinate_revisions: false
+  # Archive models with no residue data get RCSB's per-residue values on a run that applies no
+  # newer version: on locally, so it can be tested. Dev and production turn it on in their own
+  # switch-on PRs, dev first.
+  fill_missing_residue_data: true
 entries:
   # Reviewers can soft-delete entries, so the delete button can be tested locally.
   delete_enabled: true
@@ -68,6 +72,10 @@ coordinate_index:
   # Each read also stores the file's conformer counts (S3). On locally; dev and production switch
   # them on in their own PR. See deploy/README.md, "Conformer counts".
   residue_counts: true
+  # Each active Ensemble revision without member_count gets the member count its primary file's
+  # read found, as a new revision (#237). Merged dark: off until its switch-on PR. See
+  # deploy/README.md, "Member counts".
+  member_counts: false
 model_search:
   # Search filters on GET /v1/models (S1) are on locally, so the website's search can be built
   # against them before dev and production switch them on.
@@ -92,3 +100,24 @@ downloads:
   # Bulk-download archives (/v1/downloads, B2) are on locally, with selections, so the website's
   # download panel can be built against them. The archive worker runs as its own binary.
   enabled: true
+archive_import:
+  # The archive import job adds newly released PDB entries that meet the rule, each as an active
+  # entry with its Deposited model. See deploy/README.md, "Archive import job". To stop a mode, set
+  # its enabled: false.
+  weekly:
+    enabled: false
+    # The first release date the weekly run looks at (YYYY-MM-DD), required when weekly is on:
+    # its first window starts here, so the weekly run never backfills.
+    first_release_date: ""
+  backfill:
+    enabled: false
+    # The release window to backfill (YYYY-MM-DD, both included), required when backfill is on.
+    released_from: ""
+    released_to: ""
+  # The inclusion rule recovered from the entries Dynamic PDB holds. A changed rule judges the
+  # entries it skipped again when a run lists them.
+  rule:
+    methods:
+      - X-RAY DIFFRACTION
+    require_structure_factors: true
+    resolution_below: 2.0

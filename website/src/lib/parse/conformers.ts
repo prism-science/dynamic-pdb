@@ -84,6 +84,8 @@ interface PolymerAtom {
   compound: string;
   labelAsym: string;
   labelSeq: string;
+  /** Set when the row has no auth_seq_id and authSeq is its label_seq_id. */
+  authSeqFromLabel: boolean;
   altID: string;
   atomName: string;
   element: string;
@@ -93,20 +95,27 @@ interface PolymerAtom {
 /** The first model's polymer residues with the highest heavy-atom occupancy of each letter. */
 export class ConformerTally {
   private readonly residues = new Map<string, Map<string, number>>();
+  /** The author numbering and compound of each label-keyed residue whose rows give their own
+   *  (lib/cif's authorOfLabel), in the form an author-keyed residue's key ends with. */
+  private readonly labelAuthors = new Map<string, string>();
   /** Set once the residues ran past lib/cif's bound: no altloc_fraction then. */
   overflow = false;
+  /** Set once a first-model row could not be read or was left out by its reader, or a residue had
+   *  more letters than are kept: a letter may be missing, so there is no member count (lib/cif's
+   *  fileMembers). */
+  private lettersIncomplete = false;
 
   add(atom: PolymerAtom): void {
     if (!atom.firstModel || this.overflow) {
       return;
     }
     if (!plainText(atom.labelAsym, atom.labelSeq, atom.altID, atom.atomName, atom.element, atom.occupancy)) {
+      this.lettersIncomplete = true;
       return;
     }
-    const key =
-      atom.labelAsym !== "" && atom.labelSeq !== ""
-        ? `L\u0000${atom.labelAsym}\u0000${atom.labelSeq}\u0000${atom.compound}`
-        : `A\u0000${atom.chain}\u0000${atom.authSeq}\u0000${atom.insCode}\u0000${atom.compound}`;
+    const byLabel = atom.labelAsym !== "" && atom.labelSeq !== "";
+    const author = `${atom.chain}\u0000${atom.authSeq}\u0000${atom.insCode}\u0000${atom.compound}`;
+    const key = byLabel ? `L\u0000${atom.labelAsym}\u0000${atom.labelSeq}\u0000${atom.compound}` : `A\u0000${author}`;
     let letters = this.residues.get(key);
     if (letters === undefined) {
       if (this.residues.size >= MAX_INDEXED_RESIDUES) {
@@ -115,17 +124,29 @@ export class ConformerTally {
       }
       letters = new Map<string, number>();
       this.residues.set(key, letters);
+      if (byLabel && !atom.authSeqFromLabel) {
+        this.labelAuthors.set(key, author);
+      }
     }
     if (atom.altID === "" || isHydrogenAtom(atom.element, atom.atomName)) {
       return;
     }
     const highest = letters.get(atom.altID);
     if (highest === undefined && letters.size >= MAX_ALT_POSITIONS_PER_RESIDUE) {
+      this.lettersIncomplete = true;
       return;
     }
     const occupancy = occupancyValue(atom.occupancy);
     if (highest === undefined || occupancy > highest) {
       letters.set(atom.altID, occupancy);
+    }
+  }
+
+  /** A polymer row the reader left out (a chain, residue or compound field that is not plain
+   *  text): when it is the first model's, a letter may be missing. */
+  dropRow(firstModel: boolean): void {
+    if (firstModel) {
+      this.lettersIncomplete = true;
     }
   }
 
@@ -142,6 +163,49 @@ export class ConformerTally {
     }
     return multiConformer / this.residues.size;
   }
+
+  /** member_count as lib/cif's fileMembers gives it: the model frames when there are several
+   *  (`frames` counts those with a coordinate row of any kind), otherwise the letters found on a
+   *  heavy atom of every polymer residue, at any occupancy; null for fewer than two, or when a
+   *  letter may be missing. */
+  memberCount(frames: number): number | null {
+    if (frames > 1) {
+      return frames;
+    }
+    if (frames === 0 || this.overflow || this.lettersIncomplete) {
+      return null;
+    }
+    const residues = [...this.residueLetters().values()];
+    if (residues.some((letters) => letters.size > MAX_ALT_POSITIONS_PER_RESIDUE)) {
+      return null;
+    }
+    const [first, ...others] = residues;
+    if (first === undefined) {
+      return null;
+    }
+    const shared = [...first].filter((letter) => others.every((letters) => letters.has(letter)));
+    return shared.length >= 2 ? shared.length : null;
+  }
+
+  /** Each residue's letters, as lib/cif's residueLetters joins them: an author-keyed residue joins
+   *  the label-keyed residue of its compound whose rows give the same author numbering, when
+   *  exactly one does, so a residue read in two parts is one residue. */
+  private residueLetters(): Map<string, Set<string>> {
+    const labelByAuthor = new Map<string, string | null>();
+    for (const [key, author] of this.labelAuthors) {
+      labelByAuthor.set(author, labelByAuthor.has(author) ? null : key);
+    }
+    const residues = new Map<string, Set<string>>();
+    for (const [key, letters] of this.residues) {
+      const target = (key.startsWith("A\u0000") && labelByAuthor.get(key.slice(2))) || key;
+      const joined = residues.get(target) ?? new Set<string>();
+      residues.set(target, joined);
+      for (const letter of letters.keys()) {
+        joined.add(letter);
+      }
+    }
+    return residues;
+  }
 }
 
 /** The polymer-residue rule for mmCIF rows, as lib/cif's coordinate index reads them: ATOM rows,
@@ -151,6 +215,10 @@ export class MmcifPolymerReader {
   private readonly column: Record<string, number>;
   private readonly noGroupColumn: boolean;
   private firstModel: string | undefined;
+  private lastModel: string | undefined;
+  /** The model frames read so far, as lib/cif counts them: runs of rows of one model, whatever
+   *  the rows hold. */
+  frames = 0;
 
   constructor(
     loop: CifLoop,
@@ -177,6 +245,10 @@ export class MmcifPolymerReader {
     if (this.firstModel === undefined) {
       this.firstModel = model;
     }
+    if (this.lastModel === undefined || model !== this.lastModel) {
+      this.lastModel = model;
+      this.frames += 1;
+    }
     const labelSeq = this.cell(row, "label_seq_id");
     if (!this.isPolymerRow(row, labelSeq !== "")) {
       return;
@@ -186,9 +258,11 @@ export class MmcifPolymerReader {
       return;
     }
     const chain = this.cell(row, "auth_asym_id") || this.cell(row, "label_asym_id");
-    const authSeq = this.cell(row, "auth_seq_id") || labelSeq;
+    const ownAuthSeq = this.cell(row, "auth_seq_id");
+    const authSeq = ownAuthSeq || labelSeq;
     const insCode = this.cell(row, "pdbx_pdb_ins_code");
     if (chain === "" || authSeq === "" || !plainText(chain, this.cell(row, "label_entity_id"), authSeq, insCode, compound)) {
+      this.tally.dropRow(model === this.firstModel);
       return;
     }
     this.tally.add({
@@ -199,6 +273,7 @@ export class MmcifPolymerReader {
       compound,
       labelAsym: this.cell(row, "label_asym_id"),
       labelSeq,
+      authSeqFromLabel: ownAuthSeq === "",
       altID: this.cell(row, "label_alt_id"),
       atomName: this.cell(row, "label_atom_id") || this.cell(row, "auth_atom_id"),
       element: this.cell(row, "type_symbol").toUpperCase(),
@@ -274,6 +349,7 @@ export class PdbPolymerReader {
       compound,
       labelAsym: "",
       labelSeq: "",
+      authSeqFromLabel: false,
       altID: line.slice(16, 17).trim(),
       atomName: line.slice(12, 16).trim(),
       element: line.slice(76, 78).trim().toUpperCase(),
@@ -284,6 +360,7 @@ export class PdbPolymerReader {
       return;
     }
     if (atom.authSeq === "" || !plainText(atom.chain, atom.authSeq, atom.insCode, atom.compound)) {
+      this.tally.dropRow(atom.firstModel);
       return;
     }
     if (record === "ATOM") {
@@ -326,5 +403,50 @@ export class PdbPolymerReader {
     }
     this.pendingCount -= waiting.length;
     this.pending.delete(chain);
+  }
+}
+
+/** The model frames of a PDB-format file that hold a coordinate record, as lib/cif's
+ *  pdbModelFrames counts them. In a file with MODEL records each MODEL block is a frame, and a MODEL
+ *  record without an ENDMDL before it ends the block before it; a coordinate record outside the
+ *  blocks (before the first MODEL record, or after an ENDMDL record) opens no frame. A file without
+ *  MODEL records is one frame. Call model at each MODEL record, endModel at each ENDMDL record,
+ *  coordinate for each ATOM or HETATM record and end at the end of the file. */
+export class PdbModelFrames {
+  count = 0;
+  private open = false;
+  private models = false;
+  private inModel = false;
+
+  model(): void {
+    if (this.inModel) {
+      this.end();
+    }
+    // The coordinate records before the first MODEL record lie outside every block.
+    this.open = false;
+    this.models = true;
+    this.inModel = true;
+  }
+
+  endModel(): void {
+    if (!this.inModel) {
+      return;
+    }
+    this.end();
+    this.inModel = false;
+  }
+
+  coordinate(): void {
+    if (this.models && !this.inModel) {
+      return;
+    }
+    this.open = true;
+  }
+
+  end(): void {
+    if (this.open) {
+      this.count += 1;
+      this.open = false;
+    }
   }
 }

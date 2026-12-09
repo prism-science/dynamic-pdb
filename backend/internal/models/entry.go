@@ -92,18 +92,30 @@ type EntryMetadata struct {
 }
 
 // EntryArchiveStatus records that the archive no longer serves the entry's PDB entry. It is
-// archive metadata, not an entry state: the entry stays visible.
+// archive metadata, not an entry state: the entry stays visible. ObsoletedAt is when the archive
+// removed the entry, whatever the state, when the archive gives a date.
 type EntryArchiveStatus struct {
 	State        EntryArchiveState `json:"state"`
 	ObsoletedAt  *time.Time        `json:"obsoleted_at,omitempty"`
 	SupersededBy []string          `json:"superseded_by,omitempty"`
 }
 
+// EntryArchiveState is how the archive removed the entry, one value per wwPDB status code
+// (_pdbx_database_status.status_code) of a removed entry.
 type EntryArchiveState string
 
-// EntryArchiveStateObsolete means the archive obsoleted the entry, usually replacing it with
-// the entries in SupersededBy.
-const EntryArchiveStateObsolete EntryArchiveState = "obsolete"
+const (
+	// EntryArchiveStateObsolete (OBS) means the archive obsoleted the entry, usually replacing it
+	// with the entries in SupersededBy.
+	EntryArchiveStateObsolete EntryArchiveState = "obsolete"
+	// EntryArchiveStateWithdrawn (WDRN) means the depositor or the archive withdrew the entry.
+	EntryArchiveStateWithdrawn EntryArchiveState = "withdrawn"
+	// EntryArchiveStateRemoved (RMVD) means the archive removed the entry.
+	EntryArchiveStateRemoved EntryArchiveState = "removed"
+	// EntryArchiveStateTransferred (TRSF) means the archive transferred the entry to another
+	// resource, as it did with theoretical models.
+	EntryArchiveStateTransferred EntryArchiveState = "transferred"
+)
 
 type EntryCrystallography struct {
 	Crystals []EntryCrystal `json:"crystals,omitempty"`

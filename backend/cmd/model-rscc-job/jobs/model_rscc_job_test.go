@@ -24,6 +24,7 @@ import (
 	"dynamic-pdb/backend/internal/db"
 	revisions "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/mmtbx"
+	"dynamic-pdb/backend/internal/modelcomputation"
 	"dynamic-pdb/backend/internal/models"
 	"dynamic-pdb/backend/internal/services/cdn"
 )
@@ -84,6 +85,11 @@ func (q *fakeQueue) ClaimDue(_ context.Context, _ time.Time, limit int, _ time.D
 	claimed := q.claims[:count]
 	q.claims = q.claims[count:]
 	return claimed, nil
+}
+
+// ClaimModelDue claims nothing: the job claims the RSCC calculator's queue, its first, by ClaimDue.
+func (q *fakeQueue) ClaimModelDue(context.Context, string, time.Time, time.Duration, int) ([]models.ModelComputationClaim, error) {
+	return nil, nil
 }
 
 func (q *fakeQueue) Finish(_ context.Context, claim models.ModelComputationClaim, result models.ModelComputationResult) error {
@@ -297,7 +303,7 @@ func testConfig() Config {
 }
 
 type testJob struct {
-	job    *ModelRSCCJob
+	job    *modelcomputation.Job
 	queue  *fakeQueue
 	files  *fakeFiles
 	scorer *fakeScorer
@@ -311,7 +317,7 @@ func newTestJob(t *testing.T, queue *fakeQueue, files *fakeFiles, cfg Config) te
 	writer := &fakeWriter{outcome: revisions.ComputedOutcome{Status: revisions.ComputedWritten, RevisionID: uuid.New()}}
 	job, err := NewModelRSCCJob(queue, files, scorer, writer, cfg, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
-	job.now = func() time.Time { return testNow }
+	job.SetClock(func() time.Time { return testNow })
 	return testJob{job: job, queue: queue, files: files, scorer: scorer, writer: writer}
 }
 
@@ -342,7 +348,7 @@ func Test_should_write_the_value_with_its_run_inputs_and_report_and_finish_the_r
 
 	require.Len(t, change.Runs, 1)
 	run := change.Runs[0]
-	assert.Equal(t, runName, run.Name)
+	assert.Equal(t, models.ModelRSCCRunName, run.Name)
 	assert.Equal(t, "cctbx", run.SoftwareName)
 	assert.Equal(t, pinnedVersion, run.SoftwareVersion)
 	assert.Equal(t, testCommand, run.Command)
@@ -495,20 +501,20 @@ func Test_should_record_no_value_without_running_the_script_when_the_model_canno
 		change func(claim *models.ModelComputationClaim)
 		reason string
 	}{
-		{"entry not active", func(claim *models.ModelComputationClaim) { claim.EntryActive = false }, reasonEntryNotActive},
-		{"model not active", func(claim *models.ModelComputationClaim) { claim.ModelActive = false }, reasonModelNotActive},
+		{"entry not active", func(claim *models.ModelComputationClaim) { claim.EntryActive = false }, modelcomputation.ReasonEntryNotActive},
+		{"model not active", func(claim *models.ModelComputationClaim) { claim.ModelActive = false }, modelcomputation.ReasonModelNotActive},
 		{"cryo-EM entry", func(claim *models.ModelComputationClaim) {
 			claim.Method = new(string(models.StructureMethodCryoEM))
 		}, reasonNotXRay},
 		{"no method", func(claim *models.ModelComputationClaim) { claim.Method = nil }, reasonNotXRay},
-		{"no coordinate file", func(claim *models.ModelComputationClaim) { claim.ModelFile = nil }, reasonNoModelFile},
+		{"no coordinate file", func(claim *models.ModelComputationClaim) { claim.ModelFile = nil }, modelcomputation.ReasonNoModelFile},
 		{"no deposited structure factors", func(claim *models.ModelComputationClaim) { claim.DataFile = nil }, reasonNoDepositedData},
 		{"structure factors over the copy limit", func(claim *models.ModelComputationClaim) {
 			claim.DataFile.CopyStatus = new(models.CopyStatusOverLimit)
 			claim.DataFile.StoredURI = nil
 		}, reasonDataFileNotStored},
-		{"model file without a uri", func(claim *models.ModelComputationClaim) { claim.ModelFile.URI = nil }, reasonModelFileNotStored},
-		{"model file not a structure", func(claim *models.ModelComputationClaim) { claim.ModelFile.Format = new("json") }, reasonModelFileNotStructure},
+		{"model file without a uri", func(claim *models.ModelComputationClaim) { claim.ModelFile.URI = nil }, modelcomputation.ReasonModelFileNotStored},
+		{"model file not a structure", func(claim *models.ModelComputationClaim) { claim.ModelFile.Format = new("json") }, modelcomputation.ReasonModelFileNotStructure},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -566,7 +572,7 @@ func Test_should_defer_the_model_without_spending_an_attempt_when_the_checksum_j
 	// then
 	require.NoError(t, err)
 	assert.Zero(t, test.scorer.calls)
-	assert.Equal(t, testNow.Add(uncheckedFileDelay), test.queue.deferred[claim.ModelID])
+	assert.Equal(t, testNow.Add(modelcomputation.UncheckedFileDelay), test.queue.deferred[claim.ModelID])
 	assert.Empty(t, test.queue.finished)
 }
 
@@ -597,9 +603,9 @@ func Test_should_fail_the_row_and_write_nothing_when_the_run_times_out_runs_out_
 		err    error
 		reason string
 	}{
-		{mmtbx.ErrTimeout, reasonTimeout},
-		{mmtbx.ErrMemoryLimit, reasonMemoryLimit},
-		{mmtbx.ErrScript, reasonScriptError},
+		{mmtbx.ErrTimeout, modelcomputation.ReasonTimeout},
+		{mmtbx.ErrMemoryLimit, modelcomputation.ReasonMemoryLimit},
+		{mmtbx.ErrScript, modelcomputation.ReasonScriptError},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.reason, func(t *testing.T) {
@@ -651,12 +657,12 @@ func Test_should_record_each_write_outcome_as_the_rows_next_step_when_the_writer
 		retried  bool
 		reason   string
 	}{
-		{status: revisions.ComputedBaseChanged, deferred: baseChangedDelay},
-		{status: revisions.ComputedRevisionInReview, deferred: inReviewDelay},
-		{status: revisions.ComputedEntryNotActive, finished: models.ModelComputationStatusNoValue, reason: reasonEntryNotActive},
-		{status: revisions.ComputedModelDeleted, finished: models.ModelComputationStatusNoValue, reason: reasonModelNotActive},
-		{status: revisions.ComputedPreconditionFailed, retried: true, reason: reasonChangedWhile},
-		{status: revisions.ComputedInputNotLinked, retried: true, reason: reasonInputUnlinked},
+		{status: revisions.ComputedBaseChanged, deferred: modelcomputation.BaseChangedDelay},
+		{status: revisions.ComputedRevisionInReview, deferred: modelcomputation.InReviewDelay},
+		{status: revisions.ComputedEntryNotActive, finished: models.ModelComputationStatusNoValue, reason: modelcomputation.ReasonEntryNotActive},
+		{status: revisions.ComputedModelDeleted, finished: models.ModelComputationStatusNoValue, reason: modelcomputation.ReasonModelNotActive},
+		{status: revisions.ComputedPreconditionFailed, retried: true, reason: modelcomputation.ReasonChangedWhile},
+		{status: revisions.ComputedInputNotLinked, retried: true, reason: modelcomputation.ReasonInputUnlinked},
 	}
 	for _, testCase := range cases {
 		t.Run(string(testCase.status), func(t *testing.T) {
@@ -676,7 +682,7 @@ func Test_should_record_each_write_outcome_as_the_rows_next_step_when_the_writer
 				assert.Equal(t, testNow.Add(testCase.deferred), test.queue.deferred[claim.ModelID])
 				assert.Empty(t, test.queue.finished)
 			case testCase.retried:
-				assert.Equal(t, testNow.Add(firstRetryDelay), test.queue.retried[claim.ModelID])
+				assert.Equal(t, testNow.Add(modelcomputation.FirstRetryDelay), test.queue.retried[claim.ModelID])
 				assert.True(t, strings.HasPrefix(test.queue.details[claim.ModelID], testCase.reason+": "))
 			default:
 				assert.Equal(t, testCase.finished, test.queue.finished[claim.ModelID].Status)
@@ -692,9 +698,9 @@ func Test_should_retry_later_and_fail_on_the_last_attempt_when_a_download_upload
 		reason string
 		breaks func(test testJob)
 	}{
-		{"download", reasonDownload, func(test testJob) { test.files.openErr = errors.New("connection reset") }},
-		{"upload", reasonUpload, func(test testJob) { test.files.uploadErr = errors.New("connection reset") }},
-		{"write", reasonWrite, func(test testJob) { test.writer.err = errors.New("deadlock detected") }},
+		{"download", modelcomputation.ReasonDownload, func(test testJob) { test.files.openErr = errors.New("connection reset") }},
+		{"upload", modelcomputation.ReasonUpload, func(test testJob) { test.files.uploadErr = errors.New("connection reset") }},
+		{"write", modelcomputation.ReasonWrite, func(test testJob) { test.writer.err = errors.New("deadlock detected") }},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -703,7 +709,7 @@ func Test_should_retry_later_and_fail_on_the_last_attempt_when_a_download_upload
 			second := eligibleClaim(t, files)
 			second.Attempts = 2
 			last := eligibleClaim(t, files)
-			last.Attempts = maxAttempts
+			last.Attempts = modelcomputation.MaxAttempts
 			test := newTestJob(t, newFakeQueue(second, last), files, testConfig())
 			testCase.breaks(test)
 
@@ -712,7 +718,7 @@ func Test_should_retry_later_and_fail_on_the_last_attempt_when_a_download_upload
 
 			// then
 			require.NoError(t, err)
-			assert.Equal(t, testNow.Add(2*firstRetryDelay), test.queue.retried[second.ModelID])
+			assert.Equal(t, testNow.Add(2*modelcomputation.FirstRetryDelay), test.queue.retried[second.ModelID])
 			assert.NotContains(t, test.queue.finished, second.ModelID)
 			result := test.queue.finished[last.ModelID]
 			assert.Equal(t, models.ModelComputationStatusFailed, result.Status)

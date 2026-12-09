@@ -328,13 +328,37 @@ export function sortModelsByMetric<T extends { metrics: MetricsPayload }>(
   });
 }
 
-/** The best value in each column, for the mark that points at it. */
+/**
+ * The metrics an Ensemble is not ranked on against single models. Its
+ * clashscore and MolProbity score are means over its members, and the
+ * researchers ask that no default view rank those against one model's value.
+ */
+const ENSEMBLE_UNRANKED_METRICS: ReadonlySet<keyof MetricsPayload> = new Set<
+  keyof MetricsPayload
+>(["clashscore", "molprobity_score"]);
+
+/** A model as the best-value mark sees it: its metrics and, when stated, its type. */
+type RankedModel = { metrics: MetricsPayload; modelType?: string | null };
+
+/**
+ * Whether a model's value in a column is ranked against the other models'. An
+ * Ensemble's value in ENSEMBLE_UNRANKED_METRICS' columns is not.
+ */
+function isRanked(model: RankedModel, key: keyof MetricsPayload): boolean {
+  return !(model.modelType === "Ensemble" && ENSEMBLE_UNRANKED_METRICS.has(key));
+}
+
+/**
+ * The best value in each column, over the values isRanked ranks, for the mark
+ * that points at it.
+ */
 export function bestMetricValues(
-  models: { metrics: MetricsPayload }[],
+  models: RankedModel[],
 ): Map<keyof MetricsPayload, number> {
   const best = new Map<keyof MetricsPayload, number>();
   for (const spec of metricSpecs) {
     const values = models
+      .filter((model) => isRanked(model, spec.key))
       .map((model) => model.metrics[spec.key])
       .filter((value): value is number => typeof value === "number");
     if (values.length > 0) {
@@ -345,4 +369,20 @@ export function bestMetricValues(
     }
   }
   return best;
+}
+
+/**
+ * Whether a model's value in a column gets the best-value mark: it is ranked
+ * (isRanked) and equals the column's best. An Ensemble's unranked value that
+ * ties the best is not marked.
+ */
+export function isBestMetricValue(
+  model: RankedModel,
+  key: keyof MetricsPayload,
+  best: Map<keyof MetricsPayload, number>,
+): boolean {
+  const value = model.metrics[key];
+  return (
+    typeof value === "number" && isRanked(model, key) && value === best.get(key)
+  );
 }

@@ -19,6 +19,15 @@ An Ensemble (a file with several MODEL records) is scored as one model: mmtbx's 
 (mmtbx.utils.fmodel_simple with one structure per member) sums the members' Fcalc and averages
 their bulk-solvent masks; the Fc map and the mask cover every member's atoms.
 
+Data: the first data block's measured amplitudes or intensities (intensities through
+French-Wilson), with anomalous pairs merged, chosen by mmtbx's own scores. Anomalous differences
+and calculated amplitudes, which cctbx also reads as amplitudes, are never offered. The scores
+ignore whether an array is merged or anomalous, so a file with both of one kind (3GAH: F_meas_au
+and pdbx_F_plus/minus) ties and mmtbx will not choose. Of the tied arrays the script then uses the
+merged one, the depositor's own merging; if several merged arrays are tied, the one in wwPDB's
+standard column for its kind (F_meas_au, intensity_meas). parameters.data.labels names the array
+used.
+
 Prints one JSON object on stdout. Exit code 0 means the JSON says what happened: "ok" with a
 value, or "no_value" with a reason that a rerun cannot change. Exit code 3 means the run hit
 --memory-limit-mb. Any other exit is a failure.
@@ -38,7 +47,7 @@ import sys
 import time
 
 SCRIPT_NAME = "model_rscc.py"
-SCRIPT_VERSION = "1"
+SCRIPT_VERSION = "2"
 
 EXIT_MEMORY_LIMIT = 3
 
@@ -168,16 +177,63 @@ def working_symmetry(model_symmetry, data_symmetry):
 # choose between on its own (7A1X has _refln.status and _refln.pdbx_r_free_flag).
 WWPDB_FREE_FLAGS_LABEL = "_refln.status"
 SEVERAL_FREE_FLAG_ARRAYS = "Multiple equally suitable arrays of R-free flags"
+# mmtbx's error when several data arrays tie at its top score (3GAH: merged and anomalous
+# amplitudes; 6ONG: merged and anomalous intensities).
+SEVERAL_DATA_ARRAYS = "Multiple equally suitable arrays of observed xray data"
+# wwPDB's standard columns for merged data, by kind. Used when several merged arrays tie.
+WWPDB_DATA_COLUMNS = {"amplitudes": "_refln.F_meas_au", "intensities": "_refln.intensity_meas"}
+# Columns that cctbx reads as amplitudes but that hold no measured data: anomalous differences
+# and calculated amplitudes (iotbx.cif.builders' observation types, matched as it does, by label
+# prefix). The script never offers them as data.
+NOT_MEASURED_COLUMNS = ("_refln.pdbx_anom_difference", "_refln.F_calc", "_refln.F-calc",
+                        "_refln.Fcalc")
+
+
+def is_measured(array):
+  return not any(label.startswith(NOT_MEASURED_COLUMNS) for label in array.info().labels)
+
+
+def data_kind(array):
+  if array.is_xray_intensity_array():
+    return "intensities"
+  if array.is_xray_amplitude_array():
+    return "amplitudes"
+  return None
+
+
+def tied_data_labels(arrays, ignore_all_zeros):
+  """The labels of the data array to use when mmtbx finds several equally suitable ones: of the
+  arrays tied at mmtbx's top score, the merged one; if several merged arrays are tied, the one in
+  wwPDB's standard column for its kind. NoValue when that leaves no single array."""
+  from iotbx import reflection_file_utils
+  # The scores mmtbx's own choice uses (reflection_file_server.get_xray_data, whose extra label
+  # rules are for phenix MTZ columns, not wwPDB mmCIF).
+  scores = reflection_file_utils.get_xray_data_scores(arrays, ignore_all_zeros=ignore_all_zeros)
+  top = max(scores)
+  tied = [array for array, score in zip(arrays, scores) if score == top]
+  chosen = [array for array in tied if not array.anomalous_flag()]
+  if len(chosen) > 1:
+    chosen = [array for array in chosen
+              if WWPDB_DATA_COLUMNS.get(data_kind(array)) in array.info().labels]
+  if len(chosen) != 1:
+    raise NoValue(REASON_NO_USABLE_DATA, "%s: %s; no single merged one to choose" % (
+      SEVERAL_DATA_ARRAYS, "; ".join(array.info().label_string() for array in tied)))
+  labels = chosen[0].info().label_string()
+  log("%d data arrays tie at mmtbx's top score; using %s" % (len(tied), labels))
+  return labels
 
 
 def extract_data(reader, block_name, symmetry):
-  """Amplitudes (intensities through French-Wilson) and free flags, chosen by mmtbx's own rules;
-  where it finds several equally good free-flag columns, wwPDB's _refln.status."""
+  """Amplitudes (intensities through French-Wilson) and free flags, chosen by mmtbx's own rules
+  from the block's measured arrays (is_measured). Where mmtbx finds several equally suitable data
+  arrays, tied_data_labels chooses; where it finds several equally suitable free-flag columns,
+  wwPDB's _refln.status."""
   from iotbx import extract_xtal_data
   from iotbx import reflection_file_utils
   from libtbx.utils import Sorry
-  arrays = reader.as_miller_arrays(
-    data_block_name=block_name, crystal_symmetry=symmetry, force_symmetry=True)
+  arrays = [array for array in reader.as_miller_arrays(
+              data_block_name=block_name, crystal_symmetry=symmetry, force_symmetry=True)
+            if is_measured(array)]
   server = reflection_file_utils.reflection_file_server(
     crystal_symmetry=symmetry, force_symmetry=True, miller_arrays=arrays)
   params = extract_xtal_data.data_and_flags_master_params().extract()
@@ -190,14 +246,26 @@ def extract_data(reader, block_name, symmetry):
       extract_experimental_phases=False,
       force_non_anomalous=True)
 
-  try:
-    try:
-      extracted = run()
-    except Sorry as error:
-      if SEVERAL_FREE_FLAG_ARRAYS not in str(error):
-        raise
+  def settle_tie(message):
+    """Sets the labels that settle the tie message reports; False when it reports none this
+    function settles, or one already settled."""
+    if SEVERAL_DATA_ARRAYS in message and params.labels is None:
+      params.labels = [tied_data_labels(arrays, params.ignore_all_zeros)]
+      return True
+    if SEVERAL_FREE_FLAG_ARRAYS in message and params.r_free_flags.label is None:
       params.r_free_flags.label = WWPDB_FREE_FLAGS_LABEL
-      extracted = run()
+      return True
+    return False
+
+  try:
+    # Each tie is settled at most once, so this ends after at most three runs.
+    while True:
+      try:
+        extracted = run()
+        break
+      except Sorry as error:
+        if not settle_tie(str(error)):
+          raise
   except Sorry as error:
     raise NoValue(REASON_NO_USABLE_DATA, str(error))
   if extracted.f_obs is None:

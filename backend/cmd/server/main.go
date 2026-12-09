@@ -203,7 +203,11 @@ func run() int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	slog.Info("data sync configured", "coordinate_revisions", cfg.DataSync.CoordinateRevisions)
+	slog.Info(
+		"data sync configured",
+		"coordinate_revisions", cfg.DataSync.CoordinateRevisions,
+		"fill_missing_residue_data", cfg.DataSync.FillMissingResidueData,
+	)
 	// TODO: Replace the disabled backend cache with a bounded RCSB cache that expires entries by TTL.
 	dataSyncJob, err := jobs.NewDataSyncJob(
 		database,

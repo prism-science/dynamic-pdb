@@ -275,6 +275,15 @@ func (f *computationsTestDB) deferRow(t *testing.T, claim models.ModelComputatio
 		claim.ModelID, claim.ClaimID, retryAt, detail)
 }
 
+// noValueResult finishes claim no_value with reason, as the job does: with the model's and the
+// entry's revisions the verdict holds for.
+func noValueResult(claim models.ModelComputationClaim, reason string, at time.Time) models.ModelComputationResult {
+	return models.ModelComputationResult{
+		Status: models.ModelComputationStatusNoValue, Reason: reason, ModelArtifactID: claim.ModelFile.ArtifactID,
+		ModelRevisionID: claim.RevisionID, EntryRevisionID: claim.EntryRevisionID, FinishedAt: at,
+	}
+}
+
 func doneResult(model computationModel, at time.Time) models.ModelComputationResult {
 	return models.ModelComputationResult{
 		Status: models.ModelComputationStatusDone, ModelArtifactID: model.file, ModelRevisionID: &model.revisionID, FinishedAt: at,
@@ -353,9 +362,7 @@ func Test_should_queue_a_model_again_only_when_its_value_goes_or_its_coordinate_
 	now := time.Now().UTC()
 	claims := byModel(fixture.claimAll(t, now))
 	require.Len(t, claims, 2)
-	require.NoError(t, fixture.finish(t, claims[noValue.id], models.ModelComputationResult{
-		Status: models.ModelComputationStatusNoValue, Reason: "no_usable_data", ModelArtifactID: noValue.file, FinishedAt: now,
-	}))
+	require.NoError(t, fixture.finish(t, claims[noValue.id], noValueResult(claims[noValue.id], "no_usable_data", now)))
 	require.NoError(t, fixture.finish(t, claims[done.id], doneResult(done, now)))
 
 	// when: a run finds the same files, the no-value model unchanged and the done model's value gone
@@ -631,7 +638,7 @@ func Test_should_refuse_a_result_when_the_row_is_finished_already_or_the_result_
 		err := fixture.finish(t, claim, result)
 		assert.Error(t, err, name)
 	}
-	_, err := fixture.database.ModelComputations.ClaimDue(context.Background(), "molprobity", pinnedSoftware, now, 1, time.Hour, 3)
+	_, err := fixture.database.ModelComputations.ClaimDue(context.Background(), "not_a_kind", pinnedSoftware, now, 1, time.Hour, 3)
 	assert.Error(t, err)
 	_, err = fixture.database.ModelComputations.ClaimDue(context.Background(), models.ModelComputationKindRSCC,
 		models.ComputationSoftware{Name: "cctbx"}, now, 1, time.Hour, 3)

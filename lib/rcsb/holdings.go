@@ -13,8 +13,10 @@ const (
 	HoldingsRemoved    = "REMOVED"
 	HoldingsUnreleased = "UNRELEASED"
 
-	StatusCodeObsolete  = "OBS"
-	StatusCodeWithdrawn = "WDRN"
+	StatusCodeObsolete    = "OBS"
+	StatusCodeWithdrawn   = "WDRN"
+	StatusCodeRemoved     = "RMVD"
+	StatusCodeTransferred = "TRSF"
 )
 
 // HoldingsStatus is where an ID stands in the PDB archive. Status is CURRENT, REMOVED or

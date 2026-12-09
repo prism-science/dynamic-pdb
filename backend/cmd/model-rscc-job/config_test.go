@@ -104,3 +104,35 @@ func Test_should_keep_dev_and_production_in_dry_runs_when_the_job_is_switched_on
 		})
 	}
 }
+
+func Test_should_leave_molprobity_off_when_no_config_or_environment_switches_it_on(t *testing.T) {
+	for _, env := range []string{"dev", "production"} {
+		t.Run(env, func(t *testing.T) {
+			// given
+			t.Chdir(filepath.Join("..", ".."))
+
+			// when
+			cfg, err := readConfig(env)
+
+			// then
+			require.NoError(t, err)
+			assert.False(t, cfg.MolProbity.Enabled)
+		})
+	}
+}
+
+func Test_should_switch_molprobity_on_when_the_environment_says_so(t *testing.T) {
+	// given
+	writeTestConfig(t, `
+db:
+  host: localhost
+`)
+	t.Setenv("DYNAMIC_PDB_MOLPROBITY_ENABLED", "true")
+
+	// when
+	cfg, err := readConfig("test")
+
+	// then
+	require.NoError(t, err)
+	assert.True(t, cfg.MolProbity.Enabled)
+}

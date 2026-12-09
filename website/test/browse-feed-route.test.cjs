@@ -81,3 +81,26 @@ test("should pass each later entry's matched models through, so its card opens t
     process.env.NEXT_PUBLIC_API_BASE_URL = previousApiBaseURL;
   }
 });
+
+test("should keep asking for obsolete entries on later pages when the list includes them", async () => {
+  const previousFetch = global.fetch;
+  const previousApiBaseURL = process.env.NEXT_PUBLIC_API_BASE_URL;
+  try {
+    // given
+    process.env.NEXT_PUBLIC_API_BASE_URL = "https://backend.example/";
+    let requestedURL = "";
+    global.fetch = async (url) => {
+      requestedURL = String(url);
+      return { ok: true, status: 200, json: async () => ({ data: [] }) };
+    };
+
+    // when
+    await GET(new Request("http://localhost/browse/feed?cursor=c&include_obsolete=true"));
+
+    // then
+    assert.equal(requestedURL, "https://backend.example/v1/entries?limit=50&cursor=c&include_obsolete=true");
+  } finally {
+    global.fetch = previousFetch;
+    process.env.NEXT_PUBLIC_API_BASE_URL = previousApiBaseURL;
+  }
+});

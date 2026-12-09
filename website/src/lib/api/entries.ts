@@ -11,6 +11,7 @@ import {
 } from "./timeout";
 import { formatEntryLabel } from "@/lib/entry-label";
 import {
+  INCLUDE_OBSOLETE_PARAMETER,
   modelSearchQuery,
   type ModelSearchCriteria,
   type SearchFailure,
@@ -404,6 +405,8 @@ export type ListEntriesOptions = {
   limit?: number | null;
   /** meta.next_cursor of the previous page; omit for the first page. */
   cursor?: string | null;
+  /** Also list the entries the PDB removed, which the API leaves out unless a PDB ID names them. */
+  includeObsolete?: boolean;
 };
 
 export async function listEntries(
@@ -433,6 +436,9 @@ export async function listEntriesPage(
     if (trimmed) {
       params.append("pdb_id", trimmed);
     }
+  }
+  if (opts?.includeObsolete) {
+    params.set(INCLUDE_OBSOLETE_PARAMETER, "true");
   }
   const suffix = params.size > 0 ? `?${params.toString()}` : "";
   const document = await fetchBackend<JSONAPIDataCollectionDocument<Entry>>(
@@ -485,9 +491,9 @@ export const MODEL_SEARCH_PAGE_SIZE = 50;
  */
 export async function searchModels(
   criteria: ModelSearchCriteria,
-  opts?: { token?: string | null; limit?: number | null; cursor?: string | null },
+  opts?: { token?: string | null; limit?: number | null; cursor?: string | null; includeObsolete?: boolean },
 ): Promise<ModelSearchPage> {
-  const params = new URLSearchParams(modelSearchQuery(criteria));
+  const params = new URLSearchParams(modelSearchQuery(criteria, opts?.includeObsolete));
   params.set("limit", String(opts?.limit ?? MODEL_SEARCH_PAGE_SIZE));
   if (opts?.cursor) {
     params.set("cursor", opts.cursor);
