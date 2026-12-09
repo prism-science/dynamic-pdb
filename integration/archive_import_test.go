@@ -430,6 +430,58 @@ func Test_should_add_qualifying_entry_with_its_deposited_model_and_join_the_sync
 	assert.Equal(t, 1, countRows(t, database, `select count(*) from model_revisions where model_id = $1`, modelID))
 }
 
+func Test_should_add_deposited_model_with_residue_values_but_no_rscc_when_backfill_runs(t *testing.T) {
+	skipUnlessIntegration(t)
+
+	// given: RCSB serves wwPDB's per-residue RSCC, B and occupancy for the new entry
+	job := newArchiveImportRun(t)
+	database := setupDB(t)
+	pdbID := integrationPDBID()
+	job.rcsb.release(pdbID, releasedXRaySummary(pdbID, 1.4)).setResidueValues(true)
+
+	// when
+	output := job.run("backfill", backfillEnv()...)
+
+	// then: rscc is computed with mmtbx (#241), so the Deposited model gets RCSB's B and
+	// occupancy only
+	assert.Contains(t, output, "added=1")
+	ledger := importLedger(t, database, pdbID)
+	require.NotNil(t, ledger.EntryID)
+	require.NotNil(t, ledger.ModelID)
+	entryID, modelID := *ledger.EntryID, *ledger.ModelID
+	var residueDataJSON []byte
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select metadata -> 'residue_data' from model_revisions where model_id = $1 and state = 'active'`, modelID,
+	).Scan(&residueDataJSON))
+	var residueData []map[string]any
+	require.NoError(t, json.Unmarshal(residueDataJSON, &residueData))
+	assert.Equal(t, []map[string]any{
+		{
+			"label_asym_id": "A", "label_seq_id": 1.0, "label_comp_id": "ALA", "auth_asym_id": "A",
+			"auth_seq_id": 1.0, "b_iso": 12.5, "occupancy": 1.0,
+		},
+		{
+			"label_asym_id": "A", "label_seq_id": 2.0, "label_comp_id": "CYS", "auth_asym_id": "A",
+			"auth_seq_id": 2.0, "occupancy": 0.5,
+		},
+	}, residueData)
+
+	// The model sync applies the same version from an older recorded one and adds no revision:
+	// it gives a model that shows no rscc the same residue data the import gave.
+	backend := startBackendWithEnv(t, job.root, buildBackend(t, job.root), job.s3.URL(), job.rcsbEnv())
+	_, err := database.Conn.ExecContext(t.Context(),
+		`update data_sync_jobs set scheduled_at = now(), archive_version = '1.0', archive_revision_ordinal = 1
+		 where entry_id = $1`, entryID)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return countRows(t, database,
+			`select count(*) from data_sync_jobs
+			 where entry_id = $1 and archive_version = '1.1' and scheduled_at > now() + interval '6 days'`,
+			entryID) == 2
+	}, 15*time.Second, 100*time.Millisecond, backend.Logs())
+	assert.Equal(t, 1, countRows(t, database, `select count(*) from model_revisions where model_id = $1`, modelID))
+}
+
 func Test_should_file_rerefinement_of_held_entry_for_review_when_weekly_run_finds_it(t *testing.T) {
 	skipUnlessIntegration(t)
 

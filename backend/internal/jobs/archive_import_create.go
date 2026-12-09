@@ -404,7 +404,7 @@ func (j *ArchiveImportJob) buildModel(
 	pdbID := source.pdbID
 	revision := models.ModelRevision{Title: new(archiveImportModelTitle)}
 	applyRCSBModelDetails(&revision, details)
-	residueData, err := j.modelSync.buildResidueData(ctx, pdbID, details.Identifiers.PolymerEntityIDs)
+	residueData, err := j.modelSync.archiveResidueData(ctx, pdbID, details.Identifiers.PolymerEntityIDs, nil)
 	if err != nil {
 		return archiveImportModelBuild{}, fmt.Errorf("build RCSB residue data for %s: %w", pdbID, err)
 	}
