@@ -120,6 +120,7 @@ var mmtbxBaseImageOverrides = []struct {
 }{
 	{buildArg: "GO_IMAGE", env: "DYNAMIC_PDB_MMTBX_GO_IMAGE"},
 	{buildArg: "RUNTIME_IMAGE", env: "DYNAMIC_PDB_MMTBX_RUNTIME_IMAGE"},
+	{buildArg: "TOOLS_IMAGE", env: "DYNAMIC_PDB_MMTBX_TOOLS_IMAGE"},
 }
 
 func buildMMTBXJobImage(t *testing.T, root string) string {
@@ -147,9 +148,15 @@ func buildMMTBXJobImage(t *testing.T, root string) string {
 	return image
 }
 
-// runInImage runs command in the image, with the job's database settings for the local Postgres
-// (and schemaEnv, when set), and returns its output.
+// runInImage runs command in the image, with the jobs' database settings for the local Postgres
+// (and schemaEnv, when set) and their dry runs on, and returns its output.
 func runInImage(t *testing.T, image string, schemaEnv string, command ...string) string {
+	t.Helper()
+	return runInImageWithEnv(t, image, []string{schemaEnv}, command...)
+}
+
+// runInImageWithEnv is runInImage with more environment variables (empty ones are skipped).
+func runInImageWithEnv(t *testing.T, image string, env []string, command ...string) string {
 	t.Helper()
 	args := []string{
 		"run", "--rm",
@@ -163,8 +170,10 @@ func runInImage(t *testing.T, image string, schemaEnv string, command ...string)
 		"-e", "DYNAMIC_PDB_MODEL_RSCC_DRY_RUN=true",
 		"-e", "AWS_EC2_METADATA_DISABLED=true",
 	}
-	if schemaEnv != "" {
-		args = append(args, "-e", schemaEnv)
+	for _, variable := range env {
+		if variable != "" {
+			args = append(args, "-e", variable)
+		}
 	}
 	args = append(append(args, image), command...)
 	output, err := exec.Command(dockerCommand(), args...).CombinedOutput()

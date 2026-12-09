@@ -309,3 +309,36 @@ func Test_should_keep_typed_related_entries_when_an_archive_origin_model_syncs(t
 	// then
 	assert.Equal(t, typed, desired.Metadata.RelatedEntries)
 }
+
+func Test_should_keep_null_sources_when_sync_only_adds_residue_data(t *testing.T) {
+	// given
+	source := archiveRevisionSource{pdbID: "1ABC", version: models.ArchiveVersion{Ordinal: 9, Version: "4.3"}}
+
+	// when
+	sources := residueDataFillFieldSources(nil, source, time.Now())
+
+	// then
+	assert.Nil(t, sources)
+}
+
+func Test_should_mark_only_residue_data_when_sync_adds_it_to_revision_with_sources(t *testing.T) {
+	// given
+	current := models.FieldSources{
+		models.ModelFieldAuthors:     {Source: models.FieldSourceDepositor},
+		models.ModelFieldResidueData: {Source: models.FieldSourceRCSB, Release: new("4.1")},
+	}
+	source := archiveRevisionSource{pdbID: "1ABC", version: models.ArchiveVersion{Ordinal: 9, Version: "4.3"}}
+	retrievedAt := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
+
+	// when
+	sources := residueDataFillFieldSources(current, source, retrievedAt)
+
+	// then
+	assert.Equal(t, models.FieldSources{
+		models.ModelFieldAuthors: {Source: models.FieldSourceDepositor},
+		models.ModelFieldResidueData: {
+			Source: models.FieldSourceRCSB, Accession: new("1ABC"), Release: new("4.3"), RetrievedAt: &retrievedAt,
+		},
+	}, sources)
+	assert.Equal(t, new("4.1"), current[models.ModelFieldResidueData].Release, "the current sources are not changed")
+}

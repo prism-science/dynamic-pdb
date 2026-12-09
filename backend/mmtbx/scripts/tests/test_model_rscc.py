@@ -38,17 +38,33 @@ class ModelRSCCTest(unittest.TestCase):
     return name
 
   def score(self, model_text, data_text, *extra):
+    """The script's result; its stderr is kept as self.stderr."""
     model = self.write("model.cif", model_text)
     data = self.write("structure_factors.cif", data_text)
     completed = subprocess.run(
       [sys.executable, SCRIPT, "--model", model, "--data", data] + list(extra),
       cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     self.assertEqual(0, completed.returncode, completed.stderr)
+    self.stderr = completed.stderr
     return json.loads(completed.stdout)
 
   def assert_ok(self, result):
     self.assertEqual("ok", result["status"], result)
     return result["value"]
+
+  def data_used(self, kind):
+    """parameters.data of the helix scored against its own data in the column sets kind (a
+    synthetic.COLUMN_SETS name or a tuple of them), with its labels split into columns."""
+    members = [synthetic.helix_atoms()]
+    result = self.score(synthetic.model_cif(members),
+                        synthetic.structure_factors_cif([("r0testsf", members)], kind=kind))
+    self.assertGreater(self.assert_ok(result), 0.95)
+    data = result["parameters"]["data"]
+    data["columns"] = data["labels"].split(",")
+    return data
+
+  def assert_tie_settled(self, settled):
+    self.assertEqual(settled, "tie at mmtbx's top score" in self.stderr, self.stderr)
 
   def altloc_data(self):
     """Structure factors of the altloc model at TRUE_OCCUPANCIES (A 0.7, B 0.3)."""
@@ -173,16 +189,78 @@ class ModelRSCCTest(unittest.TestCase):
     self.assertEqual(model_rscc.ATOM_RULE, counts["rule"])
 
   def test_should_use_french_wilson_amplitudes_when_the_data_are_intensities_only(self):
-    # given
-    members = [synthetic.helix_atoms()]
-
     # when
-    result = self.score(synthetic.model_cif(members),
-                        synthetic.structure_factors_cif([("r0testsf", members)], kind="intensities"))
+    data = self.data_used("intensities")
 
     # then
-    self.assertGreater(self.assert_ok(result), 0.95)
-    self.assertTrue(result["parameters"]["data"]["french_wilson"])
+    self.assertIn("_refln.intensity_meas", data["columns"])
+    self.assertEqual("intensities", data["kind"])
+    self.assertTrue(data["french_wilson"])
+    self.assert_tie_settled(False)
+
+  def test_should_use_the_merged_array_when_it_ties_with_an_anomalous_one(self):
+    cases = [
+      # name, column sets in file order, the column used, its kind
+      ("merged and anomalous amplitudes, as 3GAH",
+       ("amplitudes", "anomalous_amplitudes"), "_refln.F_meas_au", "amplitudes"),
+      ("anomalous intensities before merged ones",
+       ("anomalous_intensities", "intensities"), "_refln.intensity_meas", "intensities"),
+      ("merged and anomalous amplitudes and intensities and anomalous differences, as 6ONG",
+       ("amplitudes", "intensities", "anomalous_intensities", "anomalous_amplitudes",
+        "anomalous_differences"), "_refln.intensity_meas", "intensities"),
+    ]
+    for name, kind, column, data_kind in cases:
+      with self.subTest(name):
+        # when
+        data = self.data_used(kind)
+
+        # then
+        self.assertIn(column, data["columns"])
+        self.assertEqual(data_kind, data["kind"])
+        self.assert_tie_settled(True)
+
+  def test_should_use_wwpdbs_standard_column_when_several_merged_arrays_tie(self):
+    # given: merged intensities in F_squared_meas before the same in intensity_meas
+
+    # when
+    data = self.data_used(("squared_amplitudes", "intensities"))
+
+    # then
+    self.assertIn("_refln.intensity_meas", data["columns"])
+    self.assert_tie_settled(True)
+
+  def test_should_never_use_anomalous_differences_when_they_would_tie_or_win(self):
+    cases = [
+      # name, column sets in file order, the column used
+      ("anomalous amplitudes, no merged ones", ("anomalous_amplitudes", "anomalous_differences"),
+       "_refln.pdbx_F_plus"),
+      ("merged amplitudes", ("anomalous_differences", "amplitudes"), "_refln.F_meas_au"),
+    ]
+    for name, kind, column in cases:
+      with self.subTest(name):
+        # when
+        data = self.data_used(kind)
+
+        # then
+        self.assertIn(column, data["columns"])
+        self.assertNotIn("_refln.pdbx_anom_difference", data["columns"])
+        self.assert_tie_settled(False)
+
+  def test_should_keep_mmtbxs_own_choice_when_one_array_scores_highest(self):
+    cases = [
+      # name, column sets in file order, the column mmtbx chooses
+      ("merged amplitudes and intensities", ("amplitudes", "intensities"), "_refln.intensity_meas"),
+      ("merged amplitudes and anomalous intensities", ("amplitudes", "anomalous_intensities"),
+       "_refln.pdbx_I_plus"),
+    ]
+    for name, kind, column in cases:
+      with self.subTest(name):
+        # when
+        data = self.data_used(kind)
+
+        # then
+        self.assertIn(column, data["columns"])
+        self.assert_tie_settled(False)
 
   def test_should_read_only_the_first_data_block_when_the_file_has_several(self):
     # given
@@ -249,6 +327,48 @@ class ModelRSCCTest(unittest.TestCase):
     self.assertEqual("cctbx", identity["software"]["name"])
     self.assertEqual(64, len(identity["script"]["sha256"]))
 
+
+def amplitude_array(column):
+  """Merged amplitudes with sigmas in column, as the CIF reader labels them."""
+  from cctbx import miller
+  amplitudes = synthetic.calculated_amplitudes([synthetic.helix_atoms()], 2.0)
+  return (amplitudes.customized_copy(sigmas=amplitudes.data() * 0.02 + 0.1)
+          .set_observation_type_xray_amplitude()
+          .set_info(miller.array_info(labels=["r0testsf", column, column + "_sigma"])))
+
+
+class DataArrayRulesTest(unittest.TestCase):
+
+  def test_should_give_no_value_listing_the_tied_arrays_when_no_single_merged_one_is_left(self):
+    # given: two merged amplitude arrays that tie, neither in wwPDB's standard column
+    arrays = [amplitude_array("_refln.pdbx_F_first"), amplitude_array("_refln.pdbx_F_second")]
+
+    # when
+    error = raised_by(model_rscc.tied_data_labels, arrays, True)
+
+    # then
+    self.assertIsInstance(error, model_rscc.NoValue)
+    self.assertEqual(model_rscc.REASON_NO_USABLE_DATA, error.reason)
+    self.assertIn("_refln.pdbx_F_first", error.detail)
+    self.assertIn("_refln.pdbx_F_second", error.detail)
+
+  def test_should_count_only_measured_columns_as_data(self):
+    cases = {
+      "_refln.F_meas_au": True,
+      "_refln.pdbx_F_plus": True,
+      "_refln.pdbx_anom_difference": False,
+      "_refln.F_calc": False,
+      "_refln.F_calc_au": False,
+      "_refln.F-calc": False,
+      "_refln.Fcalc": False,
+    }
+    for column, measured in cases.items():
+      with self.subTest(column):
+        # when
+        result = model_rscc.is_measured(amplitude_array(column))
+
+        # then
+        self.assertEqual(measured, result)
 
 
 class MemoryLimitTest(unittest.TestCase):

@@ -92,21 +92,59 @@ func archiveChangeSummary(
 	return summary
 }
 
-// obsoleteArchiveStatus is the archive status of an entry RCSB obsoleted.
-func obsoleteArchiveStatus(removed rcsb.RemovedEntry) (models.EntryArchiveStatus, error) {
-	obsoletedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(removed.RemoveDate))
+// archiveStateOf is the archive state of an entry RCSB removed with statusCode, one per wwPDB
+// status code of a removed entry.
+func archiveStateOf(statusCode string) (models.EntryArchiveState, error) {
+	switch statusCode {
+	case rcsb.StatusCodeObsolete:
+		return models.EntryArchiveStateObsolete, nil
+	case rcsb.StatusCodeWithdrawn:
+		return models.EntryArchiveStateWithdrawn, nil
+	case rcsb.StatusCodeRemoved:
+		return models.EntryArchiveStateRemoved, nil
+	case rcsb.StatusCodeTransferred:
+		return models.EntryArchiveStateTransferred, nil
+	default:
+		return "", fmt.Errorf("unknown status code of removed RCSB entry: %s", statusCode)
+	}
+}
+
+// removalVerb says what RCSB did to an entry in state, for change summaries and stop reasons:
+// "RCSB obsoleted 4YYU".
+func removalVerb(state models.EntryArchiveState) (string, error) {
+	switch state {
+	case models.EntryArchiveStateObsolete:
+		return "obsoleted", nil
+	case models.EntryArchiveStateWithdrawn:
+		return "withdrew", nil
+	case models.EntryArchiveStateRemoved:
+		return "removed", nil
+	case models.EntryArchiveStateTransferred:
+		return "transferred", nil
+	default:
+		return "", fmt.Errorf("unknown entry archive state: %s", state)
+	}
+}
+
+// removedArchiveStatus is the archive status of an entry RCSB removed, in state, as its removal
+// record describes it. An obsoleted entry must have a removal date; RCSB's record of another
+// removed entry may have none (a transferred theoretical model has no removal record at all).
+func removedArchiveStatus(state models.EntryArchiveState, removed rcsb.RemovedEntry) (models.EntryArchiveStatus, error) {
+	status := models.EntryArchiveStatus{State: state, SupersededBy: normalizedUniqueStrings(removed.ReplacedBy)}
+	removeDate := strings.TrimSpace(removed.RemoveDate)
+	if removeDate == "" && state != models.EntryArchiveStateObsolete {
+		return status, nil
+	}
+	removedAt, err := time.Parse(time.RFC3339, removeDate)
 	if err != nil {
 		return models.EntryArchiveStatus{}, fmt.Errorf("parse RCSB removal date %q: %w", removed.RemoveDate, err)
 	}
-	return models.EntryArchiveStatus{
-		State:        models.EntryArchiveStateObsolete,
-		ObsoletedAt:  &obsoletedAt,
-		SupersededBy: normalizedUniqueStrings(removed.ReplacedBy),
-	}, nil
+	status.ObsoletedAt = &removedAt
+	return status, nil
 }
 
-// obsoleteEntryUpdate is what the sync writes to an entry RCSB obsoleted.
-type obsoleteEntryUpdate struct {
+// removedEntryUpdate is what the sync writes to an entry RCSB removed.
+type removedEntryUpdate struct {
 	status models.EntryArchiveStatus
 	// title is the title of RCSB's removal record when the entry has none; nil keeps the
 	// entry's title.
@@ -114,33 +152,38 @@ type obsoleteEntryUpdate struct {
 	summary string
 }
 
-// planObsoleteEntryUpdate returns what the sync writes to an entry RCSB obsoleted, and false when
-// the entry already records all of it, so a rerun of the job adds no revision. The title of
-// RCSB's removal record only fills a missing title, never replaces one: some entries were imported
-// after RCSB had obsoleted them and got no title.
-func planObsoleteEntryUpdate(
+// planRemovedEntryUpdate returns what the sync writes to an entry RCSB removed, in state, and
+// false when the entry already records all of it, so a rerun of the job adds no revision. The
+// title of RCSB's removal record only fills a missing title, never replaces one: some entries were
+// imported after RCSB had obsoleted them and got no title.
+func planRemovedEntryUpdate(
 	pdbID string,
+	state models.EntryArchiveState,
 	current models.EntryRevision,
 	removed rcsb.RemovedEntry,
-) (obsoleteEntryUpdate, bool, error) {
-	status, err := obsoleteArchiveStatus(removed)
+) (removedEntryUpdate, bool, error) {
+	status, err := removedArchiveStatus(state, removed)
 	if err != nil {
-		return obsoleteEntryUpdate{}, false, err
+		return removedEntryUpdate{}, false, err
 	}
-	update := obsoleteEntryUpdate{status: status}
+	statusSummary, err := removalChangeSummary(pdbID, status)
+	if err != nil {
+		return removedEntryUpdate{}, false, err
+	}
+	update := removedEntryUpdate{status: status}
 	if title := strings.TrimSpace(removed.Title); title != "" && !hasTitle(current) {
 		update.title = &title
 	}
 	statusChanged := !sameArchiveStatus(current.Metadata.ArchiveStatus, status)
 	switch {
 	case statusChanged && update.title != nil:
-		update.summary = obsoleteChangeSummary(pdbID, status) + "; title from RCSB's removal record"
+		update.summary = statusSummary + "; title from RCSB's removal record"
 	case statusChanged:
-		update.summary = obsoleteChangeSummary(pdbID, status)
+		update.summary = statusSummary
 	case update.title != nil:
 		update.summary = "Title from RCSB's removal record of " + pdbID
 	default:
-		return obsoleteEntryUpdate{}, false, nil
+		return removedEntryUpdate{}, false, nil
 	}
 	return update, true, nil
 }
@@ -161,15 +204,19 @@ func sameArchiveStatus(recorded *models.EntryArchiveStatus, status models.EntryA
 	return recorded.ObsoletedAt.Equal(*status.ObsoletedAt)
 }
 
-// obsoleteChangeSummary describes the sync revision that marks an entry obsolete, for example
-// "RCSB obsoleted 4YYU on 2024-01-17; superseded by 8R76".
-func obsoleteChangeSummary(pdbID string, status models.EntryArchiveStatus) string {
-	summary := "RCSB obsoleted " + pdbID
+// removalChangeSummary describes the sync revision that records how RCSB removed an entry, for
+// example "RCSB obsoleted 4YYU on 2024-01-17; superseded by 8R76".
+func removalChangeSummary(pdbID string, status models.EntryArchiveStatus) (string, error) {
+	verb, err := removalVerb(status.State)
+	if err != nil {
+		return "", err
+	}
+	summary := "RCSB " + verb + " " + pdbID
 	if status.ObsoletedAt != nil {
 		summary += " on " + status.ObsoletedAt.UTC().Format(time.DateOnly)
 	}
 	if len(status.SupersededBy) > 0 {
 		summary += "; superseded by " + strings.Join(status.SupersededBy, ", ")
 	}
-	return summary
+	return summary, nil
 }

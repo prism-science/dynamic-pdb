@@ -170,3 +170,46 @@ export function markStoredFileVerified(artifactId: string, sha256: string, sizeB
           copy_status = 'own_storage', checked_at = excluded.checked_at;
   `);
 }
+
+const PDB_ID = /^[0-9][A-Z0-9]{3}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The states markEntryRemoved writes: the archive sync's states other than obsolete, which
+ *  carry no date or successor when RCSB's removal record has none. */
+const REMOVED_STATES = ["withdrawn", "removed", "transferred"] as const;
+
+/**
+ * Gives the entry's active revision the archive status the archive sync writes when RCSB
+ * withdrew, removed or transferred the entry and named no date or successor. No API sets it.
+ */
+export function markEntryRemoved(entryId: string, state: (typeof REMOVED_STATES)[number]): void {
+  if (!OBJECT_ID.test(entryId) || !REMOVED_STATES.includes(state)) {
+    throw new Error(`not a removed entry this helper writes: ${entryId} ${state}`);
+  }
+  runSql(`
+    update entry_revisions
+    set metadata = metadata || jsonb_build_object('archive_status', jsonb_build_object(
+        'state', '${state}', 'superseded_by', '[]'::jsonb))
+    where entry_id = '${entryId}' and state = 'active';
+  `);
+}
+
+/**
+ * Marks an entry obsolete as the archive sync does when RCSB obsoletes its PDB
+ * entry (archive_versions.go, planRemovedEntryUpdate): its active revision's
+ * metadata gets archive_status with the date and the successors. No API sets it.
+ */
+export function markEntryObsolete(entryId: string, obsoletedOn: string, successorPdbIds: readonly string[]): void {
+  if (!OBJECT_ID.test(entryId) || !DATE.test(obsoletedOn) || !successorPdbIds.every((id) => PDB_ID.test(id))) {
+    throw new Error(`not an obsolete entry this helper writes: ${entryId} ${obsoletedOn} ${successorPdbIds.join(",")}`);
+  }
+  const successors = successorPdbIds.map((id) => `'${id}'`).join(", ");
+  runSql(`
+    update entry_revisions
+    set metadata = metadata || jsonb_build_object('archive_status', jsonb_build_object(
+        'state', 'obsolete',
+        'obsoleted_at', '${obsoletedOn}T00:00:00Z',
+        'superseded_by', to_jsonb(array[${successors}]::text[])))
+    where entry_id = '${entryId}' and state = 'active';
+  `);
+}

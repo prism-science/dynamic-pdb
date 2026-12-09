@@ -72,7 +72,7 @@ export function hasCoordinates(model: Model, entities: Entity[]): boolean {
   return coordinateKind(model, entities) !== null;
 }
 
-function coordinateKind(
+export function coordinateKind(
   model: Model,
   entities: Entity[],
 ): StructureKind | null {
@@ -125,12 +125,19 @@ export function hetstarCanRender(data: EntryPageData, modelId: string): boolean 
 /**
  * How many altloc frames the viewer should get for this model, or null when it
  * takes the model's file as it is. Only a model typed Ensemble has them, and a
- * multi-MODEL ensemble has no alternate positions to make frames of.
+ * multi-MODEL ensemble has no alternate positions to make frames of. The frames
+ * are made from mmCIF only, so a model whose file is in another format
+ * (`kind`, its coordinateKind) keeps its file: member_count alone does not say
+ * whether the members are altloc letters or MODEL frames.
  */
-export function altlocEnsembleMembers(metadata: Record<string, unknown>): number | null {
+export function altlocEnsembleMembers(
+  metadata: Record<string, unknown>,
+  kind: StructureKind | null,
+): number | null {
   const members = metadata.member_count;
   const altlocFraction = metadata.altloc_fraction;
-  return metadata.model_type === "Ensemble" &&
+  return kind === "mmcif" &&
+    metadata.model_type === "Ensemble" &&
     typeof members === "number" &&
     members >= 2 &&
     typeof altlocFraction === "number" &&

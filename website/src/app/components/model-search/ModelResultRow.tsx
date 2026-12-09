@@ -6,6 +6,7 @@ import { entryIdentity } from "@/lib/entry-label";
 import { modelTitle } from "@/lib/model-metrics";
 import { relatedDatasetKey, relatedDatasetName } from "@/lib/related-datasets";
 import { reviewStatus } from "@/lib/review-flags";
+import { ArchiveStatusTag, WithdrawnCoordinatesLabel } from "@/app/components/ArchiveLabels";
 import { REVIEW_FLAG_TOOLTIP } from "@/app/components/ReviewFlagNotice";
 
 import styles from "./model-search.module.css";
@@ -55,6 +56,7 @@ export default function ModelResultRow({
           {result.metadata.purpose ? (
             <span className={styles.badgeMuted}>{result.metadata.purpose}</span>
           ) : null}
+          <WithdrawnCoordinatesLabel modelType={result.metadata.model_type} entryStatus={entry?.archive_status} />
         </div>
         <p className={styles.rowEntry}>
           <span className={styles.rowEntryLabel}>Entry</span>{" "}
@@ -65,7 +67,8 @@ export default function ModelResultRow({
           {/* Without a PDB code the label already is the title. */}
           {entry?.title?.trim() && identity.name !== entry.title.trim() ? (
             <span className={styles.rowEntryTitle}>{entry.title}</span>
-          ) : null}
+          ) : null}{" "}
+          <ArchiveStatusTag status={entry?.archive_status} />
         </p>
         {facts.length > 0 ? (
           <ul className={styles.facts} aria-label="Key values">

@@ -6,6 +6,7 @@ const test = require("node:test");
 const { entryModels } = require("../src/lib/entry-models.ts");
 const {
   bestMetricValues,
+  isBestMetricValue,
   metricSpec,
   metricSpecs,
   sortModelsByMetric,
@@ -146,6 +147,54 @@ test("should_call_the_lowest_r_free_and_the_highest_rscc_the_best_of_the_column"
   assert.equal(best.get("r_free"), 0.214);
   assert.equal(best.get("rscc"), 0.972);
   assert.equal(best.has("clashscore"), false);
+});
+
+test("should_leave_an_ensembles_clashscore_and_molprobity_score_out_of_the_best_of_the_column", () => {
+  // given -- an Ensemble's two MolProbity values are means over its members,
+  // which are not ranked against one model's; its R-free still is
+  const rows = [
+    { modelType: "Ensemble", metrics: { r_free: 0.2, clashscore: 3, molprobity_score: 1.2 } },
+    { modelType: "Deposited", metrics: { r_free: 0.25, clashscore: 8, molprobity_score: 1.9 } },
+    { modelType: null, metrics: { clashscore: 9, molprobity_score: 2.1 } },
+  ];
+
+  // when
+  const best = bestMetricValues(rows);
+
+  // then
+  assert.equal(best.get("r_free"), 0.2);
+  assert.equal(best.get("clashscore"), 8);
+  assert.equal(best.get("molprobity_score"), 1.9);
+});
+
+test("should_not_mark_an_ensembles_clashscore_or_molprobity_score_when_it_ties_the_best_of_the_column", () => {
+  // given -- the Ensemble's values equal the single model's, which are the best
+  const ensemble = { modelType: "Ensemble", metrics: { r_free: 0.2, clashscore: 8, molprobity_score: 1.9 } };
+  const deposited = { modelType: "Deposited", metrics: { r_free: 0.2, clashscore: 8, molprobity_score: 1.9 } };
+  const best = bestMetricValues([ensemble, deposited]);
+
+  // when
+  const marked = (model) =>
+    ["r_free", "clashscore", "molprobity_score"].filter((key) => isBestMetricValue(model, key, best));
+
+  // then -- the Ensemble keeps its R-free mark only
+  assert.deepEqual(marked(ensemble), ["r_free"]);
+  assert.deepEqual(marked(deposited), ["r_free", "clashscore", "molprobity_score"]);
+});
+
+test("should_carry_each_models_type_into_its_rail_row", () => {
+  // given -- one model states its type, the other does not
+  const data = entryPage({
+    models: [{ ...model("m1"), metadata: { model_type: "Ensemble" } }, model("m2")],
+    entities: [modelEntity("e-m1", "m1"), modelEntity("e-m2", "m2")],
+    relations: [],
+  });
+
+  // when
+  const rows = entryModels(data);
+
+  // then
+  assert.deepEqual(rows.map((row) => row.modelType), ["Ensemble", null]);
 });
 
 test("should_ignore_a_sort_key_that_is_not_one_of_the_metrics", () => {

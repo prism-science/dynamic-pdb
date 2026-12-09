@@ -29,6 +29,8 @@ type modelSyncStrategy struct {
 	validationMode validation.Mode
 	// coordinateRevisions is DataSyncConfig.CoordinateRevisions.
 	coordinateRevisions bool
+	// residueDataFill is DataSyncConfig.FillMissingResidueData.
+	residueDataFill bool
 }
 
 func newModelSyncStrategy(
@@ -38,6 +40,7 @@ func newModelSyncStrategy(
 	now func() time.Time,
 	validationMode validation.Mode,
 	coordinateRevisions bool,
+	residueDataFill bool,
 ) *modelSyncStrategy {
 	return &modelSyncStrategy{
 		database:            database,
@@ -46,6 +49,7 @@ func newModelSyncStrategy(
 		now:                 now,
 		validationMode:      validationMode,
 		coordinateRevisions: coordinateRevisions,
+		residueDataFill:     residueDataFill,
 	}
 }
 
@@ -68,6 +72,9 @@ func (s *modelSyncStrategy) sync(ctx context.Context, job models.DataSyncJob) (d
 // syncModel applies the archive's latest version to the archive's own Deposited model when it is
 // newer than the version the job last applied. The job's first run only records that version
 // (decision D2). Missing metric software is filled on every run, since that makes no revision.
+// When residueDataFill is on, missing residue data is filled on every run that applies no newer
+// version, the first included (fillMissingResidueData); a run that applies one builds residue
+// data with the rest.
 // A version that changed the atomic model also replaces the model's coordinate file (researcher
 // answer Q4a) when that is safe; otherwise the rest is applied and the version is not recorded.
 func (s *modelSyncStrategy) syncModel(
@@ -132,10 +139,16 @@ func (s *modelSyncStrategy) syncModel(
 		}
 	}
 
-	if job.ArchiveVersion == nil {
-		return dataSyncOutcome{archiveVersion: &latest}, nil
-	}
 	if !isNewerArchiveVersion(job.ArchiveVersion, latest) {
+		if s.residueDataFill {
+			fillSource := archiveRevisionSource{pdbID: pdbID, version: latest, summary: residueDataFillSummary(latest)}
+			if err := s.fillMissingResidueData(ctx, *currentRevision, details, fillSource); err != nil {
+				return dataSyncOutcome{}, fmt.Errorf("fill missing residue data: %w", err)
+			}
+		}
+		if job.ArchiveVersion == nil {
+			return dataSyncOutcome{archiveVersion: &latest}, nil
+		}
 		return dataSyncOutcome{}, nil
 	}
 	source := archiveRevisionSource{
@@ -316,6 +329,141 @@ func (s *modelSyncStrategy) buildResidueData(
 		return stringValue(residues[first].LabelAltID) < stringValue(residues[second].LabelAltID)
 	})
 	return residues, nil
+}
+
+// fillMissingResidueData gives an archive model whose active revision has no residue data the
+// residue data RCSB serves now, in a sync revision that changes nothing else. Creating an
+// archive model builds none, and a job's first run only records RCSB's version (decision D2).
+// A failed read and residue data that breaks the schema rules are logged and left to the next
+// run, so the fill never keeps a run from recording the version. Saving can still fail the run.
+func (s *modelSyncStrategy) fillMissingResidueData(
+	ctx context.Context,
+	currentRevision models.ModelRevision,
+	details rcsb.EntryDetails,
+	source archiveRevisionSource,
+) error {
+	if len(currentRevision.Metadata.ResidueData) > 0 ||
+		currentRevision.FieldSources.IsUserSupplied(models.ModelFieldResidueData) {
+		return nil
+	}
+	residueData, err := s.buildResidueData(ctx, source.pdbID, details.Identifiers.PolymerEntityIDs)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("build RCSB residue data for %s: %w", source.pdbID, err)
+		}
+		s.logger.Warn(
+			"data sync could not read RCSB residue data; the next run tries again",
+			"entry_id", currentRevision.EntryID,
+			"model_id", currentRevision.ModelID,
+			"pdb_id", source.pdbID,
+			"err", err,
+		)
+		return nil
+	}
+	if len(residueData) == 0 {
+		return nil
+	}
+	filled := models.ModelRevision{Metadata: models.ModelMetadata{ResidueData: residueData}}
+	fieldErrors := modelUpdateErrors(filled, nil, nil)
+	if err := s.validationMode.Check(ctx, s.logger, "data sync model "+currentRevision.ModelID, fieldErrors); err != nil {
+		var validationError *validation.Error
+		if !errors.As(err, &validationError) {
+			return fmt.Errorf("validate residue data fill: %w", err)
+		}
+		s.logger.Warn(
+			"data sync left RCSB residue data that breaks the schema rules unfilled; the next run tries again",
+			"entry_id", currentRevision.EntryID,
+			"model_id", currentRevision.ModelID,
+			"pdb_id", source.pdbID,
+			"errors", describeFieldErrors(validationError.Fields),
+		)
+		return nil
+	}
+	if err := s.saveResidueDataFill(ctx, currentRevision, residueData, source); err != nil {
+		return fmt.Errorf("save residue data fill: %w", err)
+	}
+	return nil
+}
+
+// saveResidueDataFill activates a sync revision that is the active revision with residueData
+// added. It saves the revision the way saveModelUpdate does (entry lock, parent still active,
+// the parent's artifact, run and metric links, search index), but keeps every other field's
+// value and source: saveModelUpdate marks every synced field as read at source's version,
+// which a fill does not read.
+func (s *modelSyncStrategy) saveResidueDataFill(
+	ctx context.Context,
+	currentRevision models.ModelRevision,
+	residueData []models.ResidueData,
+	source archiveRevisionSource,
+) error {
+	now := s.now()
+	parentRevisionID := currentRevision.ID
+	revision := currentRevision
+	revision.Metadata.ResidueData = residueData
+	revision.FieldSources = residueDataFillFieldSources(currentRevision.FieldSources, source, now)
+	revision.ParentRevisionID = new(parentRevisionID)
+	revision.ID = uuid.New()
+	revision.RevisionNumber = nil
+	revision.State = models.RevisionStateInReview
+	revision.ChangeSummary = new(source.summary)
+	revision.PublishedAt = nil
+	revision.IdempotencyKey = nil
+	revision.CreatedBy = dataSyncUserID
+	revision.CreatedAt = now
+	revision.UpdatedAt = now
+
+	if err := s.database.Do(ctx, func(ctx context.Context) error {
+		if err := s.database.Entries.Lock(ctx, currentRevision.EntryID); err != nil {
+			return fmt.Errorf("lock entry: %w", err)
+		}
+		activeRevision, err := s.database.Models.Get(ctx, db.ModelRevisionFilters{
+			EntryID: &currentRevision.EntryID,
+			ModelID: &currentRevision.ModelID,
+			State:   new(models.RevisionStateActive),
+		})
+		if err != nil {
+			return fmt.Errorf("get active parent revision: %w", err)
+		}
+		if activeRevision.ID != parentRevisionID {
+			return fmt.Errorf("model revision parent is no longer active: %w", db.ErrModelRevisionConflict)
+		}
+		createdRevision, err := s.database.Models.Create(ctx, currentRevision.EntryID, revision)
+		if err != nil {
+			return fmt.Errorf("create model revision: %w", err)
+		}
+		if err := s.saveModelRevisionData(ctx, parentRevisionID, createdRevision.ID, nil, false, nil, nil, now); err != nil {
+			return fmt.Errorf("save model revision data: %w", err)
+		}
+		activatedRevision, err := s.database.Models.ActivateRevision(ctx, createdRevision.ID)
+		if err != nil {
+			return fmt.Errorf("activate model revision: %w", err)
+		}
+		if err := s.database.EntrySearch.DeleteModelRevision(ctx, currentRevision); err != nil {
+			return fmt.Errorf("remove previous model revision from search index: %w", err)
+		}
+		if err := s.database.EntrySearch.IndexModelRevision(ctx, *activatedRevision); err != nil {
+			return fmt.Errorf("index active model revision: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("save model revision update: %w", err)
+	}
+
+	s.logger.Info(
+		"data sync filled model residue data",
+		"entry_id", currentRevision.EntryID,
+		"model_id", currentRevision.ModelID,
+		"revision_id", revision.ID,
+		"pdb_id", source.pdbID,
+		"archive_version", source.version.Version,
+		"residues", len(residueData),
+	)
+	return nil
+}
+
+// residueDataFillSummary is the change_summary of a revision fillMissingResidueData creates.
+func residueDataFillSummary(version models.ArchiveVersion) string {
+	return archiveChangeSummary(version, version, nil) + ": per-residue values added"
 }
 
 func compareModelUpdate(

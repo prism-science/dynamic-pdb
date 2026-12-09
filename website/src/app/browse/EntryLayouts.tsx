@@ -3,6 +3,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { ArchiveStateTag } from "@/app/components/ArchiveLabels";
 import EntryCardSelect from "@/app/components/download-selection/EntryCardSelect";
 import {
   type BrowseItem,
@@ -41,6 +42,7 @@ export function EntryCards({ items, selectable }: LayoutProps) {
             <span className={styles.cardBody}>
               <span className={styles.cardHead}>
                 <span className={styles.cardName}>{item.name ?? item.id}</span>
+                <ArchiveStateTag tag={item.archiveTag} />
                 {item.name ? (
                   <span className={styles.cardId}>{item.id}</span>
                 ) : null}
@@ -119,7 +121,8 @@ export function EntryTable({ items, selectable }: LayoutProps) {
                   title={item.matchLine ?? (item.name ? `${item.name} · ${item.id}` : item.id)}
                 >
                   {item.name?.replace(/^PDB /, "") ?? item.id}
-                </Link>
+                </Link>{" "}
+                <ArchiveStateTag tag={item.archiveTag} />
               </td>
               <td className={styles.tableTitle} title={item.title ?? undefined}>
                 {item.title ?? "No description yet."}
@@ -160,7 +163,9 @@ export function EntryTiles({ items, selectable }: LayoutProps) {
           >
             <Thumb item={item} className={styles.tileThumb} />
             <span className={styles.tileBody}>
-              <span className={styles.tileName}>{item.name ?? item.id}</span>
+              <span className={styles.tileName}>
+                {item.name ?? item.id} <ArchiveStateTag tag={item.archiveTag} />
+              </span>
               {item.matchLine ? (
                 <span className={styles.cardMatch}>{item.matchLine}</span>
               ) : null}

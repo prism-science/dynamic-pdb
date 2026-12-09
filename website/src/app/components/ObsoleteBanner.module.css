@@ -1,0 +1,17 @@
+/* The PDB obsoleted this entry. A warning, not an error: the record is still valid history. */
+/* A tint and a tick, no box. */
+.obsolete {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  box-shadow: inset 2px 0 0 var(--warning-fg);
+  background: var(--warning-bg);
+  color: var(--warning-fg);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.obsolete a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}

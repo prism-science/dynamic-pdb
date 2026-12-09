@@ -461,6 +461,11 @@ func Test_should_build_every_file_choice_when_a_saved_selection_holds_every_mode
 		map[string]any{"model_type": "Deposited", "purpose": "Reference", "external_refs": map[string]any{"pdb": "1ABC"}},
 		revisedCoordinates, []uuid.UUID{structureFactors}, nil, nil)
 
+	// and, after the save, the PDB obsoletes entry 2: the archive sync marks its active revision
+	seed.exec(`update entry_revisions
+		set metadata = metadata || '{"archive_status": {"state": "obsolete", "superseded_by": ["9FXZ"]}}'::jsonb
+		where entry_id = $1 and state = 'active'`, entry2)
+
 	// when every file choice is asked for, plus an archive whose limit is too small
 	ids := map[string]string{}
 	for _, choice := range []string{"all_files", "original_mmcif", "modified_coordinates"} {
@@ -506,6 +511,18 @@ func Test_should_build_every_file_choice_when_a_saved_selection_holds_every_mode
 	require.Len(t, relatedRows, 1, "entry 1's related dataset is listed once")
 	assert.Equal(t, "similar_sample", relatedRows[0]["relation"])
 	assert.Equal(t, "repository_text", relatedRows[0]["link_evidence"])
+	for _, row := range rows {
+		switch row["entry_id"] {
+		case entry1:
+			assert.Empty(t, row["archive_state"], "entry 1 is current: %v", row)
+			assert.Empty(t, row["superseded_by"], "entry 1 is current: %v", row)
+		case entry2:
+			assert.Equal(t, "obsolete", row["archive_state"], "obsoleted after the save: %v", row)
+			assert.Equal(t, "9FXZ", row["superseded_by"], "obsoleted after the save: %v", row)
+		default:
+			require.FailNow(t, "manifest row of an entry the selection does not hold", "%v", row)
+		}
+	}
 	assert.Equal(t, "data_1ABC v1\n", entries[included[coordinates]], "the archive holds the pinned version, not the revised one")
 	status, _ := manifestStatus(rows, revisedCoordinates)
 	assert.Empty(t, status, "the revised file is not part of the selection")

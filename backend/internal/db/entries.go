@@ -46,6 +46,9 @@ type EntryRevisionFilters struct {
 	After           *ListPosition
 	Query           string
 	ProteinSequence string
+	// ExcludeRemovedEntries leaves out the entries the PDB removed, except those it names. Nil
+	// keeps them.
+	ExcludeRemovedEntries *RemovedEntryExclusion
 }
 
 func (r *EntriesRepository) SetRevisionState(
@@ -578,6 +581,10 @@ func entryRevisionListQuery(filters EntryRevisionFilters) (string, map[string]an
 			  and protein_sequence.sequence like '%' || :protein_sequence || '%'
 		)`)
 		args["protein_sequence"] = proteinSequence
+	}
+	if filters.ExcludeRemovedEntries != nil {
+		conditions = append(conditions, removedEntryExclusionCondition(
+			"entry_revisions.entry_id", *filters.ExcludeRemovedEntries, "removed_entry_", args))
 	}
 	if filters.After != nil {
 		conditions = append(conditions, "(created_at, id) < (:after_created_at, :after_id)")

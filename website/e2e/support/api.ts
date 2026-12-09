@@ -308,6 +308,16 @@ export class BackendClient {
     return group;
   }
 
+  /** The ID of the one active entry that holds pdbId; fails when none or several do. */
+  async entryIdByPdbId(pdbId: string): Promise<string> {
+    const response = await this.context.get(`/v1/entries?pdb_id=${pdbId}`);
+    const body = await expectStatus<{ data: { id: string }[] }>(response, 200, "find entry by PDB ID");
+    if (body.data.length !== 1) {
+      throw new Error(`${body.data.length} entries hold PDB ID ${pdbId}`);
+    }
+    return body.data[0].id;
+  }
+
   async entryRevision(entryId: string, revisionId: string): Promise<EntryRevision> {
     const response = await this.context.get(
       `/v1/users/${this.user.id}/entries/${entryId}/revisions/${revisionId}`,

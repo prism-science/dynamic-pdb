@@ -57,6 +57,9 @@ data_sync:
   # Coordinate-change revisions are on: the checksum job has copied the coordinate files. A file it
   # has not verified and copied yet keeps its entry waiting until a later sync.
   coordinate_revisions: true
+  # Archive models with no residue data get RCSB's per-residue values on a run that applies no
+  # newer version. On, after dev.
+  fill_missing_residue_data: true
 entries:
   # Entry deletion is for testing on dev only; production keeps every entry.
   delete_enabled: false
@@ -83,6 +86,13 @@ model_rscc:
   # Once deploy/values.yaml switches the model-rscc job on, its runs only count the models they
   # would score until this is false. See deploy/README.md, "Model RSCC job".
   dry_run: true
+molprobity:
+  # The model-rscc job's MolProbity calculator: a MolProbity score for every model (an Ensemble's is
+  # the mean over its members), and a clashscore for every model that is not an archive model and
+  # has none. Off until its own
+  # PR; while on, model_rscc.dry_run keeps it counting too. See deploy/README.md, "MolProbity
+  # calculator".
+  enabled: false
 coordinate_index:
   # The coordinate-index job (S2) also reads archive model files, from the checksum job's copies,
   # through its recent window and its fill. See deploy/README.md, "Coordinate index job".
@@ -92,6 +102,10 @@ coordinate_index:
   # residueFill: false (the fill needs counts); stored counts stay. See deploy/README.md,
   # "Conformer counts".
   residue_counts: true
+  # Each active Ensemble revision without member_count gets the member count its primary file's
+  # read found, as a new revision (#237). Merged dark: off until its switch-on PR. See
+  # deploy/README.md, "Member counts".
+  member_counts: false
 model_search:
   # Search filters, the capped total and the entry and review warnings on GET /v1/models (S1) are
   # on. Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_FILTERS_ENABLED=false. count_cap and
@@ -133,3 +147,24 @@ downloads:
     - 5b8670ac-41c9-4e1d-a436-da6daa2a8c22 # Denis Zaitsev: Prism's Multiconformer and Ensemble sets
     - 62f467d0-bf25-433b-a84e-d7a3227f9c89 # aburnim
     - 181d687d-fd3f-4fe2-bbd7-59e1012d3078 # levon-h-ast
+archive_import:
+  # The archive import job adds newly released PDB entries that meet the rule, each as an active
+  # entry with its Deposited model. See deploy/README.md, "Archive import job". To stop a mode, set
+  # its enabled: false.
+  weekly:
+    enabled: false
+    # The first release date the weekly run looks at (YYYY-MM-DD), required when weekly is on:
+    # its first window starts here, so the weekly run never backfills.
+    first_release_date: ""
+  backfill:
+    enabled: false
+    # The release window to backfill (YYYY-MM-DD, both included), required when backfill is on.
+    released_from: ""
+    released_to: ""
+  # The inclusion rule recovered from the entries Dynamic PDB holds. A changed rule judges the
+  # entries it skipped again when a run lists them.
+  rule:
+    methods:
+      - X-RAY DIFFRACTION
+    require_structure_factors: true
+    resolution_below: 2.0

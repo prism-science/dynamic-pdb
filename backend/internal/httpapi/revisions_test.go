@@ -42,6 +42,7 @@ func Test_should_skip_group_without_matching_revisions_when_revision_groups_are_
 		[]domainmodels.EntryRevision{withEntryRevision},
 		[]domainmodels.ModelRevision{withModelRevision},
 		[]domainmodels.EntryRevision{decidedActive, withModelRevisionActive},
+		nil,
 	)
 
 	// then

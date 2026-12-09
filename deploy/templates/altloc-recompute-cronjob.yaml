@@ -1,4 +1,9 @@
-{{- if .Values.altlocRecomputeJob.enabled }}
+{{- range .Values.altlocRecomputeJob.environments }}
+{{- if not (has . (list "dev" "production")) }}
+{{- fail (printf "unknown altlocRecomputeJob environment: %v (use dev or production)" .) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.altlocRecomputeJob.enabled (has .Values.backend.configProfile .Values.altlocRecomputeJob.environments) }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:

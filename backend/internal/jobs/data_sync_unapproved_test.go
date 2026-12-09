@@ -38,21 +38,33 @@ type syncJobRow struct {
 
 func newSyncRunFixture(t *testing.T) *syncRunFixture {
 	t.Helper()
-	base := newRederiveFixture(t)
 	requests := &atomic.Int64{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fixture := newSyncRunFixtureServing(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		http.NotFound(w, r)
-	}))
+	}), DataSyncConfig{})
+	fixture.rcsbRequests = requests
+	return fixture
+}
+
+// newSyncRunFixtureServing is newSyncRunFixture with an RCSB that rcsbHandler answers and the
+// sync configured by config. The job and its model sync share one fixed clock.
+func newSyncRunFixtureServing(t *testing.T, rcsbHandler http.Handler, config DataSyncConfig) *syncRunFixture {
+	t.Helper()
+	base := newRederiveFixture(t)
+	server := httptest.NewServer(rcsbHandler)
 	t.Cleanup(server.Close)
 	client := rcsb.NewClient(rcsb.WithBaseURLs(server.URL, server.URL, server.URL, server.URL))
 	job, err := NewDataSyncJob(
-		base.database, client, sifts.NewClient(), slog.New(slog.DiscardHandler), validation.ModeEnforce, DataSyncConfig{},
+		base.database, client, sifts.NewClient(), slog.New(slog.DiscardHandler), validation.ModeEnforce, config,
 	)
 	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	job.now = func() time.Time { return now }
-	return &syncRunFixture{rederiveFixture: base, job: job, now: now, rcsbRequests: requests}
+	modelStrategy, ok := job.strategies[1].(*modelSyncStrategy)
+	require.True(t, ok)
+	modelStrategy.now = job.now
+	return &syncRunFixture{rederiveFixture: base, job: job, now: now}
 }
 
 // createEntryInReview creates an entry the way a deposition does: its first revision is in review

@@ -40,7 +40,7 @@ import { polymerEntityViews } from "@/lib/polymer-entities";
 import { SIMILAR_ENTRIES_FETCH_LIMIT } from "@/lib/similarity";
 import { entryModels } from "@/lib/entry-models";
 import { altlocEnsembleDpdbConfig, hetstarDpdbConfig } from "@/lib/hetstar";
-import { altlocEnsembleMembers, hasCoordinates, hetstarCanRender } from "@/lib/hetstar-support";
+import { altlocEnsembleMembers, coordinateKind, hasCoordinates, hetstarCanRender } from "@/lib/hetstar-support";
 import { modeledCompoundsView } from "@/lib/modeled-compounds";
 import { missingInfoLinesForPage, type MissingInfoRun } from "@/lib/missing-info";
 import { NOT_FLAGGED, reviewStatus, type ReviewStatus } from "@/lib/review-flags";
@@ -65,6 +65,9 @@ import EntryTabs, {
   OVERVIEW_TAB,
   resolveTab,
 } from "@/app/components/EntryTabs";
+import { WithdrawnCoordinatesLabel } from "@/app/components/ArchiveLabels";
+import { modelTypeOf } from "@/lib/archive-status";
+import ObsoleteBanner from "@/app/components/ObsoleteBanner";
 import ScopeRail from "@/app/components/ScopeRail";
 import HetstarPanel from "@/app/components/HetstarPanel";
 import StructurePanel from "@/app/components/StructurePanel";
@@ -196,7 +199,8 @@ export default async function ScopePage({
   // -- the one the file preview opens -- only when the selected model has no
   // coordinates it can read, or the deposited model's file is not coordinates.
   const useHetstar = model !== null && hetstarCanRender(data, model.id);
-  const altlocMembers = useHetstar ? altlocEnsembleMembers(metadata) : null;
+  const altlocMembers =
+    useHetstar && model !== null ? altlocEnsembleMembers(metadata, coordinateKind(model, data.entities)) : null;
 
   // The comparison the page is built around. All of it is derived from the
   // entry's own metrics, so an entry recording different figures -- or none --
@@ -226,6 +230,7 @@ export default async function ScopePage({
             runs: modelRuns(data.entities, model.id),
           }),
           review,
+          modelType: modelTypeOf(model.metadata),
         };
 
   // Both routes render the same page, so the tab links have to hang off the
@@ -322,6 +327,15 @@ export default async function ScopePage({
                   </>
                 ) : null}
                 {identity.id}
+                {model !== null ? (
+                  <>
+                    {" "}
+                    <WithdrawnCoordinatesLabel
+                      modelType={modelTypeOf(model.metadata)}
+                      entryStatus={data.entry.archive_status}
+                    />
+                  </>
+                ) : null}
               </p>
             </div>
             <GuidedTour
@@ -360,9 +374,13 @@ export default async function ScopePage({
             canDeleteEntry={
               session !== null && canDeleteEntries(session.permissions)
             }
+            entryArchiveStatus={data.entry.archive_status}
           />
 
           <div className={styles.scopeBody}>
+            {/* Above the tabs, so no tab shows the record of an entry the PDB
+                replaced without saying so. */}
+            <ObsoleteBanner status={data.entry.archive_status} />
             <div className={styles.scopeTabs}>
               <EntryTabs base={base} tabs={tabs} active={active} />
             </div>

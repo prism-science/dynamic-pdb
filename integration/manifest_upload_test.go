@@ -618,6 +618,10 @@ type rcsbStub struct {
 	// entryStatus, when not 0, makes the entry endpoint answer with this HTTP status instead.
 	// Change it with setEntryStatus while the stub runs.
 	entryStatus int
+	// residueValues, when set, gives polymer entity 1 the instance A with per-residue RSCC, OWAB
+	// and average occupancy, as RCSB serves for an entry with a validation report. Set it with
+	// setResidueValues.
+	residueValues bool
 }
 
 // setEntryInfoOverrides replaces the rcsb_entry_info fields the stub overrides; nil serves the
@@ -633,6 +637,13 @@ func (s *rcsbStub) setEntryStatus(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.entryStatus = status
+}
+
+// setResidueValues makes the stub serve instance A of polymer entity 1 with per-residue values.
+func (s *rcsbStub) setResidueValues(served bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.residueValues = served
 }
 
 func newRCSBStub(t *testing.T, pdbID string) *rcsbStub {
@@ -672,6 +683,35 @@ func (s *rcsbStub) handleObsolete(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// newTransferredRCSBStub serves pdbID as an entry RCSB transferred to another resource, as it
+// did with theoretical models: no entry, holdings that say so, and a removed record that holds
+// only the in-silico model fields, with no removal date or successor.
+func newTransferredRCSBStub(t *testing.T, pdbID string) *rcsbStub {
+	t.Helper()
+	stub := &rcsbStub{pdbID: pdbID, nonce: uuid.NewString()}
+	stub.server = httptest.NewServer(http.HandlerFunc(stub.handleTransferred))
+	return stub
+}
+
+func (s *rcsbStub) handleTransferred(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.seen = append(s.seen, r.URL.Path)
+	s.mu.Unlock()
+
+	switch r.URL.Path {
+	case "/rest/v1/holdings/status/" + s.pdbID:
+		writeJSON(w, map[string]any{"rcsb_repository_holdings_combined": map[string]any{
+			"status": "REMOVED", "status_code": "TRSF",
+		}})
+	case "/rest/v1/holdings/removed/" + s.pdbID:
+		writeJSON(w, map[string]any{"rcsb_repository_holdings_insilico_models": map[string]any{
+			"status_code": "TRSF",
+		}})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
 func (s *rcsbStub) URL() string {
 	return s.server.URL
 }
@@ -685,6 +725,7 @@ func (s *rcsbStub) handle(w http.ResponseWriter, r *http.Request) {
 	s.seen = append(s.seen, r.URL.Path)
 	entryInfoOverrides := maps.Clone(s.entryInfoOverrides)
 	entryStatus := s.entryStatus
+	residueValues := s.residueValues
 	s.mu.Unlock()
 
 	pdbIDLower := strings.ToLower(s.pdbID)
@@ -741,10 +782,37 @@ func (s *rcsbStub) handle(w http.ResponseWriter, r *http.Request) {
 			"pdbx_audit_revision_group": s.versionRevisionGroups(),
 		})
 	case "/rest/v1/core/polymer_entity/" + s.pdbID + "/1":
+		identifiers := map[string]any{"entity_id": "1"}
+		if residueValues {
+			identifiers["asym_ids"] = []string{"A"}
+		}
 		writeJSON(w, map[string]any{
 			"entity_poly": map[string]any{"pdbx_seq_one_letter_code_can": "ACDE"},
-			"rcsb_polymer_entity_container_identifiers": map[string]any{"entity_id": "1"},
+			"rcsb_polymer_entity_container_identifiers": identifiers,
 			"rcsb_entity_source_organism":               []map[string]any{{"ncbi_scientific_name": "Homo sapiens"}},
+		})
+	case "/rest/v1/core/polymer_entity_instance/" + s.pdbID + "/A":
+		if !residueValues {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"rcsb_polymer_entity_instance_container_identifiers": map[string]any{"asym_id": "A", "auth_asym_id": "A"},
+			"pdbx_poly_seq_scheme": []map[string]any{
+				{"asym_id": "A", "seq_id": 1, "mon_id": "ALA", "auth_seq_num": 1, "pdb_strand_id": "A"},
+				{"asym_id": "A", "seq_id": 2, "mon_id": "CYS", "auth_seq_num": 2, "pdb_strand_id": "A"},
+			},
+			"rcsb_polymer_instance_feature": []map[string]any{
+				{"type": "RSCC", "feature_positions": []map[string]any{
+					{"beg_seq_id": 1, "beg_comp_id": "ALA", "values": []any{0.95, 0.88}},
+				}},
+				{"type": "OWAB", "feature_positions": []map[string]any{
+					{"beg_seq_id": 1, "beg_comp_id": "ALA", "values": []any{12.5, nil}},
+				}},
+				{"type": "AVERAGE_OCCUPANCY", "feature_positions": []map[string]any{
+					{"beg_seq_id": 1, "beg_comp_id": "ALA", "values": []any{1.0, 0.5}},
+				}},
+			},
 		})
 	case "/download/" + s.pdbID + ".cif":
 		if s.coordinateFile != "" {
