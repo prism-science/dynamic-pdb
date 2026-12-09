@@ -32,6 +32,14 @@ func TestModelSearchIndexExpressions(t *testing.T) {
 		{"V20261204120000__entry_revisions_active_space_group_idx.sql", "entry_revisions", entrySpaceGroupExpression},
 		{"V20261204120100__model_revisions_active_altloc_fraction_idx.sql", "model_revisions", modelAltlocFractionExpression},
 		{"V20261204120200__model_revisions_active_authors_idx.sql", "model_revisions", modelAuthorsExpression},
+		{"V20261209120000__entry_revisions_active_release_date_idx.sql", "entry_revisions", entryReleaseDateExpression},
+		{"V20261209120100__entry_revisions_active_classification_idx.sql", "entry_revisions", entryClassificationExpression},
+		{"V20261209120200__entry_revisions_active_oligomeric_state_idx.sql", "entry_revisions", entryOligomericStateExpression},
+		{"V20261209120300__entry_revisions_active_molecular_weight_idx.sql", "entry_revisions", entryMolecularWeightExpression},
+		{"V20261209120400__polymer_entities_host_organisms_idx.sql", "polymer_entities", hostOrganismsExpression},
+		{"V20261209120500__polymer_entities_taxonomy_lineage_idx.sql", "polymer_entities", taxonomyLineageExpression},
+		{"V20261209120600__polymer_entities_pfam_domains_idx.sql", "polymer_entities", pfamDomainsExpression},
+		{"V20261209120700__polymer_entities_enzyme_classes_idx.sql", "polymer_entities", enzymeClassesExpression},
 	}
 	for _, tc := range cases {
 		t.Run(tc.migration, func(t *testing.T) {

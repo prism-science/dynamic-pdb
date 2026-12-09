@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,11 @@ type ModelSearchPolicy struct {
 	// (space_group, collection_temperature, growth_ph, altloc_fraction, refinement_software,
 	// author). Merged dark: off, any of them gets 400.
 	MetadataFiltersEnabled bool
+	// ArchiveAnnotationFiltersEnabled also turns on the filters over what the PDB archive annotates
+	// an entry and its polymer entities with (release_date, classification, polymer_entity_types,
+	// oligomeric_state, molecular_weight, host_organism, taxon_id, pfam, enzyme_class). Merged
+	// dark: off, any of them gets 400. They miss entries the annotation fill has not reached.
+	ArchiveAnnotationFiltersEnabled bool
 	// CountCap is where the total stops counting.
 	CountCap int
 	// Requests and InternalRequests cap counted searches per client per Window, for clients
@@ -83,6 +89,11 @@ var errRelatedDatasetFiltersOff = errors.New("related dataset filters are not en
 // such a search.
 var errMetadataFiltersOff = errors.New("metadata filters are not enabled on this server yet")
 
+// errArchiveAnnotationFiltersOff marks a search with archive annotation filters where they are
+// off: until the annotation fill has read every entry from the archive, they would miss the
+// entries it has not reached. GET /v1/models and saved selections both refuse such a search.
+var errArchiveAnnotationFiltersOff = errors.New("archive annotation filters are not enabled on this server yet")
+
 // modelSearch is the server's model search setup; the zero value has the filters off.
 type modelSearch struct {
 	enabled         bool
@@ -92,20 +103,24 @@ type modelSearch struct {
 	relatedDatasetsEnabled bool
 	// metadataEnabled turns on the filters parsedModelSearch.metadataParameters lists.
 	metadataEnabled bool
-	countCap        int
-	limiter         *routeRateLimiter
+	// archiveAnnotationsEnabled turns on the filters parsedModelSearch.archiveAnnotationParameters
+	// lists.
+	archiveAnnotationsEnabled bool
+	countCap                  int
+	limiter                   *routeRateLimiter
 }
 
 // WithModelSearch configures the search filters of GET /v1/models.
 func (s *Server) WithModelSearch(policy ModelSearchPolicy) *Server {
 	s.modelSearch = modelSearch{
-		enabled:                policy.FiltersEnabled,
-		chainsEnabled:          policy.ChainFiltersEnabled,
-		residuesEnabled:        policy.ResidueFiltersEnabled,
-		relatedDatasetsEnabled: policy.RelatedDatasetFiltersEnabled,
-		metadataEnabled:        policy.MetadataFiltersEnabled,
-		countCap:               policy.CountCap,
-		limiter:                newModelSearchLimiter(policy),
+		enabled:                   policy.FiltersEnabled,
+		chainsEnabled:             policy.ChainFiltersEnabled,
+		residuesEnabled:           policy.ResidueFiltersEnabled,
+		relatedDatasetsEnabled:    policy.RelatedDatasetFiltersEnabled,
+		metadataEnabled:           policy.MetadataFiltersEnabled,
+		archiveAnnotationsEnabled: policy.ArchiveAnnotationFiltersEnabled,
+		countCap:                  policy.CountCap,
+		limiter:                   newModelSearchLimiter(policy),
 	}
 	return s
 }
@@ -179,6 +194,11 @@ func (s *Server) ListModelsAcrossEntries(
 	if search != nil && len(search.metadataParameters) > 0 && !s.modelSearch.metadataEnabled {
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST",
 			errMetadataFiltersOff.Error()+"; remove "+strings.Join(search.metadataParameters, ", "))
+		return
+	}
+	if search != nil && len(search.archiveAnnotationParameters) > 0 && !s.modelSearch.archiveAnnotationsEnabled {
+		writeError(w, http.StatusBadRequest, "BAD_REQUEST",
+			errArchiveAnnotationFiltersOff.Error()+"; remove "+strings.Join(search.archiveAnnotationParameters, ", "))
 		return
 	}
 
@@ -405,6 +425,8 @@ type parsedModelSearch struct {
 	relatedDatasetParameters []string
 	// metadataParameters are the metadata filters the search uses.
 	metadataParameters []string
+	// archiveAnnotationParameters are the archive annotation filters the search uses.
+	archiveAnnotationParameters []string
 }
 
 // modelSearchParamError is a search parameter the request got wrong.
@@ -428,7 +450,7 @@ func modelSearchFromParams(params ListModelsAcrossEntriesParams) (*parsedModelSe
 	if search.filters.Organisms, err = search.texts("organism", params.Organism); err != nil {
 		return nil, err
 	}
-	if err := checkTaxonomyIDs(search.filters.Organisms); err != nil {
+	if err := checkTaxonomyIDs("organism", search.filters.Organisms); err != nil {
 		return nil, err
 	}
 	if search.filters.UniProtAccessions, err = search.texts("uniprot", params.Uniprot); err != nil {
@@ -498,6 +520,9 @@ func modelSearchFromParams(params ListModelsAcrossEntriesParams) (*parsedModelSe
 		return nil, err
 	}
 	if err := search.metadataFilters(params); err != nil {
+		return nil, err
+	}
+	if err := search.archiveAnnotationFilters(params); err != nil {
 		return nil, err
 	}
 	if params.Flagged != nil {
@@ -838,10 +863,10 @@ func vocabularyValues[API ~string, Domain interface {
 }
 
 // checkTaxonomyIDs refuses an organism value of digits only that is no NCBI taxonomy ID: IDs start at 1.
-func checkTaxonomyIDs(organisms []string) error {
+func checkTaxonomyIDs(parameter string, organisms []string) error {
 	for _, organism := range organisms {
 		if strings.Trim(organism, "0123456789") == "" && strings.Trim(organism, "0") == "" {
-			return &modelSearchParamError{parameter: "organism", problem: "NCBI taxonomy IDs start at 1"}
+			return &modelSearchParamError{parameter: parameter, problem: "NCBI taxonomy IDs start at 1"}
 		}
 	}
 	return nil
@@ -949,4 +974,113 @@ func (search *parsedModelSearch) metadataFilters(params ListModelsAcrossEntriesP
 	}
 	search.metadataParameters = slices.Clone(search.parameters[before:])
 	return nil
+}
+
+// archiveAnnotationFilters reads the filters over what the PDB archive annotates an entry and its
+// polymer entities with, which share one switch.
+func (search *parsedModelSearch) archiveAnnotationFilters(params ListModelsAcrossEntriesParams) error {
+	before := len(search.parameters)
+	var err error
+	if search.filters.ReleaseDateMin, search.filters.ReleaseDateMax, err = search.days(
+		"release_date", params.ReleaseDateMin, params.ReleaseDateMax,
+	); err != nil {
+		return err
+	}
+	if search.filters.Classifications, err = search.texts("classification", params.Classification); err != nil {
+		return err
+	}
+	if search.filters.PolymerEntityTypes, err = search.texts("polymer_entity_types", params.PolymerEntityTypes); err != nil {
+		return err
+	}
+	if search.filters.OligomericStates, err = search.texts("oligomeric_state", params.OligomericState); err != nil {
+		return err
+	}
+	if search.filters.MolecularWeightMin, search.filters.MolecularWeightMax, err = search.bounds(
+		"molecular_weight", params.MolecularWeightMin, params.MolecularWeightMax,
+	); err != nil {
+		return err
+	}
+	if search.filters.HostOrganisms, err = search.texts("host_organism", params.HostOrganism); err != nil {
+		return err
+	}
+	if err := checkTaxonomyIDs("host_organism", search.filters.HostOrganisms); err != nil {
+		return err
+	}
+	if search.filters.TaxonIDs, err = search.taxonIDs(params.TaxonId); err != nil {
+		return err
+	}
+	if search.filters.PfamAccessions, err = search.texts("pfam", params.Pfam); err != nil {
+		return err
+	}
+	if search.filters.EnzymeClasses, err = search.enzymeClasses(params.EnzymeClass); err != nil {
+		return err
+	}
+	search.archiveAnnotationParameters = slices.Clone(search.parameters[before:])
+	return nil
+}
+
+// days reads a <name>_min and <name>_max pair of calendar days, each YYYY-MM-DD, and refuses an
+// empty range.
+func (search *parsedModelSearch) days(name string, minimum, maximum *string) (*string, *string, error) {
+	days := make([]*string, 0, 2)
+	for _, bound := range []struct {
+		parameter string
+		value     *string
+	}{{name + "_min", minimum}, {name + "_max", maximum}} {
+		if bound.value == nil {
+			days = append(days, nil)
+			continue
+		}
+		day, err := time.Parse(time.DateOnly, strings.TrimSpace(*bound.value))
+		if err != nil {
+			return nil, nil, &modelSearchParamError{parameter: bound.parameter, problem: "not a YYYY-MM-DD date"}
+		}
+		days = append(days, ptr(day.Format(time.DateOnly)))
+		search.parameters = append(search.parameters, bound.parameter)
+	}
+	if days[0] != nil && days[1] != nil && *days[0] > *days[1] {
+		return nil, nil, &modelSearchParamError{
+			parameter: name + "_min",
+			problem:   fmt.Sprintf("%s is later than %s_max %s", *days[0], name, *days[1]),
+		}
+	}
+	return days[0], days[1], nil
+}
+
+func (search *parsedModelSearch) taxonIDs(values *[]int) ([]int, error) {
+	const parameter = "taxon_id"
+	if values == nil {
+		return nil, nil
+	}
+	if err := checkModelSearchValueCount(parameter, len(*values)); err != nil {
+		return nil, err
+	}
+	for _, taxonID := range *values {
+		if taxonID < 1 {
+			return nil, &modelSearchParamError{parameter: parameter, problem: "NCBI taxonomy IDs start at 1"}
+		}
+	}
+	search.parameters = append(search.parameters, parameter)
+	return slices.Clone(*values), nil
+}
+
+var enzymeClassPattern = regexp.MustCompile(`^(?i:ec[: ]*)?[1-7](\.([0-9]+|-)){0,3}$`)
+
+// enzymeClasses reads enzyme_class: an EC number or one of its classes, with an optional "EC"
+// prefix and dashes for the levels left open.
+func (search *parsedModelSearch) enzymeClasses(values *[]string) ([]string, error) {
+	const parameter = "enzyme_class"
+	classes, err := search.texts(parameter, values)
+	if err != nil {
+		return nil, err
+	}
+	for _, class := range classes {
+		if !enzymeClassPattern.MatchString(class) {
+			return nil, &modelSearchParamError{
+				parameter: parameter,
+				problem:   fmt.Sprintf("%q is not an EC number or class such as 3, 3.4 or 3.4.21.4", class),
+			}
+		}
+	}
+	return classes, nil
 }

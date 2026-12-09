@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/lib/pq"
 
@@ -49,6 +50,30 @@ type ModelSearch struct {
 	// one crystal must be within both.
 	GrowthPHMin *float64
 	GrowthPHMax *float64
+	// ReleaseDateMin and ReleaseDateMax bound the day the archive first released the entry
+	// (archive_annotations.release_date), inclusive, each as YYYY-MM-DD.
+	ReleaseDateMin *string
+	ReleaseDateMax *string
+	// Classifications, PolymerEntityTypes and OligomericStates each match the entry's archive
+	// annotation of that name: the whole text, ignoring case.
+	Classifications    []string
+	PolymerEntityTypes []string
+	OligomericStates   []string
+	// MolecularWeightMin and MolecularWeightMax bound the entry's
+	// archive_annotations.molecular_weight_kda, in kilodaltons, inclusive.
+	MolecularWeightMin *float64
+	MolecularWeightMax *float64
+	// HostOrganisms matches an organism a polymer entity of the entry was expressed in, as
+	// Organisms matches a source organism: by scientific name or NCBI taxonomy ID.
+	HostOrganisms []string
+	// TaxonIDs matches a polymer entity whose source organism is one of these NCBI taxa or lies
+	// below one of them.
+	TaxonIDs []int
+	// PfamAccessions matches a Pfam accession of a polymer entity of the entry, ignoring case.
+	PfamAccessions []string
+	// EnzymeClasses matches an EC number of a polymer entity of the entry, or an enzyme class
+	// above one: 4.2 matches 4.2.1.1.
+	EnzymeClasses []string
 
 	ModelTypes []models.StructureModelType
 	Purposes   []models.ModelPurpose
@@ -131,8 +156,9 @@ type MetricBound struct {
 }
 
 // The indexed expressions below are also written, without the table name, in the index
-// migrations V20261109120000 to V20261109120800 and V20261204120000 to V20261204120200; the
-// planner uses an index only for an expression written the same way.
+// migrations V20261109120000 to V20261109120800, V20261204120000 to V20261204120200 and
+// V20261209120000 to V20261209120700; the planner uses an index only for an expression written the
+// same way.
 // TestModelSearchIndexExpressions checks the two agree.
 const (
 	modelTypeExpression    = `(model_revisions.metadata ->> 'model_type')`
@@ -166,6 +192,20 @@ const (
 		`then cast(model_revisions.metadata ->> 'altloc_fraction' as numeric) end)`
 	// modelAuthorsExpression lowercases the author list, so a name matches ignoring case.
 	modelAuthorsExpression = `cast(lower(cast(model_revisions.metadata -> 'authors' as text)) as jsonb)`
+	// entryReleaseDateExpression is YYYY-MM-DD text, which orders as the dates do.
+	entryReleaseDateExpression        = `(entry_revisions.metadata #>> '{archive_annotations,release_date}')`
+	entryClassificationExpression     = `lower(entry_revisions.metadata #>> '{archive_annotations,classification}')`
+	entryOligomericStateExpression    = `lower(entry_revisions.metadata #>> '{archive_annotations,oligomeric_state}')`
+	entryPolymerEntityTypesExpression = `lower(entry_revisions.metadata #>> '{archive_annotations,polymer_entity_types}')`
+	// entryMolecularWeightExpression is null when the weight is missing or not a number.
+	entryMolecularWeightExpression = `(case when jsonb_typeof(entry_revisions.metadata #> '{archive_annotations,molecular_weight_kda}') = 'number' ` +
+		`then cast(entry_revisions.metadata #>> '{archive_annotations,molecular_weight_kda}' as numeric) end)`
+	// hostOrganismsExpression and pfamDomainsExpression lowercase their lists, as
+	// sourceOrganismsExpression does.
+	hostOrganismsExpression   = `cast(lower(cast(polymer_entities.metadata -> 'host_organisms' as text)) as jsonb)`
+	pfamDomainsExpression     = `cast(lower(cast(polymer_entities.metadata -> 'pfam_domains' as text)) as jsonb)`
+	taxonomyLineageExpression = `(polymer_entities.metadata -> 'taxonomy_lineage_ids')`
+	enzymeClassesExpression   = `(polymer_entities.metadata -> 'enzyme_classes')`
 )
 
 var taxonomyIDPattern = regexp.MustCompile(`^[0-9]+$`)
@@ -177,7 +217,11 @@ func (search ModelSearch) readsEntryRevision() bool {
 		len(search.LigandsOrCofactors) > 0 || len(search.Organisms) > 0 || len(search.UniProtAccessions) > 0 ||
 		search.HasRelatedDatasets != nil || len(search.RelatedDatasetRelations) > 0 || search.RelatedDatasetRelationUnstated ||
 		len(search.SpaceGroups) > 0 || search.CollectionTemperatureMin != nil || search.CollectionTemperatureMax != nil ||
-		search.GrowthPHMin != nil || search.GrowthPHMax != nil
+		search.GrowthPHMin != nil || search.GrowthPHMax != nil ||
+		search.ReleaseDateMin != nil || search.ReleaseDateMax != nil || len(search.Classifications) > 0 ||
+		len(search.PolymerEntityTypes) > 0 || len(search.OligomericStates) > 0 ||
+		search.MolecularWeightMin != nil || search.MolecularWeightMax != nil || len(search.HostOrganisms) > 0 ||
+		len(search.TaxonIDs) > 0 || len(search.PfamAccessions) > 0 || len(search.EnzymeClasses) > 0
 }
 
 // searchShape says how a query uses the search conditions. A condition that can be written two
@@ -200,7 +244,9 @@ func modelSearchConditions(search ModelSearch, shape searchShape, args map[strin
 	builders := []func(ModelSearch, map[string]any) ([]string, error){
 		entrySearchConditions,
 		crystalSearchConditions,
+		archiveAnnotationSearchConditions,
 		polymerEntitySearchConditions,
+		polymerEntityAnnotationSearchConditions,
 		modelMetadataSearchConditions,
 		modelFileSearchConditions,
 		func(search ModelSearch, args map[string]any) ([]string, error) {
@@ -382,6 +428,140 @@ func jsonNumberWithin(value, what, argPrefix string, minimum, maximum *float64, 
 // case, without white space.
 func normalizedSpaceGroup(value string) string {
 	return strings.ToLower(strings.Join(strings.Fields(value), ""))
+}
+
+// archiveAnnotationSearchConditions reads the archive annotations of the model's active entry
+// revision. An entry without the annotation asked for never matches.
+func archiveAnnotationSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+	conditions := make([]string, 0)
+	for _, bound := range []struct {
+		name     string
+		value    *string
+		operator string
+	}{
+		{name: "search_release_date_min", value: search.ReleaseDateMin, operator: ">="},
+		{name: "search_release_date_max", value: search.ReleaseDateMax, operator: "<="},
+	} {
+		if bound.value == nil {
+			continue
+		}
+		day, err := time.Parse(time.DateOnly, strings.TrimSpace(*bound.value))
+		if err != nil {
+			return nil, fmt.Errorf("release date bound %q is not a YYYY-MM-DD date: %w", *bound.value, ErrInvalidModelSearch)
+		}
+		conditions = append(conditions, fmt.Sprintf("%s %s :%s", entryReleaseDateExpression, bound.operator, bound.name))
+		args[bound.name] = day.Format(time.DateOnly)
+	}
+	for _, list := range []struct {
+		name       string
+		expression string
+		values     []string
+	}{
+		{name: "search_classifications", expression: entryClassificationExpression, values: search.Classifications},
+		{name: "search_polymer_entity_types", expression: entryPolymerEntityTypesExpression, values: search.PolymerEntityTypes},
+		{name: "search_oligomeric_states", expression: entryOligomericStateExpression, values: search.OligomericStates},
+	} {
+		if len(list.values) == 0 {
+			continue
+		}
+		values := make([]string, 0, len(list.values))
+		for _, value := range list.values {
+			values = append(values, strings.ToLower(strings.TrimSpace(value)))
+		}
+		conditions = append(conditions, fmt.Sprintf("%s = any(cast(:%s as text[]))", list.expression, list.name))
+		args[list.name] = pq.StringArray(values)
+	}
+	for _, bound := range []struct {
+		name     string
+		value    *float64
+		operator string
+	}{
+		{name: "search_molecular_weight_min", value: search.MolecularWeightMin, operator: ">="},
+		{name: "search_molecular_weight_max", value: search.MolecularWeightMax, operator: "<="},
+	} {
+		if bound.value == nil {
+			continue
+		}
+		if err := checkFinite("molecular weight bound", *bound.value); err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, fmt.Sprintf("%s %s :%s", entryMolecularWeightExpression, bound.operator, bound.name))
+		args[bound.name] = *bound.value
+	}
+	return conditions, nil
+}
+
+// polymerEntityAnnotationSearchConditions reads what the archive annotates the polymer entities
+// of the model's active entry revision with. Each filter is met by one entity; different filters
+// may be met by different entities of the entry, as the organism and UniProt filters are.
+func polymerEntityAnnotationSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+	conditions := make([]string, 0)
+	if len(search.HostOrganisms) > 0 {
+		alternatives := make([]string, 0, len(search.HostOrganisms))
+		for index, organism := range search.HostOrganisms {
+			name := fmt.Sprintf("search_host_organism_%d", index)
+			value, err := organismContainment(organism)
+			if err != nil {
+				return nil, err
+			}
+			args[name] = value
+			alternatives = append(alternatives, fmt.Sprintf("%s @> cast(:%s as jsonb)", hostOrganismsExpression, name))
+		}
+		conditions = append(conditions, entryPolymerEntityExists(strings.Join(alternatives, " or ")))
+	}
+	if len(search.TaxonIDs) > 0 {
+		alternatives := make([]string, 0, len(search.TaxonIDs))
+		for index, taxonID := range search.TaxonIDs {
+			if taxonID < 1 {
+				return nil, fmt.Errorf("taxon filter %d: NCBI taxonomy IDs start at 1: %w", taxonID, ErrInvalidModelSearch)
+			}
+			name := fmt.Sprintf("search_taxon_%d", index)
+			args[name] = fmt.Sprintf("[%d]", taxonID)
+			alternatives = append(alternatives, fmt.Sprintf("%s @> cast(:%s as jsonb)", taxonomyLineageExpression, name))
+		}
+		conditions = append(conditions, entryPolymerEntityExists(strings.Join(alternatives, " or ")))
+	}
+	if len(search.PfamAccessions) > 0 {
+		alternatives := make([]string, 0, len(search.PfamAccessions))
+		for index, accession := range search.PfamAccessions {
+			name := fmt.Sprintf("search_pfam_%d", index)
+			value, err := json.Marshal([]map[string]string{{"accession": strings.ToLower(strings.TrimSpace(accession))}})
+			if err != nil {
+				return nil, fmt.Errorf("encode Pfam filter: %w", err)
+			}
+			args[name] = string(value)
+			alternatives = append(alternatives, fmt.Sprintf("%s @> cast(:%s as jsonb)", pfamDomainsExpression, name))
+		}
+		conditions = append(conditions, entryPolymerEntityExists(strings.Join(alternatives, " or ")))
+	}
+	if len(search.EnzymeClasses) > 0 {
+		alternatives := make([]string, 0, len(search.EnzymeClasses))
+		for index, enzymeClass := range search.EnzymeClasses {
+			name := fmt.Sprintf("search_enzyme_class_%d", index)
+			value, err := jsonArrayOf(normalizedEnzymeClass(enzymeClass))
+			if err != nil {
+				return nil, fmt.Errorf("encode enzyme class filter: %w", err)
+			}
+			args[name] = value
+			alternatives = append(alternatives, fmt.Sprintf("%s @> cast(:%s as jsonb)", enzymeClassesExpression, name))
+		}
+		conditions = append(conditions, entryPolymerEntityExists(strings.Join(alternatives, " or ")))
+	}
+	return conditions, nil
+}
+
+// normalizedEnzymeClass is an EC number or class as enzyme_classes lists it: without the "EC"
+// prefix and without the dashes that stand for unassigned levels, so "EC 3.4.-.-" is "3.4".
+func normalizedEnzymeClass(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && strings.EqualFold(value[:2], "ec") {
+		value = strings.TrimLeft(value[2:], ": ")
+	}
+	parts := strings.Split(value, ".")
+	for len(parts) > 0 && (parts[len(parts)-1] == "-" || parts[len(parts)-1] == "") {
+		parts = parts[:len(parts)-1]
+	}
+	return strings.Join(parts, ".")
 }
 
 func polymerEntitySearchConditions(search ModelSearch, args map[string]any) ([]string, error) {

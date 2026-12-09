@@ -49,13 +49,26 @@ export type ModelSearchParameter = Exclude<
 
 /**
  * GET /v1/models filters the panel does not offer yet: the related dataset
- * filters, which are on, but whose panel controls are not built yet. A filter
- * with a server switch of its own answers 400 until it is on, so it waits here
- * until its switch-on PR adds its controls.
+ * filters, which are on, but whose panel controls are not built yet, and the
+ * archive annotation filters, which are off on dev and production until the
+ * annotation fill is done there. A filter with a server switch of its own
+ * answers 400 until it is on, so it waits here until its switch-on PR adds its
+ * controls.
  */
 export const MODEL_SEARCH_PARAMETERS_NOT_OFFERED = [
   "has_related_datasets",
   "related_dataset_relation",
+  "release_date_min",
+  "release_date_max",
+  "classification",
+  "polymer_entity_types",
+  "oligomeric_state",
+  "molecular_weight_min",
+  "molecular_weight_max",
+  "host_organism",
+  "taxon_id",
+  "pfam",
+  "enzyme_class",
 ] as const satisfies readonly ModelSearchParameter[];
 
 export type FilterGroupId = "entry" | "model" | "scores" | "review";

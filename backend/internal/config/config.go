@@ -96,6 +96,13 @@ type ModelSearchConfig struct {
 	// author. Merged dark: on locally, off on dev and production until their switch-on PRs, dev
 	// first. Off, any of them gets 400.
 	MetadataFiltersEnabled bool `mapstructure:"metadata_filters_enabled"`
+	// ArchiveAnnotationFiltersEnabled also turns on the filters over what the PDB archive annotates
+	// an entry and its polymer entities with: release_date, classification, polymer_entity_types,
+	// oligomeric_state, molecular_weight, host_organism, taxon_id, pfam and enzyme_class. They read
+	// what archive sync and the archive-annotations job store, so until that job has reached every
+	// entry they miss the rest. Merged dark: on locally, off on dev and production until the fill
+	// is done there. Off, any of them gets 400.
+	ArchiveAnnotationFiltersEnabled bool `mapstructure:"archive_annotation_filters_enabled"`
 	// CountCap is where the total stops counting: above it the total is "CountCap+".
 	CountCap int `mapstructure:"count_cap"`
 	// RateLimit caps searches that count their results (requests without a cursor), per client
@@ -265,6 +272,7 @@ func ReadFromFile(filename string) (Config, error) {
 	v.SetDefault("model_search::residue_filters_enabled", false)
 	v.SetDefault("model_search::related_dataset_filters_enabled", false)
 	v.SetDefault("model_search::metadata_filters_enabled", false)
+	v.SetDefault("model_search::archive_annotation_filters_enabled", false)
 	v.SetDefault("model_search::count_cap", defaultModelSearchCountCap)
 	v.SetDefault("model_search::rate_limit::requests", defaultModelSearchRateLimitRequests)
 	v.SetDefault("model_search::rate_limit::internal_requests", defaultModelSearchRateLimitInternalRequests)

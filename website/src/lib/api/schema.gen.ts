@@ -380,7 +380,7 @@ export interface paths {
          * List and search models
          * @description Lists models from their current active revisions across active entries, oldest first. Each result is one model. Search filters narrow the list: entry filters apply to the model's entry (its active revision), model filters to that same model, never to another model of the entry. Different filters must all match; several values of one filter mean any of them. A missing value (no resolution, unknown Ligands and Cofactors, no metric value) never matches a filter that asks for a value or a range; metric_missing finds missing metric values. Models of entries the PDB removed from its archive are left out unless include_obsolete is true or a pdb_id value names their entry.
          *
-         *     Search filters, meta.total, and the entry, flagged_for_review, review_flags and compounds_needing_review fields are available only where the server enables model search; elsewhere a filter parameter gets 400 and the response has none of them. The protein chain filters (protein_chains_min, protein_chain_length_min, protein_chain_length_max, protein_chain_mode) have a switch of their own, and so do the metadata filters (space_group, collection_temperature_min, collection_temperature_max, growth_ph_min, growth_ph_max, altloc_fraction_min, altloc_fraction_max, refinement_software, author).
+         *     Search filters, meta.total, and the entry, flagged_for_review, review_flags and compounds_needing_review fields are available only where the server enables model search; elsewhere a filter parameter gets 400 and the response has none of them. The protein chain filters (protein_chains_min, protein_chain_length_min, protein_chain_length_max, protein_chain_mode) have a switch of their own, and so do the metadata filters (space_group, collection_temperature_min, collection_temperature_max, growth_ph_min, growth_ph_max, altloc_fraction_min, altloc_fraction_max, refinement_software, author) and the archive annotation filters (release_date_min, release_date_max, classification, polymer_entity_types, oligomeric_state, molecular_weight_min, molecular_weight_max, host_organism, taxon_id, pfam, enzyme_class).
          *
          *     Review flags: every caller sees whether a result is flagged for review (flagged_for_review) and may filter by it (flagged). The open issues (review_flags) are only for signed-in users with the reviewer or admin role; signing in alone grants neither.
          */
@@ -3830,6 +3830,28 @@ export interface operations {
                 growth_ph_min?: number;
                 /** @description Entry filter. Models whose entry has a crystal grown at this pH or below (inclusive). See growth_ph_min. */
                 growth_ph_max?: number;
+                /** @description Entry filter. Models whose entry the PDB first released on this day or later (YYYY-MM-DD, inclusive; archive_annotations.release_date). An entry with no release date never matches. Available only where the server enables the archive annotation filters (model_search.archive_annotation_filters_enabled); elsewhere 400. */
+                release_date_min?: string;
+                /** @description Entry filter. Models whose entry the PDB first released on this day or earlier (YYYY-MM-DD, inclusive). See release_date_min. */
+                release_date_max?: string;
+                /** @description Entry filter. Models whose entry has one of these PDB classifications, ignoring case (archive_annotations.classification, for example "HYDROLASE"). The whole value must match. An entry with no classification never matches. Available only where the server enables the archive annotation filters; elsewhere 400. */
+                classification?: string[];
+                /** @description Entry filter. Models whose entry's polymer composition is one of these, ignoring case (archive_annotations.polymer_entity_types, for example "Protein (only)" or "Protein/NA"). An entry with no value never matches. Available only where the server enables the archive annotation filters; elsewhere 400. */
+                polymer_entity_types?: string[];
+                /** @description Entry filter. Models whose entry's first biological assembly has one of these oligomeric states, ignoring case (archive_annotations.oligomeric_state, for example "Monomer" or "Homo 2-mer"). An entry with no value never matches. Available only where the server enables the archive annotation filters; elsewhere 400. */
+                oligomeric_state?: string[];
+                /** @description Entry filter. Models whose entry weighs this many kilodaltons or more (inclusive; archive_annotations.molecular_weight_kda, the deposited model's molecular weight). An entry with no weight never matches. Available only where the server enables the archive annotation filters; elsewhere 400. */
+                molecular_weight_min?: number;
+                /** @description Entry filter. Models whose entry weighs this many kilodaltons or less (inclusive). See molecular_weight_min. */
+                molecular_weight_max?: number;
+                /** @description Entry filter. Models whose entry has a polymer entity expressed in one of these hosts: a scientific name (ignoring case, for example "Escherichia coli") or, for a value of digits only, an NCBI taxonomy ID (polymer_entities[].host_organisms). The exact organism the archive names: strains have their own names and IDs. Available only where the server enables the archive annotation filters; elsewhere 400. */
+                host_organism?: string[];
+                /** @description Entry filter. Models whose entry has a polymer entity from a source organism in one of these NCBI taxa: the organism itself or any of its ancestors (polymer_entities[].taxonomy_lineage_ids). 9606 finds human entries, 40674 every mammal. The organism filter matches the named organism only. Available only where the server enables the archive annotation filters; elsewhere 400. */
+                taxon_id?: number[];
+                /** @description Entry filter. Models whose entry has a polymer entity with one of these Pfam families, by accession and ignoring case (polymer_entities[].pfam_domains, for example PF00042). Available only where the server enables the archive annotation filters; elsewhere 400. */
+                pfam?: string[];
+                /** @description Entry filter. Models whose entry has a polymer entity in one of these Enzyme Commission classes or below (polymer_entities[].enzyme_classes): "3" finds every hydrolase, "3.4" every peptidase, "3.4.21.4" trypsin. An "EC" prefix and trailing dashes are ignored, so "EC 3.4.-.-" is "3.4". Available only where the server enables the archive annotation filters; elsewhere 400. */
+                enzyme_class?: string[];
                 /** @description Model filter. Models of one of these types. */
                 model_type?: components["schemas"]["StructureModelType"][];
                 /** @description Model filter. Models with one of these purposes. */
