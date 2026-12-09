@@ -1716,6 +1716,7 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
             archive_status?: components["schemas"]["EntryArchiveStatus"];
+            archive_annotations?: components["schemas"]["EntryArchiveAnnotations"];
         };
         SimilarEntryAttributes: {
             entry: components["schemas"]["EntryInfoAttributes"];
@@ -1988,6 +1989,23 @@ export interface components {
             depositor_polymer_entities: components["schemas"]["DepositorPolymerEntities"];
             field_sources: components["schemas"]["FieldSources"];
             archive_status?: components["schemas"]["EntryArchiveStatus"];
+            archive_annotations?: components["schemas"]["EntryArchiveAnnotations"];
+        };
+        /** @description What the PDB archive records about the entry as a whole, beyond the experiment. Present once the archive has been read for these values, holding only the ones it gives; absent for an entry with no PDB ID or one not read yet. Set from the archive only (the archive sync, the archive import and the annotation fill). Read-only. */
+        EntryArchiveAnnotations: {
+            /** @description The day the archive first released the entry, as YYYY-MM-DD (rcsb_accession_info.initial_release_date). */
+            release_date?: string;
+            /** @description The entry's header classification (struct_keywords.pdbx_keywords), for example LYASE or OXYGEN TRANSPORT. */
+            classification?: string;
+            /**
+             * Format: double
+             * @description Mass of the deposited polymer and non-polymer entities, without solvent, in kilodaltons (rcsb_entry_info.molecular_weight).
+             */
+            molecular_weight_kda?: number;
+            /** @description The archive's summary of the polymer kinds in the entry (rcsb_entry_info.selected_polymer_entity_types), for example "Protein (only)", "Nucleic acid (only)" or "Protein/NA". Show a value you do not know as text. */
+            polymer_entity_types?: string;
+            /** @description Oligomeric state of the global symmetry of the archive's first assembly of the entry (rcsb_struct_symmetry.oligomeric_state), for example "Monomer", "Homo 2-mer" or "Hetero 4-mer". Absent when that assembly has no global symmetry. It describes the archive's assembly, not any one model. */
+            oligomeric_state?: string;
         };
         /** @description Present when the PDB archive no longer serves the entry's PDB entry. Only the archive sync sets it. The entry keeps its page, but GET /v1/entries and GET /v1/models leave it out unless the request sets include_obsolete or names it by PDB ID. Read-only. */
         EntryArchiveStatus: {
@@ -2026,8 +2044,21 @@ export interface components {
              */
             mutations_status?: "parsed" | "needs_review" | "none";
             uniprot_mappings: components["schemas"]["PolymerEntityUniProtMapping"][];
+            /** @description Organisms the entity was expressed in (rcsb_entity_host_organism). Set from the archive only; absent when the archive names none or was not read for it yet. */
+            host_organisms?: components["schemas"]["PolymerEntityOrganism"][];
+            /** @description NCBI taxonomy IDs of the entity's source organisms and of every taxon above them, in ascending order (rcsb_entity_source_organism.taxonomy_lineage). Set from the archive only; absent when the archive gives no lineage or was not read for it yet. */
+            taxonomy_lineage_ids?: number[];
+            /** @description Pfam families the archive annotates the entity with (rcsb_polymer_entity_annotation, type Pfam). Set from the archive only; absent when it lists none or was not read yet. */
+            pfam_domains?: components["schemas"]["PolymerEntityPfamDomain"][];
+            /** @description The entity's EC numbers and every enzyme class above them (rcsb_polymer_entity.rcsb_ec_lineage): carbonic anhydrase lists 4, 4.2, 4.2.1 and 4.2.1.1. Set from the archive only; absent when it lists none or was not read yet. */
+            enzyme_classes?: string[];
             /** Format: date-time */
             created_at: string;
+        };
+        PolymerEntityPfamDomain: {
+            /** @description Pfam accession, for example PF00042. */
+            accession: string;
+            name?: string;
         };
         ResidueData: {
             label_asym_id: string;

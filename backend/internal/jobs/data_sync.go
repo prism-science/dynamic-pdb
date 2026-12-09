@@ -223,6 +223,7 @@ func compareEntryUpdate(
 		!reflect.DeepEqual(currentRevision.Metadata.Method, desiredRevision.Metadata.Method) ||
 		!reflect.DeepEqual(currentRevision.Metadata.SpaceGroup, desiredRevision.Metadata.SpaceGroup) ||
 		!reflect.DeepEqual(currentRevision.Metadata.Crystallography, desiredRevision.Metadata.Crystallography) ||
+		!reflect.DeepEqual(currentRevision.Metadata.ArchiveAnnotations, desiredRevision.Metadata.ArchiveAnnotations) ||
 		!reflect.DeepEqual(currentRevision.Composition(), desiredRevision.Composition())
 	polymerEntitiesChanged := !polymerEntitiesHaveSameData(
 		currentPolymerEntities,
@@ -256,6 +257,7 @@ func (j *entrySyncStrategy) saveEntryUpdate(
 	revision.Metadata.Method = desiredRevision.Metadata.Method
 	revision.Metadata.SpaceGroup = desiredRevision.Metadata.SpaceGroup
 	revision.Metadata.Crystallography = desiredRevision.Metadata.Crystallography
+	revision.Metadata.ArchiveAnnotations = desiredRevision.Metadata.ArchiveAnnotations
 	revision.SetComposition(desiredRevision.Composition())
 	revision.FieldSources = syncEntryFieldSources(currentRevision.FieldSources, source, now, compositionSynced)
 	return j.saveSyncEntryRevision(ctx, currentRevision, revision, desiredPolymerEntities, polymerEntitiesChanged)
@@ -444,7 +446,36 @@ func (j *entrySyncStrategy) buildEntryUpdate(
 
 	desiredRevision := models.EntryRevision{}
 	applyRCSBEntryDetails(&desiredRevision, details)
+	annotations, err := archiveAnnotationsFromRCSB(ctx, j.rcsbClient, pdbID, details)
+	if err != nil {
+		return models.EntryRevision{}, nil, fmt.Errorf("read archive annotations of %s: %w", pdbID, err)
+	}
+	desiredRevision.Metadata.ArchiveAnnotations = annotations
 	return desiredRevision, desiredPolymerEntities, nil
+}
+
+// archiveAnnotationsFromRCSB builds an entry's archive annotations from its RCSB entry and, for
+// the oligomeric state, the first assembly RCSB lists for it. An entry without that assembly gets
+// no oligomeric state. The result is never nil.
+func archiveAnnotationsFromRCSB(
+	ctx context.Context,
+	rcsbClient *rcsb.RemoteClient,
+	pdbID string,
+	details rcsb.EntryDetails,
+) (*models.EntryArchiveAnnotations, error) {
+	mapping := archive.MapEntry(details)
+	var oligomericState *string
+	if mapping.FirstAssemblyID != nil {
+		assembly, err := rcsbClient.GetAssemblyDetails(ctx, pdbID, *mapping.FirstAssemblyID)
+		switch {
+		case errors.Is(err, rcsb.ErrNotFound):
+		case err != nil:
+			return nil, fmt.Errorf("get assembly %s: %w", *mapping.FirstAssemblyID, err)
+		default:
+			oligomericState = archive.OligomericState(assembly)
+		}
+	}
+	return archivemodels.EntryArchiveAnnotations(mapping, oligomericState), nil
 }
 
 func (j *entrySyncStrategy) buildPolymerEntities(

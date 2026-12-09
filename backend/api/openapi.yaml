@@ -5,7 +5,7 @@ info:
   # The Dynamic PDB Schema version this API enforces (docs/schema/dynamic-pdb-schema-v<version>.md).
   # Every response carries it in Dynamic-PDB-Schema-Version, and info.version in
   # Dynamic-PDB-API-Version. A test keeps it equal to the schema doc's title and change log.
-  x-dynamic-pdb-schema-version: "0.3.0"
+  x-dynamic-pdb-schema-version: "0.4.0"
   description: |
     Dynamic PDB exposes deposited structural biology data, derived models, the
     programs that produced them, and evaluation metrics through a versioned
@@ -5503,6 +5503,8 @@ components:
               format: date-time
             archive_status:
               $ref: "#/components/schemas/EntryArchiveStatus"
+            archive_annotations:
+              $ref: "#/components/schemas/EntryArchiveAnnotations"
 
     SimilarEntryAttributes:
       type: object
@@ -6068,6 +6070,47 @@ components:
               $ref: "#/components/schemas/FieldSources"
             archive_status:
               $ref: "#/components/schemas/EntryArchiveStatus"
+            archive_annotations:
+              $ref: "#/components/schemas/EntryArchiveAnnotations"
+
+    EntryArchiveAnnotations:
+      type: object
+      description: >
+        What the PDB archive records about the entry as a whole, beyond the experiment. Present
+        once the archive has been read for these values, holding only the ones it gives; absent
+        for an entry with no PDB ID or one not read yet. Set from the archive only (the archive
+        sync, the archive import and the annotation fill). Read-only.
+      properties:
+        release_date:
+          type: string
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+          description: >
+            The day the archive first released the entry, as YYYY-MM-DD
+            (rcsb_accession_info.initial_release_date).
+        classification:
+          type: string
+          description: >
+            The entry's header classification (struct_keywords.pdbx_keywords), for example
+            LYASE or OXYGEN TRANSPORT.
+        molecular_weight_kda:
+          type: number
+          format: double
+          description: >
+            Mass of the deposited polymer and non-polymer entities, without solvent, in
+            kilodaltons (rcsb_entry_info.molecular_weight).
+        polymer_entity_types:
+          type: string
+          description: >
+            The archive's summary of the polymer kinds in the entry
+            (rcsb_entry_info.selected_polymer_entity_types), for example "Protein (only)",
+            "Nucleic acid (only)" or "Protein/NA". Show a value you do not know as text.
+        oligomeric_state:
+          type: string
+          description: >
+            Oligomeric state of the global symmetry of the archive's first assembly of the entry
+            (rcsb_struct_symmetry.oligomeric_state), for example "Monomer", "Homo 2-mer" or
+            "Hetero 4-mer". Absent when that assembly has no global symmetry. It describes the
+            archive's assembly, not any one model.
 
     EntryArchiveStatus:
       type: object
@@ -6155,9 +6198,49 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PolymerEntityUniProtMapping"
+        host_organisms:
+          type: array
+          description: >
+            Organisms the entity was expressed in (rcsb_entity_host_organism). Set from the
+            archive only; absent when the archive names none or was not read for it yet.
+          items:
+            $ref: "#/components/schemas/PolymerEntityOrganism"
+        taxonomy_lineage_ids:
+          type: array
+          description: >
+            NCBI taxonomy IDs of the entity's source organisms and of every taxon above them, in
+            ascending order (rcsb_entity_source_organism.taxonomy_lineage). Set from the archive
+            only; absent when the archive gives no lineage or was not read for it yet.
+          items:
+            type: integer
+        pfam_domains:
+          type: array
+          description: >
+            Pfam families the archive annotates the entity with (rcsb_polymer_entity_annotation,
+            type Pfam). Set from the archive only; absent when it lists none or was not read yet.
+          items:
+            $ref: "#/components/schemas/PolymerEntityPfamDomain"
+        enzyme_classes:
+          type: array
+          description: >
+            The entity's EC numbers and every enzyme class above them
+            (rcsb_polymer_entity.rcsb_ec_lineage): carbonic anhydrase lists 4, 4.2, 4.2.1 and
+            4.2.1.1. Set from the archive only; absent when it lists none or was not read yet.
+          items:
+            type: string
         created_at:
           type: string
           format: date-time
+
+    PolymerEntityPfamDomain:
+      type: object
+      required: [accession]
+      properties:
+        accession:
+          type: string
+          description: Pfam accession, for example PF00042.
+        name:
+          type: string
 
     ResidueData:
       type: object

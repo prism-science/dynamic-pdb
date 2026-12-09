@@ -3,6 +3,8 @@
 package archivemodels
 
 import (
+	"time"
+
 	"dynamic-pdb/backend/internal/models"
 	"dynamic-pdb/lib/archive"
 )
@@ -15,6 +17,22 @@ func EntryMetadata(mapping archive.EntryMapping) models.EntryMetadata {
 		SpaceGroup:      mapping.SpaceGroup,
 		Crystallography: Crystallography(mapping.Crystallography),
 	}
+}
+
+// EntryArchiveAnnotations converts what the archive records about the entry as a whole.
+// oligomericState is read from the entry's first assembly (archive.OligomericState), which the
+// entry mapping does not hold. The result is never nil: it says the archive was read.
+func EntryArchiveAnnotations(mapping archive.EntryMapping, oligomericState *string) *models.EntryArchiveAnnotations {
+	annotations := &models.EntryArchiveAnnotations{
+		Classification:     mapping.Classification,
+		MolecularWeightKDa: mapping.MolecularWeightKDa,
+		PolymerEntityTypes: mapping.PolymerEntityTypes,
+		OligomericState:    oligomericState,
+	}
+	if mapping.InitialReleaseDate != nil {
+		annotations.ReleaseDate = new(mapping.InitialReleaseDate.UTC().Format(time.DateOnly))
+	}
+	return annotations
 }
 
 func StructureMethod(method *string) *models.StructureMethod {
@@ -95,12 +113,10 @@ func Metrics(mapping archive.ModelMapping) []models.Metric {
 // PolymerEntityMetadata converts a polymer entity. Alignment-only UniProt mappings
 // are left out unless includeAlignments is set, because the sync does not store them.
 func PolymerEntityMetadata(mapping archive.PolymerEntityMapping, includeAlignments bool) models.PolymerEntityMetadata {
-	var sourceOrganisms []models.PolymerEntityOrganism
-	for _, sourceOrganism := range mapping.SourceOrganisms {
-		sourceOrganisms = append(sourceOrganisms, models.PolymerEntityOrganism{
-			ScientificName: sourceOrganism.ScientificName,
-			NCBITaxonomyID: sourceOrganism.NCBITaxonomyID,
-		})
+	sourceOrganisms := organisms(mapping.SourceOrganisms)
+	var pfamDomains []models.PolymerEntityPfamDomain
+	for _, domain := range mapping.PfamDomains {
+		pfamDomains = append(pfamDomains, models.PolymerEntityPfamDomain{Accession: domain.Accession, Name: domain.Name})
 	}
 	uniProtMappings := uniProtReferences(nil, mapping.UniProtMappings)
 	if includeAlignments {
@@ -124,7 +140,23 @@ func PolymerEntityMetadata(mapping archive.PolymerEntityMapping, includeAlignmen
 		MutationsRaw:    mutationsRaw,
 		MutationsStatus: mutationsStatus,
 		UniProtMappings: uniProtMappings,
+
+		HostOrganisms:      organisms(mapping.HostOrganisms),
+		TaxonomyLineageIDs: mapping.TaxonomyLineageIDs,
+		PfamDomains:        pfamDomains,
+		EnzymeClasses:      mapping.EnzymeClasses,
 	}
+}
+
+func organisms(source []archive.SourceOrganism) []models.PolymerEntityOrganism {
+	var converted []models.PolymerEntityOrganism
+	for _, organism := range source {
+		converted = append(converted, models.PolymerEntityOrganism{
+			ScientificName: organism.ScientificName,
+			NCBITaxonomyID: organism.NCBITaxonomyID,
+		})
+	}
+	return converted
 }
 
 func uniProtReferences(
