@@ -1011,6 +1011,78 @@ with watch-deploy:
 
 A rollback goes forward: published revisions cannot be made active again. Switching off stops new
 writes; a wrong count is corrected by a curator's revision.
+### Residue rows
+
+Each read of a file in our bucket can also store the file's residue rows (`ReadCoordinateIndex`,
+`ResidueRows`; schema v0.4.0, "Residue rows"): per residue a whole-residue row, and for a split
+residue one row per alternate location letter on its heavy atoms, with `b_iso`, `occupancy` and,
+on whole-residue rows, `conformer_count`. They are what `GET` of a model revision returns as
+`residue_data` when the revision has no rows of its own, with `residue_data_sources` saying how
+each field was obtained.
+
+- One set per file in `residue_value_sets` (producer `coordinate_read`), its rows in one compact
+  `bytea` (`backend/internal/residuevalues`), with a run in `runs` naming the reader, its rule
+  version (`cif.ResidueRowsVersion`), its rules per field and each field's `definitions` per row
+  kind. A later read of the file rewrites both, except that a read writing a member report, or a
+  read after one, gets a new run: a run's file links cannot change.
+- Files in our bucket only (uploads). The checksum job's copies of archive files get none: their
+  models have RCSB's rows.
+- Residues are numbered as for the conformer counts (label numbering, or author numbering mapped
+  through the entry's deposited mmCIF). A residue no mapping numbers gets no row; the set counts
+  them (`unnumbered_residues`) and the read's warnings say so. A set with no rows is still stored,
+  so the fill does not queue the file again.
+- `b_iso` is the occupancy-weighted mean B over heavy atoms; `occupancy` is their mean occupancy, on the
+  whole-residue row of a residue without alternate locations and on the conformer rows of a split one.
+- A file with several model frames (an ensemble) gets one whole-residue row per residue of its first
+  member, pooled over every member, no conformer rows, no `occupancy` and no `conformer_count`; the
+  run records `members` (the file's member count, the number `member_count` stores) and `pooling`.
+  The API also leaves out conformer rows, `occupancy` and `conformer_count` for a model typed
+  Ensemble or with `member_count`.
+- Member reports (`coordinate_index.residue_member_reports`, needs `residue_rows`): each read of a
+  file with several model frames also writes each member's `OWAB` and `average_occupancy` per
+  residue, computed as wwPDB's validation report computes them, as a gzip CSV (`docs/cif-extraction.md`, "Member report") at
+  `<entry>/models/<model>/artifacts/<id>/residue-member-report.csv.gz`, an L3 artifact linked to
+  the run as output, with the model file as input. The upload comes first: if it fails the file is
+  read again later; if the save then fails, the uploaded object stays unreferenced. A file whose
+  model is not found gets no report, with a warning; past 2,000,000 residue and frame pairs the
+  report is left out, with a warning. Size: about 6 bytes per row gzipped (a 20-member,
+  150-residue file is about 18 KB); one artifact row and two run links per report. Runs and
+  their reports are kept: each later read of the file (a rule version bump, a manual re-read)
+  adds one more run, report artifact and object, so plan re-reads of ensembles with that in mind.
+- `uniprot_position` is not stored: the API joins it from the entry's oldest active Deposited
+  model's rows by author numbering when the revision is returned.
+
+They are off in every environment: `coordinate_index.residue_rows`, `residue_rows_fill` and
+`residue_member_reports` are `false` in `backend/config/<env>.yml`, and so is
+`residue_data.sources_enabled` for the API. All four are in `backend/config/<env>.yml`, so each
+environment is switched on and off by its own PR (the Helm values are the same for dev and prod).
+Off, a read stores no rows and keeps any an earlier read stored; the API returns a revision's own
+rows only, without `residue_data_sources`. The job refuses to start with the fill on and the rows
+off, or with member reports on and the rows off. Member reports are their own switch-on PR, after
+the rows' fill and a way to download them through the API.
+
+Rollout, dev first, each step its own PR:
+
+1. Before the fill: check RDS free storage. The rows of the ~152,000 Multiconformer and Ensemble
+   files on prod are estimated at about 1 GB, and their runs at about 40 MB; stop the fill if free
+   storage falls under 5 GB or the EBS balances under half.
+2. Switch-on PR: `residue_rows: true` and `residue_rows_fill: true` in
+   `backend/config/<env>.yml`. Each run sends done sets of files in our bucket (found there by
+   the checksum job, `own_storage`, or not checked yet with the URI in the artifact's own folder,
+   `.../artifacts/<id>/...`) whose rows are missing or from another rule version back to pending as fill rows, pages of
+   `fill_batch_size`, and logs `residue_rows_fill_sets_requeued`. It waits while fill rows are pending. Not in the same window
+   as another fill. To stop at once, suspend the CronJob (as in "Coordinate index job").
+3. Fill-off PR: `residue_rows_fill: false` once a run logs `residue_rows_fill_sets_requeued=0`
+   and none are pending. `residue_rows` stays on, so new uploads get their rows:
+
+   ```sql
+   select rules_version, count(*), sum(residues), sum(conformer_rows), sum(unnumbered_residues)
+   from residue_value_sets group by 1 order by 1;
+   ```
+
+4. API PR: `residue_data.sources_enabled: true`. Model responses then carry the stored rows and
+   `residue_data_sources`; the website already draws whole-residue rows only, and its B-factor
+   track and residue panel draw a stored `computed` `weighted_mean` B before the one they compute.
 
 ### Failures and reading again
 

@@ -70,7 +70,7 @@ func Test_should_queue_a_file_again_when_its_entrys_deposited_file_is_copied_aft
 	fixture.mappedSet(t, otherEntry.coordinateFile, models.ResidueMappingDepositedUnavailable, since.Add(time.Minute), since.Add(time.Minute))
 
 	// when
-	queued, err := fixture.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, since.Add(10*time.Minute))
+	queued, err := fixture.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, since.Add(10*time.Minute), models.ResidueMappingRetries{Counts: true, ResidueRows: true})
 
 	// then: the files that looked for the deposited mmCIF before the copy, whose mapping could
 	// change, are queued.
@@ -99,7 +99,7 @@ func Test_should_queue_a_file_again_when_its_entry_gains_a_deposited_model_after
 	fixture.model(t, entry, map[string]any{"model_type": "Deposited"})
 
 	// when
-	queued, err := fixture.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, since.Add(2*time.Hour))
+	queued, err := fixture.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, since.Add(2*time.Hour), models.ResidueMappingRetries{Counts: true, ResidueRows: true})
 
 	// then
 	require.NoError(t, err)
@@ -120,7 +120,7 @@ func Test_should_queue_nothing_when_no_deposited_model_or_copy_is_new_since_the_
 	since := fixture.clock.Add(time.Hour)
 
 	// when
-	queued, err := fixture.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, since.Add(time.Minute))
+	queued, err := fixture.database.CoordinateIndex.RequeueForDepositedFiles(ctx, since, since.Add(time.Minute), models.ResidueMappingRetries{Counts: true, ResidueRows: true})
 
 	// then
 	require.NoError(t, err)

@@ -6,7 +6,9 @@ import type {
   PolymerEntityUniProtSource,
   ProteinSequence,
   ResidueData,
+  ResidueDataSources,
 } from "@/lib/api/entries";
+import { storedBFactorIsWeightedMean } from "@/lib/residue-rows";
 
 /** A polymer entity joined with the stored sequence it describes. Chains and
  *  residue counts are not part of the entity payload; they come from the FASTA
@@ -34,19 +36,26 @@ export type PolymerEntityView = {
   mutationsReview: string | null;
   uniprotMappings: PolymerEntityUniProtMapping[];
   residueData: ResidueData[];
+  /** Whether residueData's whole-residue B-factors are drawn as the board's
+   *  B-factor, before the one computed in the browser
+   *  (storedBFactorIsWeightedMean). */
+  bFactorFromStoredRows: boolean;
 };
 
 /**
  * depositorEntities are the values the depositor typed (the entry's
  * depositor_polymer_entities). The stored entities already carry their
  * mutations; this list says which mutations are the depositor's.
+ * residueDataSources says how the model's residueData were obtained.
  */
 export function polymerEntityViews(
   entities: PolymerEntity[],
   sequences: ProteinSequence[],
   residueData: ResidueData[] = [],
   depositorEntities: DepositorPolymerEntity[] = [],
+  residueDataSources?: ResidueDataSources,
 ): PolymerEntityView[] {
+  const bFactorFromStoredRows = storedBFactorIsWeightedMean(residueDataSources);
   return entities
     .map((entity, index) => {
       const entityId = trimmed(entity.label_entity_id);
@@ -94,6 +103,7 @@ export function polymerEntityViews(
         mutationsReview,
         uniprotMappings: entity.uniprot_mappings ?? [],
         residueData: residueDataForChains(chains, residueData, entities.length),
+        bFactorFromStoredRows,
       };
     })
     .sort(byEntityId);

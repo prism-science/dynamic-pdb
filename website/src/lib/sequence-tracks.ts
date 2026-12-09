@@ -7,6 +7,7 @@ import {
 import type { PolymerEntityView } from "@/lib/polymer-entities";
 import type { ResidueData } from "@/lib/api/entries";
 import { SEQUENCE_TRACK_HINTS, type HintNote } from "@/lib/hints";
+import { wholeResidueRows } from "@/lib/residue-rows";
 import {
   chainsOfEntity,
   sequenceShift,
@@ -107,8 +108,16 @@ export function sequenceTracks(
     });
   }
 
-  const residueTracks = residueMetricTracks(entity.residueData, length).filter(
-    (track) => track.key !== "bfactor",
+  // A stored B-factor is drawn only when it follows the board's own rule (the
+  // archive's OWAB does not). With coordinates it goes into the coordinates'
+  // B-factor row, residue by residue; without them it is the row.
+  const wholeRows = wholeResidueRows(entity.residueData);
+  const storedBFactors = entity.bFactorFromStoredRows
+    ? storedBFactorsBySequence(wholeRows)
+    : new Map<number, number>();
+  const residueTracks = residueMetricTracks(wholeRows, length).filter(
+    (track) =>
+      track.key !== "bfactor" || (entity.bFactorFromStoredRows && !structure),
   );
   return structure
     ? [
@@ -118,17 +127,33 @@ export function sequenceTracks(
           length,
           agreement ?? null,
           residueTracks,
+          storedBFactors,
         ),
       ]
     : [...tracks, ...residueTracks];
 }
 
-/** The rows read out of this model's coordinate file, and the other models'. */
+/** The stored whole-residue B-factors by label_seq_id, finite values only. */
+function storedBFactorsBySequence(rows: ResidueData[]): Map<number, number> {
+  const values = new Map<number, number>();
+  for (const row of rows) {
+    if (row.b_iso !== undefined && Number.isFinite(row.b_iso)) {
+      values.set(row.label_seq_id, row.b_iso);
+    }
+  }
+  return values;
+}
+
+/** The rows read out of this model's coordinate file, and the other models'.
+ *  storedBFactors are the B-factors stored by the board's own rule, drawn
+ *  before the ones computed here (none when the stored ones follow another
+ *  rule). */
 function coordinateTracks(
   structure: StructureResidues,
   length: number,
   agreement: ChainAgreement | null,
   residueTracks: SequenceTrack[],
+  storedBFactors: Map<number, number>,
 ): SequenceTrack[] {
   const tracks: SequenceTrack[] = [];
 
@@ -194,21 +219,15 @@ function coordinateTracks(
   }
 
   const coordinateResidueTracks = residueMetricTracks(
-    residueDataFromCoordinates(structure),
+    residueDataFromCoordinates(structure, storedBFactors),
     length,
   );
   const preferredResidueTrack = (key: ResidueMetric["key"]) =>
     residueTracks.find((track) => track.key === key) ??
     coordinateResidueTracks.find((track) => track.key === key);
 
-  const preferredBFactor = coordinateResidueTracks.find(
-    (track) => track.key === "bfactor",
-  );
-  if (preferredBFactor) {
-    tracks.push(preferredBFactor);
-  }
-
   for (const key of [
+    "bfactor",
     "occupancy",
     "rscc",
     "rmsf",
@@ -370,17 +389,23 @@ function residueMetricTracks(
   });
 }
 
-function residueDataFromCoordinates(structure: StructureResidues): ResidueData[] {
+/** The coordinates' values per residue; a residue's B-factor is its stored
+ *  one where storedBFactors has it (stored first), as in the residue panel. */
+function residueDataFromCoordinates(
+  structure: StructureResidues,
+  storedBFactors: Map<number, number>,
+): ResidueData[] {
   const sequenceIDs = new Set([
     ...structure.bFactor.keys(),
     ...structure.rmsf.keys(),
+    ...storedBFactors.keys(),
   ]);
   return [...sequenceIDs]
     .sort((first, second) => first - second)
     .map((sequenceID) => ({
       label_asym_id: structure.chainId,
       label_seq_id: sequenceID,
-      b_iso: structure.bFactor.get(sequenceID),
+      b_iso: storedBFactors.get(sequenceID) ?? structure.bFactor.get(sequenceID),
       rmsf: structure.rmsf.get(sequenceID),
     }));
 }
@@ -513,6 +538,9 @@ export type SequenceChain = {
   /** The entry's stored per-residue records for this chain, for the same
    *  panel: the metric rows draw only the values they can plot. */
   residueData: ResidueData[];
+  /** Whether the stored whole-residue B-factor is shown before the one
+   *  computed from the coordinates (PolymerEntityView.bFactorFromStoredRows). */
+  bFactorFromStoredRows: boolean;
   tracks: SequenceTrack[];
 };
 
@@ -595,7 +623,10 @@ function chainView(
       : chainAgreement(aligned, counterparts(aligned, others, sequence));
   const chainEntity = {
     ...entity,
-    residueData: residueDataForChain(entity.residueData, chainId),
+    residueData: rowsOnSequence(
+      residueDataForChain(entity.residueData, chainId),
+      sequence,
+    ),
   };
   return {
     key: `${entity.key}:${chainId ?? ""}`,
@@ -609,6 +640,7 @@ function chainView(
     agreement,
     structure: aligned,
     residueData: chainEntity.residueData,
+    bFactorFromStoredRows: entity.bFactorFromStoredRows,
     tracks: sequenceTracks(chainEntity, aligned, agreement),
   };
 }
@@ -636,6 +668,71 @@ function onSequence(
   sequence: string | null,
 ): StructureResidues {
   return shiftResidues(residues, sequenceShift(residues, sequence));
+}
+
+/**
+ * The stored rows moved onto the entry's sequence, so each row is drawn,
+ * merged with the coordinates and opened at the residue it describes. Only
+ * rows in a model file's own numbering can be off it: a program that writes out
+ * only the part it modelled starts its numbering there (qFit's 4GS3 numbers the
+ * deposit's residue 10 as 1). Those rows move by the rule that moves the
+ * coordinates (sequenceShift), each numbering by its own rows' names. Every
+ * other row is in the entry's numbering already and stays where it is, however
+ * its names line up: rows mapped through the deposited mmCIF, and the rows a
+ * revision holds itself, the archive's among them.
+ */
+function rowsOnSequence(
+  rows: ResidueData[],
+  sequence: string | null,
+): ResidueData[] {
+  const shifts = new Map<ResidueData["residue_key"], number>();
+  for (const key of new Set(rows.map((row) => row.residue_key))) {
+    if (inFileOwnNumbering(key)) {
+      shifts.set(
+        key,
+        shiftByNames(
+          rows.filter((row) => row.residue_key === key),
+          sequence,
+        ),
+      );
+    }
+  }
+  return rows.map((row) => {
+    const shift = shifts.get(row.residue_key) ?? 0;
+    return shift === 0 ? row : { ...row, label_seq_id: row.label_seq_id + shift };
+  });
+}
+
+/** The number to add to the rows' label_seq_id to put them on the sequence,
+ *  worked out from their residue names by the rule that moves the coordinates
+ *  (sequenceShift); 0 when they do not line up convincingly. The rows must
+ *  share one numbering. */
+function shiftByNames(rows: ResidueData[], sequence: string | null): number {
+  const names = new Map<number, string>();
+  for (const row of rows) {
+    if (row.label_comp_id) {
+      names.set(row.label_seq_id, row.label_comp_id);
+    }
+  }
+  return sequenceShift({ names }, sequence);
+}
+
+/** Whether a row's numbering (ResidueData.residue_key) is a model file's own,
+ *  which need not be the entry's: label is the file's label numbering and
+ *  author its author numbering; mapped rows were numbered through the entry's
+ *  deposited mmCIF, and a row without a key is one the revision holds itself,
+ *  in the entry's numbering. */
+function inFileOwnNumbering(key: ResidueData["residue_key"]): boolean {
+  switch (key) {
+    case "label":
+    case "author":
+      return true;
+    case "mapped":
+    case undefined:
+      return false;
+    default:
+      throw new Error(`unknown residue_key: ${String(key)}`);
+  }
 }
 
 // A model that does not contain this chain at all is left out rather than

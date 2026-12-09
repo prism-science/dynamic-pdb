@@ -172,23 +172,30 @@ export const SEQUENCE_TRACK_HINTS: Record<string, HintNote> = {
       ["region", "A run of three or more residues at 0.5 Å or more."],
     ],
   },
-  // lib/structure-tracks.ts: mean of B_iso_or_equiv over every ATOM row of the residue.
+  // lib/structure-tracks.ts: sum(occupancy x B_iso_or_equiv) / sum(occupancy) over the residue's
+  // heavy ATOM rows, the stored residue rows' weighted_mean (lib/cif valueSums). The stored value
+  // is drawn first when it is that rule (residue-rows.ts storedBFactorIsWeightedMean).
   bfactor: {
     title: "B-factor",
-    is: "Mean B-factor over the residue's atoms in this model's file.",
+    is: "Occupancy-weighted mean B-factor over the residue's heavy atoms in this model's file.",
     rows: [
       ["unit", "Å²."],
-      ["over", "Every alternate location and ensemble member."],
+      ["over", "Every alternate location and ensemble member; hydrogens are left out."],
+      ["source", "The catalogue's value where it computed this one from the file; otherwise computed on this page by the same rule."],
       ["bars", "From the chain's lowest value to its highest, so heights do not compare between chains or models."],
     ],
   },
-  // openapi.yaml ResidueData.occupancy; schema v0.2.0 leaves the aggregation open.
+  // openapi.yaml ResidueData.occupancy on the whole-residue row; schema v0.4.0: archive rows keep
+  // RCSB's AVERAGE_OCCUPANCY; rows computed from a model file give a residue without alternate
+  // locations its mean heavy-atom occupancy, a split residue its occupancy per conformer only, and
+  // an ensemble none.
   occupancy: {
     title: "Occupancy",
     is: "Occupancy as the catalogue stores it for the residue.",
     rows: [
       ["range", "0 to 1."],
-      ["open", "The schema does not yet fix how it is aggregated over the residue's atoms and alternate locations."],
+      ["archive", "RCSB's average occupancy over the residue's atoms."],
+      ["computed", "From the model file: the mean occupancy of the residue's heavy atoms. A residue with alternate locations has it per location only, and an ensemble has none, so neither has a value here."],
     ],
   },
   // openapi.yaml ResidueData.rscc.

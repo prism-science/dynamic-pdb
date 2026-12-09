@@ -47,6 +47,8 @@ cdn:
 	assert.Equal(t, 500, cfg.CoordinateIndex.MemberCountsPerRun)
 	assert.InDelta(t, 5.0, cfg.CoordinateIndex.MemberCountsRate, 0)
 	assert.False(t, cfg.CoordinateIndex.MemberCountFill)
+	assert.False(t, cfg.CoordinateIndex.ResidueRows)
+	assert.False(t, cfg.CoordinateIndex.ResidueRowsFill)
 	assert.Equal(t, "localhost", cfg.DB.Host)
 }
 
@@ -89,6 +91,61 @@ coordinate_index:
 	require.NoError(t, err)
 	assert.True(t, cfg.CoordinateIndex.ResidueCounts)
 	assert.True(t, cfg.CoordinateIndex.ResidueFill)
+}
+
+func Test_should_read_the_residue_row_switches_from_the_section_when_the_config_sets_them(t *testing.T) {
+	// given: the section turns residue rows and their fill on.
+	writeTestConfig(t, `
+db:
+  host: localhost
+coordinate_index:
+  residue_rows: true
+  residue_rows_fill: true
+`)
+
+	// when
+	cfg, err := readConfig("test")
+
+	// then
+	require.NoError(t, err)
+	assert.True(t, cfg.CoordinateIndex.ResidueRows)
+	assert.True(t, cfg.CoordinateIndex.ResidueRowsFill)
+}
+
+func Test_should_read_the_member_report_switch_from_the_environment_when_it_sets_it(t *testing.T) {
+	// given
+	writeTestConfig(t, `
+db:
+  host: localhost
+coordinate_index:
+  residue_rows: true
+`)
+	t.Setenv("DYNAMIC_PDB_COORDINATE_INDEX_RESIDUE_MEMBER_REPORTS", "true")
+
+	// when
+	cfg, err := readConfig("test")
+
+	// then
+	require.NoError(t, err)
+	assert.True(t, cfg.CoordinateIndex.ResidueMemberReports)
+}
+
+func Test_should_store_no_residue_rows_in_any_environment_when_the_repository_configs_are_read(t *testing.T) {
+	for _, env := range []string{"local", "dev", "production"} {
+		t.Run(env, func(t *testing.T) {
+			// given
+			t.Chdir("../..")
+
+			// when
+			cfg, err := readConfig(env)
+
+			// then: merged dark; each environment's switch-on PR turns them on.
+			require.NoError(t, err)
+			assert.False(t, cfg.CoordinateIndex.ResidueRows)
+			assert.False(t, cfg.CoordinateIndex.ResidueRowsFill)
+			assert.False(t, cfg.CoordinateIndex.ResidueMemberReports)
+		})
+	}
 }
 
 func Test_should_read_the_claim_window_from_the_environment_when_the_cronjob_sets_it(t *testing.T) {

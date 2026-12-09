@@ -44,6 +44,13 @@ func readConfig(filename string) (config, error) {
 	v.SetDefault("coordinate_index::member_counts_per_run", 500)
 	v.SetDefault("coordinate_index::member_counts_rate", 5.0)
 	v.SetDefault("coordinate_index::member_count_fill", false)
+	// Residue rows are stored, and their fill reads files again, only where config/<env>.yml turns
+	// them on: both switches live there, as member counts' do, so each environment is switched on
+	// by its own PR.
+	v.SetDefault("coordinate_index::residue_rows", false)
+	v.SetDefault("coordinate_index::residue_rows_fill", false)
+	// Member reports are written only where config/<env>.yml turns them on.
+	v.SetDefault("coordinate_index::residue_member_reports", false)
 	v.SetConfigType("yaml")
 	v.AddConfigPath("config")
 	v.SetConfigName(filename)

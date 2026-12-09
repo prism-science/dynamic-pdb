@@ -1,5 +1,6 @@
 import type { ResidueData } from "@/lib/api/entries";
 import type { ChainAgreement } from "@/lib/model-agreement";
+import { wholeResidueRowAt } from "@/lib/residue-rows";
 import type { Span, StructureResidues } from "@/lib/structure-tracks";
 
 /**
@@ -65,6 +66,9 @@ export type ResidueContext = {
   structure: StructureResidues | null;
   /** The entry's stored per-residue records for this chain. */
   residueData: ResidueData[];
+  /** Whether the stored B-factor comes before the coordinates' one, as on the
+   *  board's B-factor row (SequenceChain.bFactorFromStoredRows). */
+  bFactorFromStoredRows: boolean;
   agreement: ChainAgreement | null;
 };
 
@@ -79,9 +83,7 @@ export function residueDetail(
     return null;
   }
   const { structure, agreement } = context;
-  const stored = context.residueData.find(
-    (residue) => residue.label_seq_id === position,
-  );
+  const stored = wholeResidueRowAt(context.residueData, position);
   const letter = context.sequence?.[position - 1] ?? null;
   const name = structure?.names.get(position) ?? stored?.label_comp_id ?? null;
 
@@ -91,7 +93,7 @@ export function residueDetail(
     position,
     title: name ? `${name} ${position}` : `${letter ?? "Residue"} ${position}`,
     groups: [
-      thisModel(structure, position, stored),
+      thisModel(structure, position, stored, context.bFactorFromStoredRows),
       validation(stored),
       betweenModels(agreement, position),
     ]
@@ -108,6 +110,7 @@ function thisModel(
   structure: StructureResidues | null,
   position: number,
   stored: ResidueData | undefined,
+  bFactorFromStoredRows: boolean,
 ): { key: string; title: string; facts: Draft[] } {
   const facts: Draft[] = [
     {
@@ -136,7 +139,11 @@ function thisModel(
     });
   }
 
-  const bFactor = structure?.bFactor.get(position) ?? stored?.b_iso ?? null;
+  const computedBFactor = structure?.bFactor.get(position);
+  const bFactor =
+    (bFactorFromStoredRows
+      ? (stored?.b_iso ?? computedBFactor)
+      : (computedBFactor ?? stored?.b_iso)) ?? null;
   facts.push({
     key: "b_iso",
     label: "B-factor",

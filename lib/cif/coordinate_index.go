@@ -79,6 +79,8 @@ type CoordinateIndex struct {
 
 	conformerTally      *conformerAccumulator
 	multipleModelFrames bool
+	// mapping is the residue mapping Mapped applied; nil when none was.
+	mapping *ResidueMapping
 }
 
 // ConformersMapped recounts the conformers with the residues the file keys by author numbering given
@@ -89,6 +91,15 @@ func (index CoordinateIndex) ConformersMapped(mapping ResidueMapping) ConformerC
 		return index.Conformers
 	}
 	return index.conformerTally.counts(index.multipleModelFrames, &mapping)
+}
+
+// Mapped is the index with the residues the file keys by author numbering given label numbering
+// where mapping knows them: Conformers recounted (ConformersMapped), and ResidueRows numbered the
+// same way.
+func (index CoordinateIndex) Mapped(mapping ResidueMapping) CoordinateIndex {
+	index.Conformers = index.ConformersMapped(mapping)
+	index.mapping = &mapping
+	return index
 }
 
 const (
@@ -110,6 +121,23 @@ const (
 // again gives the same result.
 var ErrCoordinateIndexLimit = errors.New("coordinate index limit")
 
+// ReadOption adds to what ReadCoordinateIndex keeps.
+type ReadOption func(*readSettings)
+
+type readSettings struct {
+	memberReport bool
+}
+
+// WithMemberReport keeps, for a file with several model frames, each residue's sums per frame, for
+// the member report (ResidueRows.MemberRows). They cost about 120 bytes per residue and frame, up to
+// maxResidueMembers, so a read keeps them only when a report is written; without it the rows are
+// the same and there is no report.
+func WithMemberReport() ReadOption {
+	return func(settings *readSettings) {
+		settings.memberReport = true
+	}
+}
+
 // ReadCoordinateIndex reads the polymer chains of a structure file's first model in one streamed
 // pass.
 //
@@ -126,13 +154,18 @@ var ErrCoordinateIndexLimit = errors.New("coordinate index limit")
 // the first one's. Memory is bounded by the read buffer and the residues of the first model,
 // never by the file. It fails when the stream cannot be read, ctx is done first, the coordinates
 // end inside a row, or the file is over a limit (ErrCoordinateIndexLimit).
-func ReadCoordinateIndex(ctx context.Context, source io.Reader, format StructureFormat) (CoordinateIndex, error) {
+func ReadCoordinateIndex(ctx context.Context, source io.Reader, format StructureFormat, options ...ReadOption) (CoordinateIndex, error) {
+	var settings readSettings
+	for _, option := range options {
+		option(&settings)
+	}
 	reference, err := DefaultReference()
 	if err != nil {
 		return CoordinateIndex{}, fmt.Errorf("load reference list: %w", err)
 	}
 	chains := newChainAccumulator()
 	conformers := newConformerAccumulator()
+	conformers.keepMembers = settings.memberReport
 	sinks := []polymerAtomSink{chains, conformers}
 	var read fileFacts
 	switch format {
@@ -173,12 +206,21 @@ func ReadCoordinateIndex(ctx context.Context, source io.Reader, format Structure
 type polymerAtom struct {
 	// firstModel is set for the rows of the file's first model.
 	firstModel bool
+	// frame counts the model frames read before the row's own: 0 in the first. A frame is a run of
+	// rows of one model, so a model the file returns to counts as a new frame.
+	frame int
+	// model is the model number the file gives the row (mmCIF pdbx_PDB_model_num, the PDB MODEL
+	// record's serial), empty when it gives none.
+	model string
 	// chain is the author chain.
 	chain     string
 	entityID  string
 	authSeqID string
-	insCode   string
-	compound  string
+	// authSeqFromLabel is set when an mmCIF row has no auth_seq_id and authSeqID holds its
+	// label_seq_id instead: enough to index the row, but not author numbering the file gives.
+	authSeqFromLabel bool
+	insCode          string
+	compound         string
 	// labelAsymID and labelSeqID are the mmCIF label chain and residue number; empty in PDB
 	// format, and labelSeqID where the file writes none.
 	labelAsymID string
@@ -190,6 +232,9 @@ type polymerAtom struct {
 	element string
 	// occupancy is the raw value; parseOccupancy reads it.
 	occupancy string
+	// bIso is the raw isotropic B-factor (mmCIF B_iso_or_equiv, PDB columns 61-66), empty when the
+	// file gives none; residue rows read it (parseOptionalNumber).
+	bIso string
 }
 
 // polymerAtomSink takes the polymer-residue atoms of one read. The strings of an atom may share
@@ -328,7 +373,7 @@ var coordinateIndexCategories = []string{"_atom_site", "_entity_poly", "_entity_
 type indexAtomSite struct {
 	columns struct {
 		group, labelCompound, authCompound, authAsymID, labelAsymID, authSeqID, labelSeqID, insCode, entityID, model int
-		altID, labelAtom, authAtom, element, occupancy                                                               int
+		altID, labelAtom, authAtom, element, occupancy, bIso                                                         int
 	}
 	sinks []polymerAtomSink
 	// firstModel is the pdbx_PDB_model_num of the first row; laterModel is set once a row of
@@ -337,7 +382,8 @@ type indexAtomSite struct {
 	modelSeen  bool
 	laterModel bool
 	// lastModel is the pdbx_PDB_model_num of the last row; frame counts the times it changed, so
-	// each run of rows of one model is a frame (frames).
+	// each run of rows of one model is a frame (frames), and it is the polymerAtom frame of the
+	// current run of rows.
 	lastModel     string
 	frame         int
 	unknownGroups int
@@ -363,6 +409,7 @@ func newIndexAtomSite(columns []string, sinks []polymerAtomSink) *indexAtomSite 
 	site.columns.authAtom = slices.Index(columns, "auth_atom_id")
 	site.columns.element = slices.Index(columns, "type_symbol")
 	site.columns.occupancy = slices.Index(columns, "occupancy")
+	site.columns.bIso = slices.Index(columns, "b_iso_or_equiv")
 	site.noGroupColumn = site.columns.group < 0
 	return site
 }
@@ -399,13 +446,17 @@ func (s *indexAtomSite) add(row []string) {
 	if compound == "" || isWater(compound) {
 		return
 	}
+	authSeqID := cell(row, s.columns.authSeqID)
 	atom := polymerAtom{
-		firstModel: model == s.firstModel,
-		chain:      firstNonEmpty(cell(row, s.columns.authAsymID), cell(row, s.columns.labelAsymID)),
-		entityID:   cell(row, s.columns.entityID),
-		authSeqID:  firstNonEmpty(cell(row, s.columns.authSeqID), labelSeqID),
-		insCode:    cell(row, s.columns.insCode),
-		compound:   compound,
+		firstModel:       model == s.firstModel,
+		frame:            s.frame,
+		model:            model,
+		chain:            firstNonEmpty(cell(row, s.columns.authAsymID), cell(row, s.columns.labelAsymID)),
+		entityID:         cell(row, s.columns.entityID),
+		authSeqID:        firstNonEmpty(authSeqID, labelSeqID),
+		authSeqFromLabel: authSeqID == "",
+		insCode:          cell(row, s.columns.insCode),
+		compound:         compound,
 
 		labelAsymID: cell(row, s.columns.labelAsymID),
 		labelSeqID:  labelSeqID,
@@ -413,6 +464,7 @@ func (s *indexAtomSite) add(row []string) {
 		atomName:    firstNonEmpty(cell(row, s.columns.labelAtom), cell(row, s.columns.authAtom)),
 		element:     strings.ToUpper(cell(row, s.columns.element)),
 		occupancy:   cell(row, s.columns.occupancy),
+		bIso:        cell(row, s.columns.bIso),
 	}
 	if atom.chain == "" || atom.authSeqID == "" ||
 		!plainCopyText(atom.chain, atom.entityID, atom.authSeqID, atom.insCode, atom.compound) {
@@ -652,8 +704,10 @@ type pdbIndexReader struct {
 	nameCount     int
 	notes         *limitNotes
 	// frames counts the models before the current one that have a coordinate record; its open
-	// is set once the current one has one.
+	// is set once the current one has one. Its count is the polymerAtom frame of the current model.
 	frames pdbModelFrames
+	// model is the serial of the current model's MODEL record, empty when it has none.
+	model string
 	// Per model: the chains with an ATOM record so far, the chains past their TER record, the
 	// HETATM records waiting for their chain's next ATOM record or its end, and the chain of the
 	// last coordinate record (for a TER record that names none).
@@ -716,6 +770,7 @@ func (r *pdbIndexReader) endModel() {
 	for _, chain := range slices.Sorted(maps.Keys(r.pending)) {
 		r.resolve(chain, false)
 	}
+	r.model = ""
 	r.startModel()
 }
 
@@ -736,6 +791,8 @@ func (r *pdbIndexReader) addCoordinate(record string, line string) {
 	compound := upperSlice(line, 17, 20)
 	atom := polymerAtom{
 		firstModel: r.frames.count == 0,
+		frame:      r.frames.count,
+		model:      r.model,
 		chain:      slice(line, 21, 22),
 		authSeqID:  slice(line, 22, 26),
 		insCode:    slice(line, 26, 27),
@@ -745,6 +802,7 @@ func (r *pdbIndexReader) addCoordinate(record string, line string) {
 		atomName:  slice(line, 12, 16),
 		element:   upperSlice(line, 76, 78),
 		occupancy: slice(line, 54, 60),
+		bIso:      slice(line, 60, 66),
 	}
 	r.lastChain = atom.chain
 	if compound == "" || isWater(compound) {
@@ -779,6 +837,7 @@ func (r *pdbIndexReader) addCoordinate(record string, line string) {
 		atom.atomName = strings.Clone(atom.atomName)
 		atom.element = strings.Clone(atom.element)
 		atom.occupancy = strings.Clone(atom.occupancy)
+		atom.bIso = strings.Clone(atom.bIso)
 		r.pending[atom.chain] = append(r.pending[atom.chain], pendingAtom{atom: atom, afterAtom: r.chainHasAtoms[atom.chain]})
 		r.pendingCount++
 	default:
@@ -827,6 +886,8 @@ func readIndexPDB(ctx context.Context, source io.Reader, atoms []polymerAtomSink
 		case "MODEL":
 			reader.endModel()
 			reader.frames.model()
+			// The serial, columns 11 to 14 (after endModel, which clears it).
+			reader.model = slice(line, 10, 14)
 		case "ENDMDL":
 			reader.endModel()
 			reader.frames.endModel()
