@@ -94,10 +94,13 @@ coordinate_index:
   # residueFill: false (the fill needs counts); stored counts stay. See deploy/README.md,
   # "Conformer counts".
   residue_counts: true
-  # Each active Ensemble revision without member_count gets the member count its primary file's
-  # read found, as a new revision (#237). Merged dark: off until its switch-on PR. See
-  # deploy/README.md, "Member counts".
-  member_counts: false
+  # Member counts (#237) are on for dev (S9): each run first gives every active Ensemble revision
+  # without member_count the member count its primary file's read found, as a new revision, and
+  # member_count_fill sends the done files of such revisions read before reader 1.2.0 back to
+  # pending, so they are read again with their count. To stop: both false (suspend the CronJob to
+  # stop at once); written revisions stay. See deploy/README.md, "Member counts".
+  member_counts: true
+  member_count_fill: true
 model_search:
   # Search filters, the capped total and the entry and review warnings on GET /v1/models (S1) are
   # on. Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_FILTERS_ENABLED=false.

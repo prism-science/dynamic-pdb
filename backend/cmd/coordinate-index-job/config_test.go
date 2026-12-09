@@ -141,9 +141,8 @@ func Test_should_turn_archive_files_on_in_dev_and_production_only_when_the_repos
 	}
 }
 
-func Test_should_read_the_member_count_switches_from_the_section_and_the_environment_when_both_set_them(t *testing.T) {
-	// given: the section turns member counts on and paces them; the CronJob's environment turns
-	// their fill on.
+func Test_should_read_the_member_count_switches_from_the_section_when_the_config_sets_them(t *testing.T) {
+	// given: the section turns member counts and their fill on, and paces the writes.
 	writeTestConfig(t, `
 db:
   host: localhost
@@ -151,8 +150,8 @@ coordinate_index:
   member_counts: true
   member_counts_per_run: 50
   member_counts_rate: 2.5
+  member_count_fill: true
 `)
-	t.Setenv("DYNAMIC_PDB_COORDINATE_INDEX_MEMBER_COUNT_FILL", "true")
 
 	// when
 	cfg, err := readConfig("test")
@@ -165,8 +164,8 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.MemberCountFill)
 }
 
-func Test_should_write_no_member_counts_in_any_environment_when_the_repository_configs_are_read(t *testing.T) {
-	for _, env := range []string{"local", "dev", "production"} {
+func Test_should_turn_member_counts_and_their_fill_on_in_dev_only_when_the_repository_configs_are_read(t *testing.T) {
+	for env, want := range map[string]bool{"local": false, "dev": true, "production": false} {
 		t.Run(env, func(t *testing.T) {
 			// given
 			t.Chdir("../..")
@@ -174,10 +173,10 @@ func Test_should_write_no_member_counts_in_any_environment_when_the_repository_c
 			// when
 			cfg, err := readConfig(env)
 
-			// then: merged dark; each environment switches them on in its own PR.
+			// then: dev is switched on (S9); production gets its own switch-on PR.
 			require.NoError(t, err)
-			assert.False(t, cfg.CoordinateIndex.MemberCounts)
-			assert.False(t, cfg.CoordinateIndex.MemberCountFill, "the member-count fill is turned on in deploy/values.yaml only")
+			assert.Equal(t, want, cfg.CoordinateIndex.MemberCounts)
+			assert.Equal(t, want, cfg.CoordinateIndex.MemberCountFill)
 		})
 	}
 }

@@ -921,9 +921,11 @@ larger, so only this job, which reads every file whole, can give it (issue #237)
 - **What it leaves.** Revisions of models with a revision waiting for review, of deleted entries,
   and of models whose file has no count (not read since 1.2.0, pending, failed, or one frame
   without shared letters) are not listed.
-- **The fill.** `coordinateIndexJob.memberCountFill` sends back to pending, as fill rows, the done
-  sets read before 1.2.0 without a count whose file is the primary file of such a revision; only
-  Ensemble files are read again. It waits while fill rows are pending, as the other fills do.
+- **The fill.** With `coordinate_index.member_count_fill: true`, each run sends back to pending,
+  as fill rows, the done sets read before 1.2.0 without a count whose file is the primary file of
+  such a revision; only Ensemble files are read again. It waits while fill rows are pending, as
+  the other fills do. Both switches are in `backend/config/<env>.yml`, so each environment is
+  switched on and off by its own PR (the Helm values are the same for dev and prod).
 - **Logs.** `member_count_fill_sets_requeued` and `member_count_fill_waiting_for_pending` on the
   `coordinate index job started` line; `member counts written` with `listed`, `written`,
   `in_review`, `entry_not_active`, `model_deleted`, `changed_meanwhile`, `per_run` and `duration`;
@@ -934,8 +936,8 @@ larger, so only this job, which reads every file whole, can give it (issue #237)
   queue none of the new revisions' files (same file, entries and type). The archive sync keeps
   `member_count`.
 
-Both are off in every environment (merged dark). Rollout, dev first, each step its own PR,
-daytime, with watch-deploy:
+Both are on for dev (S9) and off for production and locally. Rollout, dev first, each step its
+own PR, daytime, with watch-deploy:
 
 1. Before: read the baseline (RDS `FreeStorageSpace`, `TransactionLogsDiskUsage`) and the counts:
 
@@ -949,17 +951,17 @@ daytime, with watch-deploy:
    group by 1, 2, 3, 4 order by 1, 2, 3, 4;
    ```
 
-2. Switch-on PR: `member_counts: true` in `backend/config/<env>.yml` and
-   `coordinateIndexJob.memberCountFill: true`. The first run queues the Ensemble files (about
+2. Switch-on PR: `member_counts: true` and `member_count_fill: true` in
+   `backend/config/<env>.yml`. The first run queues the Ensemble files (about
    36,000 on prod, about 1.4 TB from S3); each run then writes up to 500 revisions for the files
    read so far. About 2.5 kB of disk and 42 kB of WAL per revision (about 90 MB and 1.5 GB for
    all of prod): a revision copies the active one's metadata, and Ensembles carry no
    `residue_data` (the archive sync's residue-data fill gives it to archive models only).
 3. Stop rule: `TransactionLogsDiskUsage` over 1.5 GB, `FreeStorageSpace` under 5.5 GB, CPU over
    80 % for 5 minutes, API p95 or 5xx up, or an ERROR line: suspend the CronJob at once (as in
-   "Coordinate index job"), then `member_counts: false` and `memberCountFill: false`. Written
+   "Coordinate index job"), then `member_counts: false` and `member_count_fill: false`. Written
    revisions stay; a set already queued stays pending until it is read.
-4. Fill-off PR: `memberCountFill: false` once a run logs `member_count_fill_sets_requeued=0` and
+4. Fill-off PR: `member_count_fill: false` once a run logs `member_count_fill_sets_requeued=0` and
    none are pending. `member_counts` stays on, so new uploads get their count.
 5. Done check: the counts above show no active Ensemble without `member_count` whose set has one.
    The rest, by reason (a failed set with its error; a read without a count with the set warning

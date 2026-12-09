@@ -274,12 +274,6 @@ coordinateIndexJob:
   # its fill of every set (222,236 on prod, 8 on dev) is done. Left on with nothing to queue, each
   # run would page through every set for nothing.
   residueFill: false
-  # Sends every done file read before the reader that counts ensemble members (1.2.0), whose file
-  # is the primary file of an active Ensemble revision without member_count, back to pending as a
-  # fill row, so it is read again with its member count (#237). Waits while fill rows are pending.
-  # Off again once a run logs member_count_fill_sets_requeued=0 and none are pending. See the
-  # README, "Member counts".
-  memberCountFill: false
   # The largest statement stores the chains of one file (2,000 per insert).
   statementTimeout: 30s
   # The largest file (538 MB, 100 members) streamed with a 40 MB peak in the S3 spike; the limit
