@@ -378,7 +378,7 @@ export interface paths {
         };
         /**
          * List and search models
-         * @description Lists models from their current active revisions across active entries, oldest first. Each result is one model. Search filters narrow the list: entry filters apply to the model's entry (its active revision), model filters to that same model, never to another model of the entry. Different filters must all match; several values of one filter mean any of them. A missing value (no resolution, unknown Ligands and Cofactors, no metric value) never matches a filter that asks for a value or a range; metric_missing finds missing metric values.
+         * @description Lists models from their current active revisions across active entries, oldest first. Each result is one model. Search filters narrow the list: entry filters apply to the model's entry (its active revision), model filters to that same model, never to another model of the entry. Different filters must all match; several values of one filter mean any of them. A missing value (no resolution, unknown Ligands and Cofactors, no metric value) never matches a filter that asks for a value or a range; metric_missing finds missing metric values. Models of entries the PDB removed from its archive are left out unless include_obsolete is true or a pdb_id value names their entry.
          *
          *     Search filters, meta.total, and the entry, flagged_for_review, review_flags and compounds_needing_review fields are available only where the server enables model search; elsewhere a filter parameter gets 400 and the response has none of them. The protein chain filters (protein_chains_min, protein_chain_length_min, protein_chain_length_max, protein_chain_mode) have a switch of their own.
          *
@@ -1033,9 +1033,9 @@ export interface components {
         ProteinChainMode: "at_least" | "every";
         /** @description Which models to save. Give model_ids, searches, or both; exclude_model_ids removes models from the result, and add_deposited_models adds the Deposited models of their entries. */
         CreateSelectionRequest: {
-            /** @description Models to hold, by model ID. Each must be a published model of a published entry. */
+            /** @description Models to hold, by model ID. Each must be a published model of a published entry. A model named here is held even when the PDB removed its entry from the archive. */
             model_ids?: string[];
-            /** @description Searches whose every result the selection holds. Each is the query string of a GET /v1/models request (the part after "?"), with its filters only: no limit, offset or cursor. An empty string holds every model. Filters work where the server enables model search, and the protein chain filters where it also enables them, as on GET /v1/models. */
+            /** @description Searches whose every result the selection holds. Each is the query string of a GET /v1/models request (the part after "?"), with its filters only: no limit, offset or cursor. An empty string holds every model, except the models of entries the PDB removed from its archive: as on GET /v1/models, a search holds those only when it sets include_obsolete=true or a pdb_id value names their entry. Filters work where the server enables model search, and the protein chain filters where it also enables them, as on GET /v1/models. */
             searches?: string[];
             /** @description Models to leave out, by model ID. IDs of no model are ignored. An excluded model stays out even when add_deposited_models would add it. */
             exclude_model_ids?: string[];
@@ -1715,6 +1715,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            archive_status?: components["schemas"]["EntryArchiveStatus"];
         };
         SimilarEntryAttributes: {
             entry: components["schemas"]["EntryInfoAttributes"];
@@ -1988,16 +1989,16 @@ export interface components {
             field_sources: components["schemas"]["FieldSources"];
             archive_status?: components["schemas"]["EntryArchiveStatus"];
         };
-        /** @description Present when the PDB archive no longer serves the entry's PDB entry. Only the archive sync sets it; the entry stays visible. Read-only. */
+        /** @description Present when the PDB archive no longer serves the entry's PDB entry. Only the archive sync sets it. The entry keeps its page, but GET /v1/entries and GET /v1/models leave it out unless the request sets include_obsolete or names it by PDB ID. Read-only. */
         EntryArchiveStatus: {
             /**
-             * @description obsolete: the archive obsoleted the entry, usually replacing it.
+             * @description How the archive removed the entry, one value per wwPDB status code (_pdbx_database_status.status_code) of a removed entry. obsolete (OBS): the archive obsoleted the entry, usually replacing it. withdrawn (WDRN): the entry was withdrawn. removed (RMVD): the archive removed the entry. transferred (TRSF): the archive transferred the entry to another resource, as it did with theoretical models. Responses may gain values (x-extensible-enum): handle a value you do not know, and never read it as one of the values listed here.
              * @enum {string}
              */
-            state: "obsolete";
+            state: "obsolete" | "withdrawn" | "removed" | "transferred";
             /**
              * Format: date-time
-             * @description When the archive obsoleted the entry.
+             * @description When the archive removed the entry, whatever the state; absent when the archive gives no date.
              */
             obsoleted_at?: string;
             /** @description The archive entries that replaced it; empty when the archive names none. */
@@ -3624,6 +3625,8 @@ export interface operations {
                 query?: string;
                 /** @description PDB IDs to match against external_refs.pdb of an entry or of one of its active models. Each result names the models whose own PDB ID matched in matched_models, so a search for any PDB ID of an entry that holds several depositions selects that model. */
                 pdb_id?: string[];
+                /** @description true also lists the entries the PDB removed from its archive: those with an archive_status (obsolete, withdrawn, removed or transferred). Without it the list leaves them out, except an entry the request names by PDB ID: a pdb_id value, or the whole query, equal (ignoring case) to the PDB ID of the entry or of one of its active models. GET /v1/entries/{entry_id} returns such an entry either way. */
+                include_obsolete?: boolean;
             };
             header?: never;
             path?: never;
@@ -3862,6 +3865,8 @@ export interface operations {
                 related_dataset_relation?: components["schemas"]["RelatedDatasetRelationFilter"][];
                 /** @description Open to every caller where the server enables model search (elsewhere every filter gets 400). true returns only models with an open review flag (on the model, its current revision, its entry or the entry's polymer entities); false returns only models without one. The flags' issues (review_flags) stay for reviewers and admins only. */
                 flagged?: boolean;
+                /** @description true also lists the models of entries the PDB removed from its archive: entries with an archive_status (obsolete, withdrawn, removed or transferred). Without it the list leaves them out, except the models of an entry a pdb_id value names: the PDB ID of the entry or of one of its active models, ignoring case. It is not a search filter, so it also works where the server does not enable model search, and a saved selection's search may set it. */
+                include_obsolete?: boolean;
             };
             header?: never;
             path?: never;
@@ -5643,7 +5648,7 @@ export const archiveWarningSourceValues: ReadonlyArray<FlattenedDeepRequired<com
 export const artifactExtractionDataTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ArtifactExtractionData"]["type"]> = ["artifact_extractions"];
 export const archivePolymerEntityProposalMutations_statusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ArchivePolymerEntityProposal"]["mutations_status"]> = ["parsed", "needs_review", "none"];
 export const entryDataTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryData"]["type"]> = ["entries"];
-export const entryArchiveStatusStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryArchiveStatus"]["state"]> = ["obsolete"];
+export const entryArchiveStatusStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryArchiveStatus"]["state"]> = ["obsolete", "withdrawn", "removed", "transferred"];
 export const polymerEntityMutations_statusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PolymerEntity"]["mutations_status"]> = ["parsed", "needs_review", "none"];
 export const polymerEntityUniProtMappingSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PolymerEntityUniProtMapping"]["source"]> = ["sifts", "struct_ref", "alignment"];
 export const entryCreatedByIdentifierTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryCreatedByIdentifier"]["type"]> = ["users"];

@@ -48,7 +48,7 @@ func Test_should_read_the_residue_filter_when_a_saved_search_query_sets_it(t *te
 	query := "residue_type=LYS&residue_conformers_min=4&residues_min=2"
 
 	// when
-	search, text, err := modelSearchFromQuery(context.Background(), query)
+	search, _, text, err := modelSearchFromQuery(context.Background(), query)
 
 	// then
 	require.NoError(t, err)

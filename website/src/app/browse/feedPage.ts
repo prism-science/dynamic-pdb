@@ -1,4 +1,5 @@
 import { type BrowseEntry, type BrowseItem, toBrowseItem } from "@/lib/browse-items";
+import { INCLUDE_OBSOLETE_PARAMETER } from "@/lib/model-search";
 
 const pageSize = 50;
 
@@ -14,10 +15,13 @@ export type FeedPage = {
  * that did not reach the server and an answer that cannot be read all leave
  * the cursor good, so the same call can be made again.
  */
-export async function loadFeedPage(cursor: string, query: string): Promise<FeedPage | null> {
+export async function loadFeedPage(cursor: string, query: string, includeObsolete: boolean): Promise<FeedPage | null> {
   const params = new URLSearchParams({ limit: String(pageSize), cursor });
   if (query.trim()) {
     params.set("query", query.trim());
+  }
+  if (includeObsolete) {
+    params.set(INCLUDE_OBSOLETE_PARAMETER, "true");
   }
   try {
     const response = await fetch(`/browse/feed?${params.toString()}`, {

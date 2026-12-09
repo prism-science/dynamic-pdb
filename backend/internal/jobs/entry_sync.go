@@ -201,8 +201,8 @@ func (s *entrySyncStrategy) applyArchiveVersion(
 }
 
 // handleMissingEntry decides what happens when RCSB serves no entry for pdbID. An entry RCSB
-// obsoleted is marked obsolete (researcher answer Q4b); then, as for an entry RCSB withdrew or
-// has not released, the job stops for good.
+// removed is marked with how it was removed (researcher answer Q4b); then, as for an entry
+// RCSB has not released, the job stops for good.
 func (s *entrySyncStrategy) handleMissingEntry(
 	ctx context.Context,
 	currentRevision models.EntryRevision,
@@ -235,27 +235,32 @@ func (s *entrySyncStrategy) handleRemovedEntry(
 	pdbID string,
 	statusCode string,
 ) (dataSyncOutcome, error) {
-	switch statusCode {
-	case rcsb.StatusCodeObsolete:
-		removed, err := s.rcsbClient.GetRemovedEntry(ctx, pdbID)
-		if err != nil {
-			return dataSyncOutcome{}, fmt.Errorf("get RCSB removal of %s: %w", pdbID, err)
-		}
-		update, changed, err := planObsoleteEntryUpdate(pdbID, currentRevision, removed)
-		if err != nil {
-			return dataSyncOutcome{}, fmt.Errorf("read RCSB removal of %s: %w", pdbID, err)
-		}
-		if changed {
-			if err := s.saveObsoleteEntry(ctx, currentRevision, pdbID, update); err != nil {
-				return dataSyncOutcome{}, fmt.Errorf("mark entry obsolete: %w", err)
-			}
-		}
-		return dataSyncOutcome{stopReason: "RCSB obsoleted " + pdbID}, nil
-	case rcsb.StatusCodeWithdrawn:
-		return dataSyncOutcome{stopReason: "RCSB withdrew " + pdbID}, nil
-	default:
-		return dataSyncOutcome{}, fmt.Errorf("unknown status code of removed RCSB entry %s: %s", pdbID, statusCode)
+	state, err := archiveStateOf(statusCode)
+	if err != nil {
+		return dataSyncOutcome{}, fmt.Errorf("removed RCSB entry %s: %w", pdbID, err)
 	}
+	verb, err := removalVerb(state)
+	if err != nil {
+		return dataSyncOutcome{}, fmt.Errorf("removed RCSB entry %s: %w", pdbID, err)
+	}
+	removed, err := s.rcsbClient.GetRemovedEntry(ctx, pdbID)
+	switch {
+	case errors.Is(err, rcsb.ErrNotFound) && state != models.EntryArchiveStateObsolete:
+		// Only an obsoleted entry must have a removal record; the others are marked without one.
+		removed = rcsb.RemovedEntry{}
+	case err != nil:
+		return dataSyncOutcome{}, fmt.Errorf("get RCSB removal of %s: %w", pdbID, err)
+	}
+	update, changed, err := planRemovedEntryUpdate(pdbID, state, currentRevision, removed)
+	if err != nil {
+		return dataSyncOutcome{}, fmt.Errorf("read RCSB removal of %s: %w", pdbID, err)
+	}
+	if changed {
+		if err := s.saveRemovedEntry(ctx, currentRevision, pdbID, update); err != nil {
+			return dataSyncOutcome{}, fmt.Errorf("mark entry %s: %w", state, err)
+		}
+	}
+	return dataSyncOutcome{stopReason: "RCSB " + verb + " " + pdbID}, nil
 }
 
 // entryUpdateErrors checks the values the sync takes from RCSB with the rules that

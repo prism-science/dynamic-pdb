@@ -22,6 +22,8 @@ export type EntryModel = {
   metrics: MetricsPayload;
   /** The program that produced the model, with its version, or null. */
   software: string | null;
+  /** The model type its metadata states ("Deposited", "Ensemble", ...), or null. */
+  modelType: string | null;
   createdAt: string;
 };
 
@@ -46,6 +48,10 @@ export function entryModels(data: EntryPageData): EntryModel[] {
       null,
     metrics: metricsByModelId.get(model.id) ?? {},
     software: softwareByModelId.get(model.id) ?? null,
+    modelType:
+      typeof model.metadata?.model_type === "string"
+        ? model.metadata.model_type
+        : null,
     createdAt: model.created_at,
   }));
 }

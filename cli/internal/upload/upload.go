@@ -1107,7 +1107,7 @@ const modelExtensionKeyPrefix = "extensions."
 
 func toCanonicalModelMetadataValue(key string, value any) any {
 	switch key {
-	case "atom_count", "modeled_residues", "unique_protein_chains":
+	case "atom_count", "modeled_residues", "unique_protein_chains", "member_count":
 		if number, ok := integerValue(value); ok {
 			return number
 		}

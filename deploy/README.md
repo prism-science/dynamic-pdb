@@ -2,7 +2,8 @@
 
 This chart deploys the Dynamic PDB backend, website, Flyway migrations, the S3
 proxy that serves CLI release artifacts, the MMseqs similarity job, the
-artifact checksum job, the model compounds job, and the archive re-derivation job.
+artifact checksum job, the model compounds job, the archive re-derivation job, and the archive
+import job.
 
 ## Environments and secrets
 
@@ -164,9 +165,9 @@ secret.
 
 It runs two ways:
 
-- **The `altloc-recompute-job` CronJob** (`altlocRecomputeJob`, off by default): daily, with
-  `--apply --model-type Deposited`. It gives new Deposited models their value once the coordinate
-  index has counted their file, and gives it back to a model whose file an archive sync replaced:
+- **The `altloc-recompute-job` CronJob** (`altlocRecomputeJob`, on for dev and production; see
+  "Switching it on" below): daily, with `--apply --model-type Deposited`. It gives new Deposited
+  models their value once the coordinate index has counted their file, and gives it back to a model whose file an archive sync replaced:
   that sync's revision drops the old file's value. Each run changes at most `limit` models, but
   reads the metadata of every active Deposited revision to compare (about 0.65 GB on prod).
 - **By hand, as a Kubernetes Job,** for the first fill of each type and for `--restore`.
@@ -211,6 +212,135 @@ What a run does:
   a model the recompute changed twice (say, by the CronJob after a count-version change) gets the
   value from before the latest change, and a second restore finds nothing more to undo. Switch the
   CronJob off before a restore, or its next run sets the values again.
+
+### Switching it on
+
+The CronJob exists where `altlocRecomputeJob.enabled` is true and the environment
+(`backend.configProfile`, set per environment by `deploy/appset.yaml`) is listed in
+`altlocRecomputeJob.environments`. Dev and production share `values.yaml`, so the list is what
+keeps them apart. Any name other than `dev` or `production` fails the render.
+
+It is on for dev and production (`environments: [dev, production]`), after the first fill of
+both types in each environment. Dev came first, in its own PR; its first scheduled run changed
+nothing, as expected after the fill. A first run on production should change few models: those whose file
+an archive sync replaced, or new Deposited models counted, since the fill.
+
+To run it now instead of waiting for 03:15 UTC (it shares the hand runs' lock, so a hand run must
+not be working):
+
+```sh
+kubectl -n dynamicpdb create job --from=cronjob/dynamic-pdb-altloc-recompute-job \
+  dynamic-pdb-altloc-recompute-job-manual-$(date +%s)
+```
+
+On dev, use namespace `dev-dynamicpdb` and the `dev-dynamic-pdb-` names. Its
+`altloc recompute finished` line gives the count of each outcome. To stop it at once, before a
+chart change reaches the cluster:
+
+```sh
+kubectl -n dynamicpdb patch cronjob dynamic-pdb-altloc-recompute-job -p '{"spec":{"suspend":true}}'
+```
+
+The lasting stop is a PR that removes the environment from the list; the CronJob is then pruned.
+
+## Archive import job
+
+The archive import job adds PDB entries released after the initial load. Each run lists the
+entries RCSB released in a window (RCSB Search, all methods), reads their method, structure-factor
+flag, resolution, status and related entries (RCSB GraphQL, 100 at a time), and judges each
+against the inclusion rule in `backend/config/<env>.yml` (`archive_import.rule`; by default X-ray
+diffraction, structure factors deposited, resolution below 2.0 Å). It runs
+`/app/archive-import-job -mode weekly|backfill` from the backend image with the database secret
+and the S3 secret (each new entry's thumbnail is copied into the bucket).
+
+- An entry that qualifies and is not held is created as an **active entry with its active
+  Deposited model**, as the system user, from the same builders the 7–14 day sync uses, so its
+  values are what a sync would give. Its FASTA file, polymer entities, residue data, metrics and
+  search rows are written in one transaction with its ledger row, and the entry and its model are
+  scheduled for the sync with the RCSB version they were built from. The checksum, coordinate
+  index, model compounds and mmseqs jobs pick the new files up on their own.
+- A re-refinement of an entry we hold (`_pdbx_database_related` content type `re-refinement`) is
+  filed as an **in-review Deposited model of that entry**, whatever the rule says. It shows in
+  `/review`; approving it is refused until the grouping rules ship, rejecting it works. When the
+  same run adds the original, the re-refinement is decided after it (an original listed later is
+  moved into the re-refinement's page of 100 IDs, along a chain of re-refinements too), and filed
+  under it. While the original's import fails and is tried again, the re-refinement is `failed`
+  too and is tried again with it.
+- An entry an active or in-review entry or model already names is never written
+  (`already_held`), so values a depositor typed are never changed. One held only by a revision in
+  review is judged again by the next run that lists it, since a reviewer may reject that revision.
+- An entry RCSB no longer serves as released is `skipped_rule` with reason `not_released`.
+
+Every decision is a row in `archive_import_items` (one per PDB ID, the latest decision), and every
+run a row in `archive_import_runs`, plus one `archive import finished` log line with the same
+counts. A PDB ID is decided once: added, filed, held by an active entry or model, or skipped by
+the same rule. A failure is tried on the next runs, three times in all, even when the run's window
+no longer lists it (so `listed` and `previously_decided` leave those out). A changed rule judges
+again the skipped entries a run lists. The weekly run lists only its own window, so after a rule
+change, entries released before it are judged again by a backfill over their release window
+(capped per night, like any backfill).
+
+Two modes, each its own CronJob in `values.yaml` (`archiveImportJob`) and its own switch in
+`backend/config/<env>.yml`:
+
+- **weekly**: Wednesdays 02:15 UTC, after the PDB's release. Its window runs from 14 days before
+  the end of the last complete weekly window to today, never before `first_release_date` (the
+  switch-on date), so it never backfills. It has no entry cap; a run takes no new page after
+  `run_for` (110 minutes) and the next run goes on.
+- **backfill**: nightly 23:15 UTC over `released_from`..`released_to`, oldest first, at most
+  `max_entries_per_run` (1,000) new entries a run. On for the planned backfill only.
+
+The two modes share one database lock, so they never run at once. Both are off in every
+environment. A CronJob that is rendered while its mode is off in the env config logs
+`archive import disabled` and exits. Switch-on order: dev weekly, then production weekly, then the
+backfill, each in its own PR. A first run on an environment is a dry run (`dry_run: true`), which
+writes ledger rows marked `dry_run` and nothing else. It decides as the real run would: a
+re-refinement of an entry it would add is `held_rerefinement`, with no `entry_id` yet:
+
+```yaml
+archive_import:
+  weekly:
+    enabled: true
+    dry_run: true
+    first_release_date: "YYYY-MM-DD"
+```
+
+Read the runs and the decisions:
+
+```sql
+select mode, dry_run, released_from, released_to, status, listed, previously_decided,
+       added, skipped_rule, held_rerefinement, already_held, failed, error, started_at, finished_at
+from archive_import_runs order by started_at desc limit 10;
+
+select outcome, reason, count(*) from archive_import_items
+where not dry_run group by outcome, reason order by outcome, reason;
+
+select pdb_id, attempts, error from archive_import_items where outcome = 'failed' order by pdb_id;
+```
+
+Stop a run's mode when any of these happens while it runs; the storage alarm fires at 5 GB free:
+
+- RDS `FreeStorageSpace` falls below 5.5 GB, or `TransactionLogsDiskUsage` passes 1.5 GB;
+- the API's p95 latency or its 5xx rate goes up;
+- the job log shows RCSB answering 429.
+
+The production backfill waits for the larger database disk. To stop a mode at once, before the
+config change reaches the cluster: suspend its CronJob (`weekly` or `backfill`) so no new run
+starts, delete the running Job (the one with `0/1` completions), then set the mode's
+`enabled: false`. A run reads its config only when it starts, so the config change alone does not
+stop it. The deleted Job's run stops on SIGTERM: the entry it was writing rolls back, and the run
+is recorded `failed`.
+
+```sh
+kubectl -n dynamicpdb patch cronjob dynamic-pdb-archive-import-backfill -p '{"spec":{"suspend":true}}'
+kubectl -n dynamicpdb get jobs | grep archive-import-backfill
+kubectl -n dynamicpdb delete job <the running job's name>
+```
+
+Rollback: `enabled: false` for the mode in `backend/config/<env>.yml`. Entries the job added stay;
+they are archive entries like the others and the sync keeps them current. `archive_import_items`
+names each one (`outcome = 'added'`, `entry_id`, `model_id`). The two tables are new and nothing
+references them, so they can stay when the code is rolled back.
 
 ## Checksum job
 
@@ -445,10 +575,17 @@ A model's `rscc` is current when it has the pinned software (`software_name` `cc
 `software_version` the pinned version) and its run read both the active revision's coordinate file
 and the deposited structure-factor file the revision links. Any other `rscc` is scored again and the
 new value replaces it (`Recomputed whole-model RSCC (CC_mask) with cctbx <version>`): one from an
-older coordinate file, another program or cctbx version, or without a run. A model whose new
-coordinate file gives no value keeps the old file's value on its active revision until a later
-revision drops it: the job writes no revision for a model without a value. Dropping computed values
-when the coordinate file changes belongs to the data sync and is a follow-up.
+older coordinate file, another program or cctbx version, or without a run. When the current files
+give no value (the row ends `no_value`, or `failed` with `timeout`, `memory_limit` or
+`script_error`), the job removes the calculator's own `rscc` that its run made from other files
+(run `model RSCC (CC_mask)` by the system user, which did not read both current files) in a new
+revision of the model, with no run: `Removed whole-model RSCC (CC_mask) computed from earlier files
+(no value from the current ones: <reason>)`. A model whose active revision holds such an `rscc`
+is queued for it even when it is no longer scored, for example when the revision no longer links
+the deposited structure factors the run read; its row then ends `no_value` with that reason. An
+`rscc` from elsewhere stays. A row that ends `failed` after three attempts (`download_failed`,
+`upload_failed`, `write_failed`, `changed_while_scored`, `input_not_linked`, `lost`) keeps the old
+value: the failure is often the write itself.
 
 To count the active models by why they are scored or not (read-only; `scored` are the ones the job
 queues once their value is not current):
@@ -497,13 +634,18 @@ the newer claim records the row. Count with:
 select status, reason, count(*) from model_computations where kind = 'model_rscc' group by 1, 2 order by 1, 2;
 ```
 
-A `no_value` or `failed` row stays as it is until the model's coordinate file changes. To score a
-model again, even when its value is current (for example after a script change), set its row to
-`rescore`; the job then replaces the value, and the finished row clears the flag:
+A `no_value` row records the model's and the entry's active revisions its verdict held for
+(`model_revision_id`, `entry_revision_id`; when the job wrote a revision for the model, that one).
+It goes back to pending when either is no longer active, so a corrected model type or structure
+method is scored again, and stays as it is while both are. A `failed` row stays as it is until the
+model's coordinate file changes. To score a model again, even when its value is current (for
+example after a script change), set its row to `rescore`; the job then replaces the value, and the
+finished row clears the flag:
 
 ```sql
 update model_computations set status = 'pending', reason = null, detail = null, finished_at = null,
-  model_revision_id = null, attempts = 0, next_attempt_at = now(), claim_id = null, rescore = true
+  model_revision_id = null, entry_revision_id = null, attempts = 0, next_attempt_at = now(),
+  claim_id = null, rescore = true
 where kind = 'model_rscc' and model_id = '<model id>';
 ```
 
@@ -534,6 +676,78 @@ manually:
 ```sh
 kubectl -n dynamicpdb create job --from=cronjob/dynamic-pdb-model-rscc-job dynamic-pdb-model-rscc-job-manual-$(date +%s)
 ```
+
+### MolProbity calculator
+
+With `molprobity.enabled: true` in `backend/config/<env>.yml`, the model RSCC job's pods also give
+every model a MolProbity score (`metrics.molprobity_score`), and a clashscore
+(`metrics.clashscore`) to every model that has none and is not an archive model (model type
+`Deposited`, or origin `archive`): an archive model's clashscore is the archive sync's to write,
+from RCSB. An Ensemble is scored per member, the researchers' rule: each MODEL record alone, at
+occupancy 1 (Ensemble refinement writes members at 1/N, which a PDB file writes as 0.00 above 200
+members), and the model's values are the means over
+the members with equal weights. The run's parameters say so (`ensemble.aggregation`), and its
+report file holds each member's values by PDB model number with their spread. An Ensemble whose
+members are not MODEL records (`ensemble_without_model_records`), or with a member of mixed
+occupancies (`member_occupancy_mixed`), gets no value. In the pilot, 67-member Ensembles took 76 to
+94 s on one CPU, inside the same caps.
+The values come from `backend/mmtbx/scripts/molprobity.py` with the pinned cctbx, Reduce and Probe
+(built into the same image), with the RSCC's time and memory caps. Reduce puts hydrogens at
+nuclear positions for `NEUTRON DIFFRACTION` entries and at electron-cloud positions for X-ray,
+cryo-EM and electron crystallography entries and for entries that state no method; any other
+method gets no value (`unsupported_method`).
+
+A value from elsewhere (an archive, a depositor, an upload: any metric not made by the
+calculator's run) is never replaced. The calculator's own value is current while it has the
+pinned software and its run read the active revision's coordinate file; any other is scored again
+and replaced (`Recomputed …`). As for the RSCC, when the current file gives no value for a key
+(a `no_value` row, a `failed` row with `timeout`, `memory_limit` or `script_error`, or a `done` row
+whose `detail` names the missing value), the job removes the calculator's own value of that key
+made from another file in the model's new revision: `Removed MolProbity score and clashscore
+computed from earlier files (no value from the current ones: <reason>)`, naming only the values
+removed. Its own value from the same file with an older cctbx stays, as do values from elsewhere;
+on archive models it removes only the MolProbity score. Each value is stored like the RSCC, in a
+new revision of the model:
+
+- one run `MolProbity validation (mmtbx)`, software `cctbx` and its version, the exact command,
+  and the parameters the script recorded (hydrogen positions, how existing hydrogens, altlocs and
+  occupancies were handled, the Reduce, Probe and reference-data commits, atom, clash, rotamer
+  and Ramachandran counts, ligands Reduce has no hydrogen rules for, the model file's and the
+  script's SHA-256);
+- the run's input: the coordinate file; its output: the script's JSON report, `molprobity.json`
+  next to the model's files in our bucket (also holding rotamer outliers and Ramachandran
+  favoured, which are not stored as metrics);
+- the `molprobity_score` and `clashscore` metrics it wrote, with the run's software and run id.
+
+The change summary is `Added MolProbity score and clashscore with cctbx <version> (Reduce and
+Probe, <positions> hydrogen positions)`, naming only the values written. A model the run claims
+for both the RSCC and MolProbity gets one revision with both runs (`Added whole-model RSCC
+(CC_mask) computed with cctbx <version>; added MolProbity score …`); each run claims a model's
+rows of both kinds together, and its lease covers both. A pod does not claim a model while another
+pod's lease holds its row of the other kind: the model waits for that pod.
+
+The queue is `model_computations` with `kind = 'molprobity'`, with the RSCC's statuses and common
+reasons, and also `ensemble`, `unknown_model_type`, `unsupported_method` and the script's own
+(`model_file_unreadable`, `no_atoms`, `multiple_models`). A model that cannot have one of the values
+(no side chains Probe or rotalyze can score) gets the other, and its `done` row's `detail` says
+which is missing and why (`molprobity_score: no_rotamer_residues`). A `done` row goes back to
+pending when the model gets another active revision, another coordinate file, or the job another
+cctbx; a `no_value` row as for the RSCC, when the model's or the entry's active revision is not the
+one it records; a `failed` row only with another coordinate file. Count with:
+
+```sql
+select status, reason, count(*) from model_computations where kind = 'molprobity' group by 1, 2 order by 1, 2;
+```
+
+To score a model again, use the `rescore` update above with `kind = 'molprobity'`: it replaces the
+calculator's own values, never values from elsewhere.
+
+Switch it on in its own PR per environment, dev first, after the RSCC is on there: the run's log
+then has `molprobity job started`, `molprobity dry run` while `model_rscc.dry_run` is true, and
+`molprobity job finished` with its outcomes. A model scored only for MolProbity gets a revision of
+its own, so check the database's room first, as for the RSCC. Stop it with
+`molprobity.enabled: false`; until that deploys, suspending the CronJob (above) stops the RSCC
+too.
 
 ## Coordinate index job
 
@@ -676,6 +890,118 @@ Rollout, once the job runs (`coordinateIndexJob.enabled`) and its own fill is do
 The counts take about 866 MB with their index for all models (5.75 million rows, S3 spike), and
 the fill writes about 70 rows a second: watch RDS free storage, WAL and the EBS balances. The
 residue-level altloc fraction of a file is `multi_conformer_residues / residues`.
+
+### Member counts
+
+An Ensemble's `member_count` (schema v0.3.0, "Counts") is how many whole-model states its
+coordinates hold. Uploads read at most the first 4 MiB of a file, and most Ensemble files are
+larger, so only this job, which reads every file whole, can give it (issue #237).
+
+- **The rule** (`cif.Members`, reader 1.2.0, the same in upload extraction and the website
+  preview): a file with 2 or more model frames that hold a coordinate row has one member per
+  frame; in a PDB-format file with MODEL records only the MODEL blocks are frames, and records
+  outside them (waters after the last ENDMDL) open none. A file with one frame has one member
+  per alternate location letter found on a heavy atom of every polymer residue, at any
+  occupancy. A residue with more than 16 letters, a polymer row the reader could not read, or a
+  read cut off by a limit gives no count, never a low one. Fewer than 2 gives none. Each read
+  stores the count on the file's set (`member_count`, null or 2 or more).
+- **What it writes.** With `coordinate_index.member_counts: true`, each run first gives up to
+  `member_counts_per_run` (500) active Ensemble revisions without `member_count`, whose primary
+  file's set has one, a new revision with it, at most `member_counts_rate` (5) a second, then reads
+  files. The writes spend the run's `claim_for` window, at most `member_counts_per_run` /
+  `member_counts_rate` seconds of it (100 s of 4 minutes at the defaults). It uses the shared
+  writer of the altloc_fraction recompute (`backend/internal/jobs/computed_revision.go`): the
+  active revision copied with the new value, its links and field sources, created by the system
+  user, change summary `member_count from the coordinate index (reader 1.2.0): none → 67`, the
+  old revision archived.
+  Under the entry's lock it checks again that the listed revision is still active without
+  `member_count`, that no revision waits for review, and that the file's set still holds the
+  listed count; otherwise it leaves the model for a later run. It never changes a stored
+  `member_count`. New Ensemble uploads get theirs within a run or two of their file's first read.
+- **What it leaves.** Revisions of models with a revision waiting for review, of deleted entries,
+  and of models whose file has no count (not read since 1.2.0, pending, failed, or one frame
+  without shared letters) are not listed.
+- **The fill.** `coordinateIndexJob.memberCountFill` sends back to pending, as fill rows, the done
+  sets read before 1.2.0 without a count whose file is the primary file of such a revision; only
+  Ensemble files are read again. It waits while fill rows are pending, as the other fills do.
+- **Logs.** `member_count_fill_sets_requeued` and `member_count_fill_waiting_for_pending` on the
+  `coordinate index job started` line; `member counts written` with `listed`, `written`,
+  `in_review`, `entry_not_active`, `model_deleted`, `changed_meanwhile`, `per_run` and `duration`;
+  `member count left for a later run` per model left (`outcome`); `member counts stopped` (ERROR)
+  when the database fails: the run still reads its files, then ends with that error.
+- **Side effects.** As for the altloc_fraction recompute: the models move to the end of the
+  default model list, entry pages show one more revision, and the coordinate index's requeues
+  queue none of the new revisions' files (same file, entries and type). The archive sync keeps
+  `member_count`.
+
+Both are off in every environment (merged dark). Rollout, dev first, each step its own PR,
+daytime, with watch-deploy:
+
+1. Before: read the baseline (RDS `FreeStorageSpace`, `TransactionLogsDiskUsage`) and the counts:
+
+   ```sql
+   select (r.metadata ? 'member_count') as has_member_count, s.status, s.reader_version, s.member_count is not null as set_has_count, count(*)
+   from model_revisions r
+   join models m on m.id = r.model_id
+   join entries e on e.id = m.entry_id and e.state = 'active'
+   left join coordinate_index_sets s on s.artifact_id = r.primary_artifact_id
+   where r.state = 'active' and r.model_state = 'active' and r.metadata ->> 'model_type' = 'Ensemble'
+   group by 1, 2, 3, 4 order by 1, 2, 3, 4;
+   ```
+
+2. Switch-on PR: `member_counts: true` in `backend/config/<env>.yml` and
+   `coordinateIndexJob.memberCountFill: true`. The first run queues the Ensemble files (about
+   36,000 on prod, about 1.4 TB from S3); each run then writes up to 500 revisions for the files
+   read so far. About 2.5 kB of disk and 42 kB of WAL per revision (about 90 MB and 1.5 GB for
+   all of prod): a revision copies the active one's metadata, and Ensembles carry no
+   `residue_data` (the archive sync's residue-data fill gives it to archive models only).
+3. Stop rule: `TransactionLogsDiskUsage` over 1.5 GB, `FreeStorageSpace` under 5.5 GB, CPU over
+   80 % for 5 minutes, API p95 or 5xx up, or an ERROR line: suspend the CronJob at once (as in
+   "Coordinate index job"), then `member_counts: false` and `memberCountFill: false`. Written
+   revisions stay; a set already queued stays pending until it is read.
+4. Fill-off PR: `memberCountFill: false` once a run logs `member_count_fill_sets_requeued=0` and
+   none are pending. `member_counts` stays on, so new uploads get their count.
+5. Done check: the counts above show no active Ensemble without `member_count` whose set has one.
+   The rest, by reason (a failed set with its error; a read without a count with the set warning
+   that explains it):
+
+   ```sql
+   select case
+            when r.primary_artifact_id is null then 'no primary file'
+            when s.artifact_id is null then 'file has no set'
+            when s.status = 'failed' then 'set failed: ' || coalesce(left(s.last_error, 100), 'no error recorded')
+            when s.status <> 'done' then 'set ' || s.status
+            when s.reader_version is distinct from '1.2.0' then 'read before 1.2.0'
+            when s.member_count is null and s.warnings::text like '%alternate location letters were left out%'
+              then 'no count: a residue has more than 16 letters'
+            when s.member_count is null and s.warnings::text like '%coordinate rows were%'
+              then 'no count: rows the reader could not read'
+            when s.member_count is null then 'no count: one frame, fewer than 2 shared letters'
+            when exists (select 1 from model_revisions p where p.model_id = r.model_id and p.state = 'in_review') then 'revision in review'
+            else 'waiting for the writer'
+          end as reason, count(*)
+   from model_revisions r
+   join models m on m.id = r.model_id
+   join entries e on e.id = m.entry_id and e.state = 'active'
+   left join coordinate_index_sets s on s.artifact_id = r.primary_artifact_id
+   where r.state = 'active' and r.model_state = 'active' and r.metadata ->> 'model_type' = 'Ensemble'
+     and jsonb_typeof(r.metadata -> 'member_count') is distinct from 'number'
+   group by 1 order by 2 desc;
+   ```
+
+   And a stored value the index disagrees with (never changed by the job):
+
+   ```sql
+   select r.model_id, r.metadata -> 'member_count' as stored, s.member_count as index
+   from model_revisions r
+   join coordinate_index_sets s on s.artifact_id = r.primary_artifact_id and s.status = 'done'
+   where r.state = 'active' and r.metadata ->> 'model_type' = 'Ensemble'
+     and jsonb_typeof(r.metadata -> 'member_count') = 'number'
+     and s.member_count is not null and (r.metadata ->> 'member_count')::int <> s.member_count;
+   ```
+
+A rollback goes forward: published revisions cannot be made active again. Switching off stops new
+writes; a wrong count is corrected by a curator's revision.
 
 ### Failures and reading again
 

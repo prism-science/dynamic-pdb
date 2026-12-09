@@ -226,6 +226,142 @@ func (r *MetricsRepository) FillMissingSoftware(
 	return updated == 1, nil
 }
 
+// FillMissingSoftwareOfValue is FillMissingSoftware for a metric whose software was proven
+// for one value: it fills only while the metric still holds value and names neither its
+// software nor its run.
+func (r *MetricsRepository) FillMissingSoftwareOfValue(
+	ctx context.Context,
+	metricID uuid.UUID,
+	value float64,
+	softwareName string,
+	softwareVersion *string,
+) (bool, error) {
+	query := `update metrics
+			  set software_name = $3, software_version = $4
+			  where id = $1 and value = $2 and software_name is null and run_id is null`
+	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query, metricID, value, softwareName, softwareVersion)
+	if err != nil {
+		return false, fmt.Errorf("fill missing metric software of value: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count metrics with filled software: %w", err)
+	}
+	return updated == 1, nil
+}
+
+// MissingSoftwareRevision is an active model revision that links metrics naming neither their
+// software nor their run, with what the metric software fill (cmd/metric-software-fill) needs to
+// prove their software: the primary file, and the software of the revision's run.
+type MissingSoftwareRevision struct {
+	RevisionID uuid.UUID `db:"revision_id"`
+	EntryID    string    `db:"entry_id"`
+	ModelID    string    `db:"model_id"`
+	CreatedAt  time.Time `db:"created_at"`
+	CreatedBy  uuid.UUID `db:"created_by"`
+	Title      string    `db:"title"`
+	// ModelType is metadata.model_type, nil when the revision has none.
+	ModelType             *string    `db:"model_type"`
+	PrimaryArtifactID     *uuid.UUID `db:"primary_artifact_id"`
+	PrimaryArtifactURI    *string    `db:"artifact_uri"`
+	PrimaryArtifactFormat *string    `db:"artifact_format"`
+	// RunCount is how many runs the revision links. RunSoftwareName and RunSoftwareVersion are
+	// set only when it links exactly one.
+	RunCount           int     `db:"run_count"`
+	RunSoftwareName    *string `db:"run_software_name"`
+	RunSoftwareVersion *string `db:"run_software_version"`
+}
+
+// MissingSoftwarePageKey is where a listing of MissingSoftwareRevisions goes on: after this
+// revision, in (created_at, id) order.
+type MissingSoftwarePageKey struct {
+	CreatedAt  time.Time
+	RevisionID uuid.UUID
+}
+
+// missingSoftwareRevisionsQuery lists the active revisions of active computed models in active
+// entries that link a metric naming neither its software nor its run. Computed means what
+// validation.ModelRevision.IsComputed means: neither of archive origin nor Deposited. It reads
+// the active revisions through their (created_at, id) index.
+const missingSoftwareRevisionsQuery = `select revisions.id as revision_id, models.entry_id, revisions.model_id,
+		       revisions.created_at, revisions.created_by, revisions.title,
+		       revisions.metadata ->> 'model_type' as model_type,
+		       revisions.primary_artifact_id, artifacts.uri as artifact_uri, artifacts.format as artifact_format,
+		       run_links.run_count, run_links.run_software_name, run_links.run_software_version
+		from model_revisions revisions
+		join models on models.id = revisions.model_id
+		join entries on entries.id = models.entry_id and entries.state = 'active'
+		left join artifacts on artifacts.id = revisions.primary_artifact_id
+		cross join lateral (
+			select count(*) as run_count,
+			       case when count(*) = 1 then min(runs.software_name) end as run_software_name,
+			       case when count(*) = 1 then min(runs.software_version) end as run_software_version
+			from model_revision_runs run_link
+			join runs on runs.id = run_link.run_id
+			where run_link.model_revision_id = revisions.id
+		) run_links
+		where revisions.state = 'active'
+		  and revisions.model_state = 'active'
+		  and coalesce(revisions.metadata ->> 'origin', '') <> 'archive'
+		  and coalesce(revisions.metadata ->> 'model_type', '') <> 'Deposited'
+		  and (revisions.created_at, revisions.id) > ($1, $2)
+		  and exists (
+			select 1
+			from model_revision_metrics metric_link
+			join metrics on metrics.id = metric_link.metric_id
+			where metric_link.model_revision_id = revisions.id
+			  and metrics.software_name is null
+			  and metrics.run_id is null
+		  )
+		order by revisions.created_at, revisions.id
+		limit $3`
+
+// MissingSoftwareRevisions lists up to limit revisions after key, in (created_at, id) order.
+// A metric the fill names drops out, so a later run lists only what is still missing.
+func (r *MetricsRepository) MissingSoftwareRevisions(
+	ctx context.Context,
+	key MissingSoftwarePageKey,
+	limit int,
+) ([]MissingSoftwareRevision, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("page limit must be positive, got %d", limit)
+	}
+	revisions := make([]MissingSoftwareRevision, 0)
+	if err := r.queriers.Querier(ctx, r.db).SelectContext(
+		ctx, &revisions, missingSoftwareRevisionsQuery, key.CreatedAt, key.RevisionID, limit,
+	); err != nil {
+		return nil, fmt.Errorf("list revisions with metrics missing software after %s: %w", key.RevisionID, err)
+	}
+	return revisions, nil
+}
+
+// MissingSoftwareMetrics returns, for each given model revision, its metrics that name neither
+// their software nor their run, ordered by key. Revisions without such metrics are absent.
+func (r *MetricsRepository) MissingSoftwareMetrics(
+	ctx context.Context,
+	modelRevisionIDs []uuid.UUID,
+) (map[uuid.UUID][]models.Metric, error) {
+	metricsByRevision := make(map[uuid.UUID][]models.Metric, len(modelRevisionIDs))
+	if len(modelRevisionIDs) == 0 {
+		return metricsByRevision, nil
+	}
+	query := `select model_revision_metrics.model_revision_id, ` + qualifiedMetricColumns + `
+			  from metrics
+			  join model_revision_metrics on model_revision_metrics.metric_id = metrics.id
+			  where model_revision_metrics.model_revision_id = any($1)
+			    and metrics.software_name is null
+			    and metrics.run_id is null
+			  order by model_revision_metrics.model_revision_id, metrics.key, metrics.id`
+	rows := make([]modelRevisionMetricRow, 0)
+	if err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows, query, pq.Array(modelRevisionIDs)); err != nil {
+		return nil, fmt.Errorf("list metrics missing software: %w", err)
+	}
+	for _, row := range rows {
+		metricsByRevision[row.ModelRevisionID] = append(metricsByRevision[row.ModelRevisionID], *metricFromRow(&row.metricRow))
+	}
+	return metricsByRevision, nil
+}
+
 const metricColumns = `id, key, value, software_name, software_version, run_id, created_at`
 
 const qualifiedMetricColumns = `metrics.id, metrics.key, metrics.value, metrics.software_name,

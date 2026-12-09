@@ -56,7 +56,8 @@ export async function detectFromFile(
   const format = detectStructureFormat(file.name);
   if (format) {
     const text = await readHead(file, STRUCTURE_HEAD_BYTES);
-    const facts = parseStructureFacts(text, format);
+    // A file over the head limit is read in part: its member_count is left to the coordinate index.
+    const facts = parseStructureFacts(text, format, file.size > STRUCTURE_HEAD_BYTES);
     return applyStructure(draft, parsedFile, facts, file.name);
   }
 

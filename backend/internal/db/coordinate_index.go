@@ -444,6 +444,64 @@ func (r *CoordinateIndexRepository) RequeueForConformersAfter(
 	return models.RequeuedSetsPage{Scanned: row.Scanned, Requeued: row.Requeued, LastArtifactID: row.LastArtifactID}, nil
 }
 
+// RequeueForMemberCountsAfter takes the next limit sets in artifact order after the given id and
+// sends each done one read before the given coordinate index reader version (cif.Members came with
+// 1.2.0) without a member_count back to pending as a fill row, when its file is the primary file of
+// an active Ensemble revision without member_count of an active entry: the file is read again,
+// and the read stores its member count. Only Ensembles are read again; other files with several
+// model frames (NMR Deposited models) get theirs when they are read for another reason. Attempts
+// start over. Pending and failed sets are left as they are, as in RequeueForConformersAfter. One
+// page is one short statement; running it again is harmless.
+func (r *CoordinateIndexRepository) RequeueForMemberCountsAfter(
+	ctx context.Context,
+	after uuid.UUID,
+	limit int,
+	version string,
+	now time.Time,
+) (models.RequeuedSetsPage, error) {
+	if limit <= 0 {
+		return models.RequeuedSetsPage{}, errors.New("page limit must be positive")
+	}
+	if version == "" {
+		return models.RequeuedSetsPage{}, errors.New("coordinate index reader version must not be empty")
+	}
+	query := `with page as (
+			    select artifact_id from coordinate_index_sets where artifact_id > $1 order by artifact_id limit $2
+			  ), requeued as (
+			    update coordinate_index_sets sets
+			    set status = 'pending', fill = true, attempts = 0, next_attempt_at = $4, last_error = null
+			    from page
+			    where sets.artifact_id = page.artifact_id
+			      and sets.status = 'done'
+			      and sets.member_count is null
+			      and sets.reader_version is distinct from $3
+			      and exists (
+			        select 1
+			        from model_revisions revisions
+			        join models on models.id = revisions.model_id
+			        join entries on entries.id = models.entry_id and entries.state = 'active'
+			        where revisions.primary_artifact_id = sets.artifact_id
+			          and revisions.state = 'active'
+			          and revisions.model_state = 'active'
+			          and revisions.metadata ->> 'model_type' = 'Ensemble'
+			          and jsonb_typeof(revisions.metadata -> 'member_count') is distinct from 'number'
+			      )
+			    returning sets.artifact_id
+			  )
+			  select (select count(*) from page) as scanned,
+			         (select count(*) from requeued) as requeued,
+			         coalesce((select artifact_id from page order by artifact_id desc limit 1), $5) as last_artifact_id`
+	var row struct {
+		Scanned        int       `db:"scanned"`
+		Requeued       int64     `db:"requeued"`
+		LastArtifactID uuid.UUID `db:"last_artifact_id"`
+	}
+	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &row, query, after, limit, version, now, uuid.Nil); err != nil {
+		return models.RequeuedSetsPage{}, fmt.Errorf("queue coordinate index sets for member counts after %s: %w", after, err)
+	}
+	return models.RequeuedSetsPage{Scanned: row.Scanned, Requeued: row.Requeued, LastArtifactID: row.LastArtifactID}, nil
+}
+
 // ModelFileEnsembleType reports whether the latest revision using a model file of one of the file's
 // models is an Ensemble or has member_count (ensembleTypedFile).
 func (r *CoordinateIndexRepository) ModelFileEnsembleType(ctx context.Context, artifactID uuid.UUID) (bool, error) {
@@ -626,6 +684,7 @@ type coordinateIndexSetRow struct {
 	ReadAsEnsembleType      sql.NullBool   `db:"read_as_ensemble_type"`
 	ResidueMapping          sql.NullString `db:"residue_mapping"`
 	ResidueMappingCheckedAt sql.NullTime   `db:"residue_mapping_checked_at"`
+	MemberCount             sql.NullInt64  `db:"member_count"`
 }
 
 type coordinateIndexResidueCountRow struct {
@@ -650,7 +709,7 @@ type coordinateIndexChainRow struct {
 func (r *CoordinateIndexRepository) Get(ctx context.Context, artifactID uuid.UUID) (*models.CoordinateIndexSet, error) {
 	query := `select artifact_id, status, fill, reader_version, warnings, attempts, last_error, read_at, fasta_entry_ids,
 			         residues_version, conformers, residue_key, residues, multi_conformer_residues, read_as_ensemble_type,
-			         residue_mapping, residue_mapping_checked_at
+			         residue_mapping, residue_mapping_checked_at, member_count
 			  from coordinate_index_sets
 			  where artifact_id = $1`
 	var row coordinateIndexSetRow
@@ -721,6 +780,7 @@ func (row coordinateIndexSetRow) toModel() (*models.CoordinateIndexSet, error) {
 	if row.ReadAt.Valid {
 		set.ReadAt = &row.ReadAt.Time
 	}
+	set.MemberCount = intPtrFromSQL(row.MemberCount)
 	set.FASTAEntryIDs = append([]string{}, row.FASTAEntryIDs...)
 	conformers, err := row.conformers()
 	if err != nil {
@@ -923,10 +983,11 @@ func (r *CoordinateIndexRepository) markDone(
 	}
 	query := `update coordinate_index_sets
 			  set status = 'done', reader_version = $2, warnings = cast($3 as jsonb), read_at = $4,
-			      fasta_entry_ids = $5, last_error = null
+			      fasta_entry_ids = $5, last_error = null, member_count = $6
 			  where artifact_id = $1 and status = 'pending'`
 	updated, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query,
-		params.ArtifactID, params.ReaderVersion, encoded, params.ReadAt, pq.Array(append([]string{}, entryIDs...)))
+		params.ArtifactID, params.ReaderVersion, encoded, params.ReadAt, pq.Array(append([]string{}, entryIDs...)),
+		params.MemberCount)
 	if err != nil {
 		return fmt.Errorf("mark coordinate index set done: %w", err)
 	}
@@ -961,6 +1022,9 @@ type SaveCoordinateIndexParams struct {
 	ArtifactID    uuid.UUID
 	ReaderVersion string
 	ReadAt        time.Time
+	// MemberCount is the read's member count (cif.Members), 2 or more; nil when it found none. Every
+	// save replaces the stored one.
+	MemberCount *int
 	// Resolve turns the read into what is stored, given the FASTA records of the entries of the
 	// file's models as the save transaction sees them.
 	Resolve func(fasta models.ModelFileFASTA) (ResolvedIndex, error)

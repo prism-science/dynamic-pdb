@@ -34,6 +34,11 @@
 {{- printf "%s-altloc-recompute-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- /* Takes a dict: root (the chart context) and mode (weekly or backfill). */ -}}
+{{- define "dynamic-pdb.archiveImportJobName" -}}
+{{- printf "%s-archive-import-%s" (include "dynamic-pdb.fullname" .root) .mode | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
 {{- define "dynamic-pdb.modelCompoundsJobName" -}}
 {{- printf "%s-model-compounds-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -112,6 +117,12 @@ app.kubernetes.io/component: archive-rederive-job
 {{- define "dynamic-pdb.altlocRecomputeJob.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "dynamic-pdb.altlocRecomputeJobName" . }}
 app.kubernetes.io/component: altloc-recompute-job
+{{- end -}}
+
+{{- /* Takes a dict: root (the chart context) and mode (weekly or backfill). */ -}}
+{{- define "dynamic-pdb.archiveImportJob.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "dynamic-pdb.archiveImportJobName" . }}
+app.kubernetes.io/component: archive-import-{{ .mode }}
 {{- end -}}
 
 {{- define "dynamic-pdb.modelCompoundsJob.selectorLabels" -}}

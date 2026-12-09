@@ -31,6 +31,7 @@ export default function EntryList({
   items,
   nextCursor,
   query,
+  includeObsolete,
   selectable,
   initialView,
 }: {
@@ -39,6 +40,8 @@ export default function EntryList({
   /** Cursor of the page after `items`; null when they are the whole list. */
   nextCursor: string | null;
   query: string;
+  /** The list holds the entries the PDB removed too, so every page asks for them. */
+  includeObsolete: boolean;
   /** Each entry offers its models for download; only inside the download panel's provider. */
   selectable: boolean;
   initialView: BrowseView;
@@ -56,7 +59,7 @@ export default function EntryList({
     setCursor(nextCursor);
     setLoading(false);
     setFailed(false);
-  }, [nextCursor, query]);
+  }, [nextCursor, query, includeObsolete]);
 
   const chooseView = useCallback((next: BrowseView) => {
     setView(next);
@@ -69,7 +72,7 @@ export default function EntryList({
     }
     setLoading(true);
     setFailed(false);
-    const page = await loadFeedPage(cursor, query);
+    const page = await loadFeedPage(cursor, query, includeObsolete);
     if (page === null) {
       setFailed(true);
     } else {
@@ -77,7 +80,7 @@ export default function EntryList({
       setCursor(page.nextCursor);
     }
     setLoading(false);
-  }, [cursor, loading, query]);
+  }, [cursor, includeObsolete, loading, query]);
 
   useEffect(() => {
     const sentinel = sentinelRef.current;

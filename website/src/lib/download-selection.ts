@@ -4,6 +4,7 @@ import { modelTitle } from "@/lib/model-metrics";
 import {
   MODEL_SEARCH_FILTERS,
   filterParameters,
+  readIncludeObsolete,
   readModelSearch,
   type ModelSearchCriteria,
   type ModelSearchFilter,
@@ -485,11 +486,13 @@ function filterPhrase(filter: ModelSearchFilter, criteria: ModelSearchCriteria):
   }
 }
 
-/** The whole search of a page's query string, labelled. */
+/** The whole search of a page's query string, labelled; the label says when it includes obsolete entries. */
 export function wholeSearchFromQuery(query: string, count: number, countExact: boolean): WholeSearch {
+  const params = new URLSearchParams(query);
+  const label = wholeSearchLabel(readModelSearch(params));
   return {
     query,
-    label: wholeSearchLabel(readModelSearch(new URLSearchParams(query))),
+    label: readIncludeObsolete(params) ? `${label} · obsolete entries included` : label,
     count,
     countExact,
   };

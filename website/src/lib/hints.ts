@@ -139,7 +139,7 @@ export const MODEL_FIGURES_HINT: HintNote = {
     ["RSCC", "0.90 and 0.80."],
     ["Clashscore", "10 and 20."],
     ["MolProbity", "2 and 3."],
-    ["purple square", "The best value among this entry's models, which is not the same as a good one."],
+    ["purple square", "The best value among this entry's models, which is not the same as a good one. An Ensemble's clashscore and MolProbity score, means over its members, are not compared."],
     ["column head", "Orders the list by that figure."],
   ],
 };

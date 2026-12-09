@@ -1,0 +1,19 @@
+#!/bin/sh
+# molprobity.reduce: the Reduce command mmtbx.validation.clashscore runs from PATH.
+#
+# In Phenix and cctbx source builds this name is the dispatcher for reduce's own
+# command_line/reduce.py (github.com/rlabduke/reduce), which runs
+# `reduce -DB <het dictionary> -ALLALT <arguments>` and ignores Reduce's exit status. Reduce
+# exits 255 whenever it does not optimise (every `-trim` call) and 1 when it gives up optimising
+# a clique too large to search; both still write the whole output. mmtbx takes any non-zero
+# status as a crash, so those two become 0 (with a note for 1) and every other status is passed on.
+/opt/molprobity/bin/reduce -DB /opt/molprobity/share/reduce_wwPDB_het_dict.txt -ALLALT "$@"
+status=$?
+case "$status" in
+  0 | 255) exit 0 ;;
+  1)
+    echo "molprobity.reduce: Reduce gave up optimising at least one clique" >&2
+    exit 0
+    ;;
+  *) exit "$status" ;;
+esac

@@ -71,7 +71,7 @@ func Test_should_read_a_search_query_as_the_model_list_reads_its_parameters_when
 	require.NoError(t, err)
 
 	// when
-	search, text, err := modelSearchFromQuery(context.Background(), query)
+	search, _, text, err := modelSearchFromQuery(context.Background(), query)
 
 	// then
 	require.NoError(t, err)
@@ -82,12 +82,53 @@ func Test_should_read_a_search_query_as_the_model_list_reads_its_parameters_when
 
 func Test_should_return_no_filters_when_a_selection_search_is_empty(t *testing.T) {
 	// when
-	search, text, err := modelSearchFromQuery(context.Background(), "")
+	search, _, text, err := modelSearchFromQuery(context.Background(), "")
 
 	// then
 	require.NoError(t, err)
 	assert.Nil(t, search)
 	assert.Empty(t, text)
+}
+
+func Test_should_leave_removed_entries_out_except_those_named_when_a_selection_search_has_no_include_obsolete(t *testing.T) {
+	// given
+	query := "pdb_id=8CM8"
+
+	// when
+	parsed, search, text, err := modelSearchFromQuery(context.Background(), query)
+
+	// then
+	require.NoError(t, err)
+	require.NotNil(t, parsed)
+	assert.Equal(t, []string{"8CM8"}, search.PDBIDs)
+	assert.Equal(t, &db.RemovedEntryExclusion{NamedPDBIDs: []string{"8CM8"}}, search.ExcludeRemovedEntries)
+	assert.Equal(t, "pdb_id=8CM8", text)
+}
+
+func Test_should_keep_removed_entries_and_the_parameter_when_a_selection_search_sets_include_obsolete(t *testing.T) {
+	// given
+	query := "include_obsolete=true"
+
+	// when
+	parsed, search, text, err := modelSearchFromQuery(context.Background(), query)
+
+	// then
+	require.NoError(t, err)
+	assert.Nil(t, parsed, "include_obsolete is not a search filter")
+	assert.Equal(t, db.ModelSearch{}, search)
+	assert.Equal(t, "include_obsolete=true", text)
+}
+
+func Test_should_leave_removed_entries_out_when_a_selection_search_is_empty(t *testing.T) {
+	// given
+	query := ""
+
+	// when
+	_, search, _, err := modelSearchFromQuery(context.Background(), query)
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, db.ModelSearch{ExcludeRemovedEntries: &db.RemovedEntryExclusion{}}, search)
 }
 
 func Test_should_name_the_parameter_when_a_selection_search_query_is_invalid(t *testing.T) {
@@ -108,7 +149,7 @@ func Test_should_name_the_parameter_when_a_selection_search_query_is_invalid(t *
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// when
-			_, _, err := modelSearchFromQuery(context.Background(), tc.query)
+			_, _, _, err := modelSearchFromQuery(context.Background(), tc.query)
 
 			// then
 			var paramError *modelSearchParamError

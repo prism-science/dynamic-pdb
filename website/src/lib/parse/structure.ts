@@ -1,5 +1,5 @@
 import { cifCategory, cifLoop, cifValue, firstDataBlock, loopColumn, loopValue, type CifLoop } from "./cif";
-import { ConformerTally, MmcifPolymerReader, PdbPolymerReader } from "./conformers";
+import { ConformerTally, MmcifPolymerReader, PdbModelFrames, PdbPolymerReader } from "./conformers";
 import { PdbChains } from "./pdbChains";
 import {
   CompoundTally,
@@ -88,16 +88,20 @@ export function detectStructureFormat(name: string): StructureFormat | null {
   return null;
 }
 
+/** Reads what a structure file says about its model. Set `truncated` when `text` is only the head
+ *  of a larger file: member_count needs every model, so it is left out then, as lib/cif leaves it
+ *  out of a cut read. */
 export function parseStructureFacts(
   text: string,
   format: StructureFormat,
+  truncated = false,
 ): StructureFacts {
-  return format === "pdb" ? parsePdb(text) : parseMmcif(text);
+  return format === "pdb" ? parsePdb(text, truncated) : parseMmcif(text, truncated);
 }
 
 /* ------------------------------------------------------------------ PDB -- */
 
-function parsePdb(text: string): StructureFacts {
+function parsePdb(text: string, truncated: boolean): StructureFacts {
   const lines = text.split("\n");
   const facts: StructureFacts = {
     program: null,
@@ -123,6 +127,8 @@ function parsePdb(text: string): StructureFacts {
   // coordinate index does (one rule with conformer_count).
   const conformers = new ConformerTally();
   const polymer = new PdbPolymerReader(conformers);
+  // Every model's frame counts toward member_count, though only the first model is read.
+  const frames = new PdbModelFrames();
   for (const [index, line] of lines.entries()) {
     const lineNumber = index + 1;
     const record = line.slice(0, 6);
@@ -169,15 +175,17 @@ function parsePdb(text: string): StructureFacts {
         firstModelDone = true;
       }
       modelStarted = true;
-      residueTally.modelCount += 1;
+      frames.model();
       continue;
     }
     if (record === "ENDMDL") {
       firstModelDone = true;
+      frames.endModel();
       continue;
     }
 
     if (record === "ATOM  " || record === "HETATM") {
+      frames.coordinate();
       if (firstModelDone) {
         continue;
       }
@@ -211,13 +219,7 @@ function parsePdb(text: string): StructureFacts {
       }
       atomCount += 1;
       if (record === "ATOM  ") {
-        const occupancy = Number.parseFloat(line.slice(54, 60).trim());
-        residueTally.add(
-          chain,
-          `${chain}|${line.slice(22, 26).trim()}|${line.slice(26, 27).trim()}`,
-          line.slice(16, 17).trim(),
-          Number.isFinite(occupancy) ? occupancy : 1,
-        );
+        residueTally.add(chain, `${chain}|${line.slice(22, 26).trim()}|${line.slice(26, 27).trim()}`);
       }
       continue;
     }
@@ -294,7 +296,11 @@ function parsePdb(text: string): StructureFacts {
     instanceFacts.chainsUndeclared = chains.chainsUndeclared(instanceFacts.instance);
   }
   polymer.endModel();
+  frames.end();
   residueTally.altlocFraction = polymer.overflow ? null : conformers.altlocFraction();
+  // A head of the file holds only its first frames: an ENDMDL record in it says nothing of how many
+  // models follow.
+  residueTally.memberCount = polymer.overflow || truncated ? null : conformers.memberCount(frames.count);
   applyCounts(facts, atomCount, residueTally, instances, chains.metalcLinks(isMetalIon), annotations);
   return facts;
 }
@@ -363,7 +369,7 @@ function readNumber(
 
 /* --------------------------------------------------------------- mmCIF -- */
 
-function parseMmcif(fileText: string): StructureFacts {
+function parseMmcif(fileText: string, truncated: boolean): StructureFacts {
   // lib/cif stops at the second data block; so does the preview.
   const text = firstDataBlock(fileText);
   const facts: StructureFacts = {
@@ -416,21 +422,17 @@ function parseMmcif(fileText: string): StructureFacts {
   const residueTally = new ResidueTally();
   const compounds = new CompoundTally();
   const conformers = new ConformerTally();
+  let frames = 0;
   if (atomSite) {
     const polymer = new MmcifPolymerReader(atomSite, conformers);
     // Only the first model counts, as in lib/cif.
     let firstModel: string | null | undefined;
-    let lastModel: string | null | undefined;
 
     for (const row of atomSite.rows) {
       polymer.add(row);
       const model = loopValue(atomSite, row, "pdbx_pdb_model_num");
       if (firstModel === undefined) {
         firstModel = model;
-      }
-      if (lastModel === undefined || model !== lastModel) {
-        lastModel = model;
-        residueTally.modelCount += 1;
       }
       const laterModel = model !== firstModel;
       const group = (loopValue(atomSite, row, "group_pdb") ?? "ATOM").toUpperCase();
@@ -476,14 +478,9 @@ function parseMmcif(fileText: string): StructureFacts {
         loopValue(atomSite, row, "auth_seq_id") ??
         loopValue(atomSite, row, "label_seq_id") ??
         "";
-      const occupancy = Number.parseFloat(loopValue(atomSite, row, "occupancy") ?? "");
-      residueTally.add(
-        chain,
-        `${chain}|${seq}|${loopValue(atomSite, row, "pdbx_pdb_ins_code") ?? ""}`,
-        loopValue(atomSite, row, "label_alt_id") ?? "",
-        Number.isFinite(occupancy) ? occupancy : 1,
-      );
+      residueTally.add(chain, `${chain}|${seq}|${loopValue(atomSite, row, "pdbx_pdb_ins_code") ?? ""}`);
     }
+    frames = polymer.frames;
   }
   // The compounds are sorted even without coordinates, as in lib/cif: they
   // come from _pdbx_entity_nonpoly, and the annotations add glycans and
@@ -502,6 +499,8 @@ function parseMmcif(fileText: string): StructureFacts {
   // As lib/cif's mmCIF extraction: counted polymer residues give altloc_fraction, ATOM records or
   // not (a polymer written only as HETATM); with modeled residues and none counted, it is 0.
   residueTally.altlocFraction = conformers.altlocFraction() ?? (residueTally.residues.size > 0 ? 0 : null);
+  // As lib/cif's mmCIF fields: member_count only with modeled residues, never from a cut read.
+  residueTally.memberCount = truncated || residueTally.residues.size === 0 ? null : conformers.memberCount(frames);
   applyCounts(facts, atomCount, residueTally, instances, readMetalcLinks(text), annotations);
   facts.glycans = annotations.glycans;
 
@@ -569,38 +568,16 @@ class ResidueTally {
   /** The file's altloc_fraction from the conformer counts (`conformers.ts`); null when it is not
    *  reported. */
   altlocFraction: number | null = null;
-  /** How many coordinate models the file lists. */
-  modelCount = 0;
+  /** The file's member_count (`ConformerTally.memberCount`); null when it is not reported. */
+  memberCount: number | null = null;
   readonly residues = new Set<string>();
   readonly chains = new Set<string>();
-  private readonly positions = new Map<string, Map<string, number>>();
 
-  add(chain: string, residue: string, altID: string, occupancy: number): void {
+  add(chain: string, residue: string): void {
     this.residues.add(residue);
     if (chain) {
       this.chains.add(chain);
     }
-    if (altID) {
-      const byAltID = this.positions.get(residue) ?? new Map<string, number>();
-      byAltID.set(altID, Math.max(byAltID.get(altID) ?? 0, occupancy));
-      this.positions.set(residue, byAltID);
-    }
-  }
-
-  /** How many whole-model states the coordinates hold, null when fewer than
-   *  two: the models when there are several, otherwise the altloc letters on
-   *  every polymer residue, as lib/cif counts them. */
-  memberCount(): number | null {
-    if (this.modelCount > 1) {
-      return this.modelCount;
-    }
-    const [first, ...others] = [...this.residues].map(
-      (residue) => this.positions.get(residue) ?? new Map<string, number>(),
-    );
-    const shared = first
-      ? [...first.keys()].filter((letter) => others.every((letters) => letters.has(letter)))
-      : [];
-    return shared.length >= 2 ? shared.length : null;
   }
 }
 
@@ -625,9 +602,8 @@ function applyCounts(
   if (residueTally.altlocFraction !== null) {
     facts.metadata.altloc_fraction = residueTally.altlocFraction;
   }
-  const memberCount = residueTally.memberCount();
-  if (memberCount !== null) {
-    facts.metadata.member_count = memberCount;
+  if (residueTally.memberCount !== null) {
+    facts.metadata.member_count = residueTally.memberCount;
   }
   const sorted = sortCompounds(instances, metalcLinks, annotations);
   if (sorted.ligands.length > 0) {

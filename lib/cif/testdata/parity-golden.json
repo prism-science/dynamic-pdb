@@ -708,6 +708,7 @@
     "modeled_residues": 3,
     "unique_protein_chains": 1,
     "altloc_fraction": 1,
+    "member_count": 6,
     "compounds": [],
     "header": {
       "entry_id": "44PS",
@@ -741,6 +742,7 @@
     "modeled_residues": 4,
     "unique_protein_chains": 1,
     "altloc_fraction": 0,
+    "member_count": 2,
     "compounds": []
   },
   "conformers/qfit_3sjm_dna.cif": {
@@ -880,6 +882,7 @@
     "modeled_residues": 2,
     "unique_protein_chains": 1,
     "altloc_fraction": 0,
+    "member_count": 2,
     "compounds": [
       {
         "list": "cofactors",
@@ -1332,6 +1335,7 @@
     "modeled_residues": 2,
     "unique_protein_chains": 1,
     "altloc_fraction": 0,
+    "member_count": 2,
     "compounds": [
       {
         "list": "ligands",

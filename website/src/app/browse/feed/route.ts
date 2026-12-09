@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { ApiRequestError, listEntriesPage } from "@/lib/api/entries";
 import { getAuthSession } from "@/lib/auth/session";
+import { readIncludeObsolete } from "@/lib/model-search";
 
 const defaultLimit = 50;
 const maxLimit = 100;
@@ -30,11 +31,12 @@ export async function GET(request: Request) {
     maxLimit,
   );
   const cursor = url.searchParams.get("cursor") || undefined;
+  const includeObsolete = readIncludeObsolete(url.searchParams);
 
   const session = await getAuthSession();
 
   try {
-    const page = await listEntriesPage(session?.token, { query, limit, cursor });
+    const page = await listEntriesPage(session?.token, { query, limit, cursor, includeObsolete });
     return NextResponse.json({ items: page.items, nextCursor: page.nextCursor });
   } catch (error) {
     // An empty last page reads as the end of the list, which is the right thing

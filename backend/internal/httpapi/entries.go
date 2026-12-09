@@ -1355,9 +1355,19 @@ func (s *Server) ListSimilarEntries(
 		return
 	}
 	entries, hasNextPage := trimToPage(entries, page)
+	statuses := make([]*domainmodels.EntryArchiveStatus, 0, len(entries))
+	for _, entry := range entries {
+		statuses = append(statuses, entry.Entry.Metadata.ArchiveStatus)
+	}
+	registryEntries, err := s.registryEntriesOfSuccessors(r.Context(), statuses)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "read successors of similar entries failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list similar entries")
+		return
+	}
 	data := make([]SimilarEntryData, 0, len(entries))
 	for _, entry := range entries {
-		info, err := entryInfoAttributesFromRevision(entry.Entry)
+		info, err := entryInfoAttributesFromRevision(entry.Entry, registryEntries)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "build similar entry response failed", "err", err)
 			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list similar entries")
@@ -1902,17 +1912,28 @@ func (s *Server) modelAttributesFromRevisions(
 	return items, nil
 }
 
-func entryInfoAttributesFromRevision(revision domainmodels.EntryRevision) (EntryInfoAttributes, error) {
+// entryInfoAttributesFromRevision builds an entry's info from one of its revisions.
+// registryEntries maps upper-case PDB IDs to the registry entries that hold them, as
+// registryEntriesOfSuccessors returns it, so the archive status can name each successor's entry.
+func entryInfoAttributesFromRevision(
+	revision domainmodels.EntryRevision,
+	registryEntries map[string]string,
+) (EntryInfoAttributes, error) {
 	properties, err := entryPropertiesFromModel(revision.Metadata)
 	if err != nil {
 		return EntryInfoAttributes{}, fmt.Errorf("build entry fields response: %w", err)
+	}
+	archiveStatus, err := entryArchiveStatusFromModel(revision.Metadata.ArchiveStatus, registryEntries)
+	if err != nil {
+		return EntryInfoAttributes{}, fmt.Errorf("build entry archive status response: %w", err)
 	}
 	return EntryInfoAttributes{Id: revision.EntryID, CreatedBy: revision.CreatedBy, Title: revision.Title,
 		ThumbnailImageUrl: revision.ThumbnailImageURL, RevisionNumber: revision.RevisionNumber, ExternalRefs: properties.ExternalRefs,
 		Details: properties.Details, Resolution: properties.Resolution, Method: properties.Method,
 		SpaceGroup: properties.SpaceGroup, Crystallography: properties.Crystallography,
 		Ligands: properties.Ligands, Cofactors: properties.Cofactors, RelatedDatasets: properties.RelatedDatasets,
-		PublishedAt: revision.PublishedAt, CreatedAt: revision.CreatedAt, UpdatedAt: revision.UpdatedAt}, nil
+		ArchiveStatus: archiveStatus,
+		PublishedAt:   revision.PublishedAt, CreatedAt: revision.CreatedAt, UpdatedAt: revision.UpdatedAt}, nil
 }
 
 func modelAttributesFromRevision(revision domainmodels.ModelRevision, metrics []domainmodels.Metric) (ModelAttributes, error) {
@@ -2185,7 +2206,21 @@ func entryFiltersFromParams(params ListEntriesParams) (db.EntryRevisionFilters, 
 	if params.PdbId != nil {
 		filters.EntryOrModelPDBIDs = boundedSearchFilterValues(*params.PdbId)
 	}
+	if !includesObsolete(params.IncludeObsolete) {
+		// A pdb_id value or the whole query names an entry by PDB ID, so the list keeps it.
+		named := slices.Clone(filters.EntryOrModelPDBIDs)
+		if filters.Query != "" {
+			named = append(named, filters.Query)
+		}
+		filters.ExcludeRemovedEntries = &db.RemovedEntryExclusion{NamedPDBIDs: named}
+	}
 	return filters, page, nil
+}
+
+// includesObsolete reads include_obsolete of the entry and model lists: only true brings back
+// the entries the PDB removed from its archive.
+func includesObsolete(value *bool) bool {
+	return value != nil && *value
 }
 
 func modelFiltersFromParams(params ListModelsAcrossEntriesParams) (db.ModelRevisionFilters, listPage, error) {
@@ -2252,11 +2287,32 @@ func (s *Server) entryArchiveStatus(
 	ctx context.Context,
 	status *domainmodels.EntryArchiveStatus,
 ) (*EntryArchiveStatus, error) {
-	if status == nil || len(status.SupersededBy) == 0 {
-		return entryArchiveStatusFromModel(status, nil)
+	registryEntries, err := s.registryEntriesOfSuccessors(ctx, []*domainmodels.EntryArchiveStatus{status})
+	if err != nil {
+		return nil, fmt.Errorf("read successors of entry: %w", err)
+	}
+	return entryArchiveStatusFromModel(status, registryEntries)
+}
+
+// registryEntriesOfSuccessors maps the upper-case PDB ID of every successor the archive statuses
+// name to the active registry entry that holds it. It reads the registry once for all of them,
+// and not at all when no status names a successor (nil statuses are entries the archive still
+// serves).
+func (s *Server) registryEntriesOfSuccessors(
+	ctx context.Context,
+	statuses []*domainmodels.EntryArchiveStatus,
+) (map[string]string, error) {
+	var successorPDBIDs []string
+	for _, status := range statuses {
+		if status != nil {
+			successorPDBIDs = append(successorPDBIDs, status.SupersededBy...)
+		}
+	}
+	if len(successorPDBIDs) == 0 {
+		return nil, nil
 	}
 	successors, err := s.database.Entries.List(ctx, db.EntryRevisionFilters{
-		PDBIDs:     status.SupersededBy,
+		PDBIDs:     successorPDBIDs,
 		State:      new(domainmodels.RevisionStateActive),
 		EntryState: new(domainmodels.EntryStateActive),
 	})
@@ -2268,7 +2324,17 @@ func (s *Server) entryArchiveStatus(
 		pdbID := strings.ToUpper(strings.TrimSpace(successor.Metadata.ExternalRefs[domainmodels.EntrySourcePDB]))
 		registryEntries[pdbID] = successor.EntryID
 	}
-	return entryArchiveStatusFromModel(status, registryEntries)
+	return registryEntries, nil
+}
+
+// archiveStatusesOf returns the archive status of each revision, nil where the archive still
+// serves the entry.
+func archiveStatusesOf(revisions []domainmodels.EntryRevision) []*domainmodels.EntryArchiveStatus {
+	statuses := make([]*domainmodels.EntryArchiveStatus, 0, len(revisions))
+	for _, revision := range revisions {
+		statuses = append(statuses, revision.Metadata.ArchiveStatus)
+	}
+	return statuses
 }
 
 // entryArchiveStatusFromModel converts an entry's archive status. registryEntries maps upper-case
@@ -2284,6 +2350,12 @@ func entryArchiveStatusFromModel(
 	switch status.State {
 	case domainmodels.EntryArchiveStateObsolete:
 		state = EntryArchiveStatusStateObsolete
+	case domainmodels.EntryArchiveStateWithdrawn:
+		state = EntryArchiveStatusStateWithdrawn
+	case domainmodels.EntryArchiveStateRemoved:
+		state = EntryArchiveStatusStateRemoved
+	case domainmodels.EntryArchiveStateTransferred:
+		state = EntryArchiveStatusStateTransferred
 	default:
 		return nil, fmt.Errorf("unknown entry archive state: %s", status.State)
 	}

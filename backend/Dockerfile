@@ -24,6 +24,8 @@ RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /model-compo
 RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /coordinate-index-job ./cmd/coordinate-index-job
 RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /archive-worker ./cmd/archive-worker
 RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /altloc-recompute ./cmd/altloc-recompute
+RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /archive-import-job ./cmd/archive-import-job
+RUN CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags='-s -w' -o /metric-software-fill ./cmd/metric-software-fill
 
 FROM ${GCR_REGISTRY}/distroless/static-debian13:nonroot
 WORKDIR /app
@@ -34,6 +36,8 @@ COPY --from=builder /model-compounds-job /app/model-compounds-job
 COPY --from=builder /coordinate-index-job /app/coordinate-index-job
 COPY --from=builder /archive-worker /app/archive-worker
 COPY --from=builder /altloc-recompute /app/altloc-recompute
+COPY --from=builder /archive-import-job /app/archive-import-job
+COPY --from=builder /metric-software-fill /app/metric-software-fill
 COPY --from=builder /src/backend/config /app/config
 EXPOSE 8080
 USER nonroot:nonroot
