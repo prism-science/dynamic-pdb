@@ -105,6 +105,7 @@ export type ResidueData = Schemas["ResidueData"];
 
 /** How each field of a model's residue_data was obtained, and how it was computed. */
 export type ResidueDataSources = Schemas["ResidueDataSources"];
+export type ResidueValueSource = Schemas["ResidueValueSource"];
 
 /** One distinct polymer chain of the deposited structure, as RCSB defines it:
  *  chains with the same sequence share an entity. */

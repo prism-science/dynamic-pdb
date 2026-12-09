@@ -18,7 +18,7 @@ type Producer string
 
 const (
 	// ProducerCoordinateRead: the coordinate-index job's read of the model file
-	// (cif.ReadCoordinateIndex), with b_iso, occupancy and conformer_count.
+	// (cif.ReadCoordinateIndex), with b_iso, occupancy, conformer_count and rmsf.
 	ProducerCoordinateRead Producer = "coordinate_read"
 )
 
@@ -67,10 +67,12 @@ type Row struct {
 	InsCode    string
 	AltID      string
 	Key        Key
-	// The value columns; nil when the row has no value.
+	// The value columns; nil when the row has no value. RMSF is the residue's RMSF in Å across the
+	// file's ensemble members, on whole-residue rows only (cif.ResidueRow.RMSF).
 	BIso           *float64
 	Occupancy      *float64
 	ConformerCount *int
+	RMSF           *float64
 }
 
 // IsWholeResidue reports whether the row is a residue's whole-residue row.
@@ -125,6 +127,7 @@ const (
 	columnBIso           = "b_iso"
 	columnOccupancy      = "occupancy"
 	columnConformerCount = "conformer_count"
+	columnRMSF           = "rmsf"
 )
 
 // columnType is how a column's values are stored.

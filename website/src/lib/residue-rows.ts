@@ -58,8 +58,16 @@ function isConformerRow(row: ResidueData): boolean {
   return row.label_alt_id !== undefined && row.label_alt_id !== "";
 }
 
-/** A residue's chain, number and type: what its whole-residue row and its
- *  conformer rows share. */
+/** A residue's chain, number, type and author number with its insertion code:
+ *  what its whole-residue row and its conformer rows share. The author number
+ *  keeps apart two residues the sequence panel draws at one position (52 and
+ *  52A, sequence-tracks.ts residueDataOnSequence). */
 function residueIdentity(row: ResidueData): string {
-  return [row.label_asym_id, row.label_seq_id, row.label_comp_id ?? ""].join("\u0000");
+  return [
+    row.label_asym_id,
+    row.label_seq_id,
+    row.label_comp_id ?? "",
+    row.auth_seq_id ?? "",
+    row.pdbx_pdb_ins_code ?? "",
+  ].join("\u0000");
 }

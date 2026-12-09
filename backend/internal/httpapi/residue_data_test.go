@@ -167,7 +167,7 @@ func Test_should_return_the_file_rows_with_their_key_and_a_computed_source_per_f
 	set := coordinateReadSet()
 
 	// when
-	data, err := fileResidueData(set, nil, false)
+	data, err := fileResidueData(set, nil, fileResidueFields{})
 
 	// then: every row, whole-residue rows first, with its numbering key.
 	require.NoError(t, err)
@@ -246,7 +246,7 @@ func Test_should_return_whole_residue_rows_only_without_occupancy_or_conformer_c
 	set.Parameters["pooling"] = "pooled over 2 members, equal weights"
 
 	// when
-	data, err := fileResidueData(set, nil, isEnsembleModel(byType))
+	data, err := fileResidueData(set, nil, fileResidueFields{ensemble: isEnsembleModel(byType)})
 
 	// then: letters of an Ensemble are not conformers, so no conformer rows and no count; no
 	// occupancy either, though the read gave the residues without letters one; b_iso defined for
@@ -284,7 +284,7 @@ func Test_should_fail_when_a_run_states_a_definition_it_does_not_know(t *testing
 			fields["b_iso"] = map[string]any{"definitions": definitions}
 
 			// when
-			_, err := fileResidueData(set, nil, false)
+			_, err := fileResidueData(set, nil, fileResidueFields{})
 
 			// then
 			require.ErrorContains(t, err, "definitions of b_iso")
@@ -313,7 +313,7 @@ func Test_should_take_a_uniprot_position_from_the_deposited_rows_when_they_have_
 	}
 
 	// when
-	data, err := fileResidueData(set, deposited, false)
+	data, err := fileResidueData(set, deposited, fileResidueFields{})
 
 	// then: every row of a matched residue gets its position.
 	require.NoError(t, err)
@@ -340,7 +340,7 @@ func Test_should_read_no_value_marks_as_no_insertion_code_when_residues_are_matc
 	}}
 
 	// when
-	data, err := fileResidueData(set, deposited, false)
+	data, err := fileResidueData(set, deposited, fileResidueFields{})
 
 	// then: an rcsb source, as for revisions imported before sources were recorded.
 	require.NoError(t, err)
@@ -354,8 +354,101 @@ func Test_should_fail_when_a_stored_row_has_a_key_it_does_not_know(t *testing.T)
 	set.Rows[0].Key = "guessed"
 
 	// when
-	_, err := fileResidueData(set, nil, false)
+	_, err := fileResidueData(set, nil, fileResidueFields{})
 
 	// then
 	require.ErrorContains(t, err, `unknown residue key "guessed"`)
+}
+
+// rmsfReadSet is coordinateReadSet with the rmsf of an ensemble file: on the whole-residue rows, with
+// the rmsf rule in the run's parameters, and what the file's rows pool. One conformer row carries a
+// value too, which no read writes, to show the API never returns rmsf on a conformer row.
+func rmsfReadSet() domainmodels.ResidueValueSet {
+	set := coordinateReadSet()
+	set.Parameters["fields"].(map[string]any)["rmsf"] = map[string]any{
+		"rules_version": "1.0.0", "members_from": "model_frames", "member_count": 20,
+		"atom_selection": "heavy atoms", "aggregation": "mean over the residue's atoms", "superposition": "none",
+		"pooling": "pooled over 20 members, equal weights",
+	}
+	set.Parameters["members"] = 20
+	set.Parameters["pooling"] = "pooled over 20 members, equal weights"
+	set.Rows[0].RMSF = ptr(0.48)
+	set.Rows[1].RMSF = ptr(0.9)
+	set.Rows[3].RMSF = ptr(0.36)
+	return set
+}
+
+func Test_should_return_rmsf_on_whole_residue_rows_with_a_source_naming_its_rule_when_rmsf_is_shown(t *testing.T) {
+	// given
+	set := rmsfReadSet()
+
+	// when
+	data, err := fileResidueData(set, nil, fileResidueFields{ensemble: true, rmsf: true})
+
+	// then: the stored value on each whole-residue row that has one; an Ensemble's conformer rows,
+	// the one with a value among them, are left out.
+	require.NoError(t, err)
+	values := []*float64{}
+	for _, row := range data.rows {
+		assert.Nil(t, row.LabelAltId)
+		values = append(values, row.Rmsf)
+	}
+	assert.Equal(t, []*float64{ptr(0.48), ptr(0.36), nil}, values)
+
+	// and the source is the read, with the rmsf rule and its own version.
+	require.NotNil(t, data.sources.Rmsf)
+	assert.Equal(t, ResidueValueSourceSourceComputed, data.sources.Rmsf.Source)
+	assert.Equal(t, ptr("1.0.0"), data.sources.Rmsf.SoftwareVersion)
+	assert.Equal(t, ptr(set.RunID), data.sources.Rmsf.RunId)
+	assert.Equal(t, ptr(set.ArtifactID), data.sources.Rmsf.ArtifactId)
+	assert.Equal(t, map[string]any{
+		"rules_version": "1.0.0", "members_from": "model_frames", "member_count": 20,
+		"atom_selection": "heavy atoms", "aggregation": "mean over the residue's atoms", "superposition": "none",
+		"rows": map[string]any{"model_frames": "whole-residue rows only"}, "file_residue_key": "mixed", "residue_mapping": "mapped",
+		"residue_mapping_file": "6f1c1b4e-0d5a-4c39-9a8e-2b7f0c3d4e5a",
+		"members":              20, "pooling": "pooled over 20 members, equal weights",
+	}, *data.sources.Rmsf.Parameters)
+	assert.Nil(t, data.sources.ConformerCount, "an Ensemble has no conformer_count")
+}
+
+func Test_should_return_no_rmsf_and_no_rmsf_source_when_rmsf_is_not_shown(t *testing.T) {
+	// given: a set whose rows carry rmsf.
+	set := rmsfReadSet()
+
+	// when
+	data, err := fileResidueData(set, nil, fileResidueFields{})
+
+	// then
+	require.NoError(t, err)
+	for _, row := range data.rows {
+		assert.Nil(t, row.Rmsf)
+	}
+	assert.Nil(t, data.sources.Rmsf)
+	assert.NotNil(t, data.sources.ConformerCount)
+}
+
+func Test_should_not_show_rmsf_when_the_revision_is_not_an_ensemble(t *testing.T) {
+	// given: the server has no database, so a revision that needed the entry's method would panic.
+	// An Ensemble is what isEnsembleModel says: model_type Ensemble, or member_count, which
+	// validation allows on no other model type (validation.memberCount).
+	server := &Server{}
+	multiconformer := domainmodels.StructureModelTypeMulticonformer
+	deposited := domainmodels.StructureModelTypeDeposited
+	cases := map[string]domainmodels.ModelMetadata{
+		"Multiconformer":               {ModelType: &multiconformer},
+		"Deposited":                    {ModelType: &deposited},
+		"no model type and no members": {},
+	}
+	for name, metadata := range cases {
+		t.Run(name, func(t *testing.T) {
+			revision := domainmodels.ModelRevision{Metadata: metadata}
+
+			// when
+			shown, err := server.residueRMSFShown(context.Background(), revision)
+
+			// then
+			require.NoError(t, err)
+			assert.False(t, shown)
+		})
+	}
 }

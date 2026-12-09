@@ -1016,7 +1016,7 @@ writes; a wrong count is corrected by a curator's revision.
 Each read of a file in our bucket can also store the file's residue rows (`ReadCoordinateIndex`,
 `ResidueRows`; schema v0.4.0, "Residue rows"): per residue a whole-residue row, and for a split
 residue one row per alternate location letter on its heavy atoms, with `b_iso`, `occupancy` and,
-on whole-residue rows, `conformer_count`. They are what `GET` of a model revision returns as
+on whole-residue rows, `conformer_count` and `rmsf`. They are what `GET` of a model revision returns as
 `residue_data` when the revision has no rows of its own, with `residue_data_sources` saying how
 each field was obtained.
 
@@ -1038,6 +1038,11 @@ each field was obtained.
   run records `members` (the file's member count, the number `member_count` stores) and `pooling`.
   The API also leaves out conformer rows, `occupancy` and `conformer_count` for a model typed
   Ensemble or with `member_count`.
+- A file with two or more ensemble members (model frames, or the altloc letters on every polymer
+  residue) gets `rmsf` on its whole-residue rows (`docs/cif-extraction.md`, "Residue RMSF"), the
+  rule and the members in the run's `fields.rmsf`. The API returns it only for an Ensemble (typed
+  Ensemble or with `member_count`) of an entry whose method is X-ray crystallography. A file whose
+  first member has more than 400,000 heavy atoms gets none, with a warning.
 - Member reports (`coordinate_index.residue_member_reports`, needs `residue_rows`): each read of a
   file with several model frames also writes each member's `OWAB` and `average_occupancy` per
   residue, computed as wwPDB's validation report computes them, as a gzip CSV (`docs/cif-extraction.md`, "Member report") at

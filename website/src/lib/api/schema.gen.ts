@@ -2052,7 +2052,10 @@ export interface components {
             /** Format: double */
             occupancy?: number;
             conformer_count?: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Whole-residue row only. The residue's positional spread across the members of an ensemble, in Å: per heavy atom, the root-mean-square deviation from its mean position over the members holding it, with no superposition; then the unweighted mean over the residue's atoms. Rows Dynamic PDB derives from a model file carry it only for Ensembles (model_type Ensemble, or member_count set) of X-ray crystallography entries; residue_data_sources.rmsf names the members and the rule.
+             */
             rmsf?: number;
         };
         /** @description How the values of each residue_data field were obtained, keyed by field. One source per field for the whole revision: a field never mixes sources. A field without a key has no stated source. Returned beside residue_data by the model detail and model revision endpoints, never inside metadata. Read-only. Omitted, and residue_data limited to the revision's own rows, until the environment turns residue data sources on (residue_data.sources_enabled). */

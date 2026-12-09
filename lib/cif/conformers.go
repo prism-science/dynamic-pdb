@@ -458,11 +458,23 @@ func (a *conformerAccumulator) counts(multipleModelFrames bool, mapping *Residue
 // residues left unmapped because their label residue is another residue of the file, lettersDropped
 // the letters left out when two rows of one residue merged. mappedLabels holds the label numbering
 // of each residue (by its key in residues) that took it from the mapping, merged ones included.
+// readKeys holds, for each such residue, the keys the read kept its parts under: its author key, and
+// the file's label key first when the two merged (readKeysOf).
 type mappedResidues struct {
 	residues                        map[string]*conformerResidue
 	mappedLabels                    map[string]labelResidue
+	readKeys                        map[string][]string
 	labelKeyed, mapped, authorKeyed int
 	conflicts, lettersDropped       int
+}
+
+// readKeysOf is the keys the read kept a residue's parts under, by its key in residues: the residue's
+// own key unless a mapping renumbered it.
+func (m mappedResidues) readKeysOf(key string) []string {
+	if keys, renumbered := m.readKeys[key]; renumbered {
+		return keys
+	}
+	return []string{key}
 }
 
 // residuesMapped gives the residues keyed by author numbering the label numbering the mapping knows.
@@ -471,7 +483,7 @@ type mappedResidues struct {
 // author key (a conflict). Author residues are taken in key order, so the result does not depend on
 // map order.
 func (a *conformerAccumulator) residuesMapped(mapping *ResidueMapping) mappedResidues {
-	result := mappedResidues{residues: a.residues, mappedLabels: map[string]labelResidue{}}
+	result := mappedResidues{residues: a.residues, mappedLabels: map[string]labelResidue{}, readKeys: map[string][]string{}}
 	for _, residue := range a.residues {
 		if residue.author == nil {
 			result.labelKeyed++
@@ -507,11 +519,13 @@ func (a *conformerAccumulator) residuesMapped(mapping *ResidueMapping) mappedRes
 		case !seen:
 			result.residues[labelKey] = residue
 			result.mappedLabels[labelKey] = label
+			result.readKeys[labelKey] = []string{key}
 			result.mapped++
 		case existing.author == nil && existing.authorOfLabel != "" && existing.authorOfLabel == residue.author.identity():
 			merged, dropped := mergeConformerLetters(existing, residue)
 			result.residues[labelKey] = merged
 			result.mappedLabels[labelKey] = label
+			result.readKeys[labelKey] = []string{labelKey, key}
 			result.lettersDropped += dropped
 			result.mapped++
 		default:

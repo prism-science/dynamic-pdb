@@ -237,6 +237,51 @@ func Test_should_store_the_rows_under_a_run_naming_the_parser_and_the_rules_when
 	assert.Equal(t, cif.ResidueRowMethods(), write.Parameters["fields"])
 }
 
+func Test_should_store_the_rmsf_with_its_members_when_the_file_is_an_ensemble(t *testing.T) {
+	// given: the whole-residue row of a file of 67 model frames, with its RMSF.
+	members := cif.Members{Count: 67, Source: cif.MembersFromModelFrames}
+	stored := StoredResidueRows{
+		Rows: cif.ResidueRows{
+			Rows: []cif.ResidueRow{{
+				LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "LYS", Key: cif.ResidueKeyMapped,
+				BIso: ptr(12.5), Occupancy: ptr(1.0), RMSF: ptr(0.4826),
+			}},
+			Residues: 1, RMSFMembers: &members,
+		},
+		Key: cif.ResidueKeyMapped,
+	}
+
+	// when
+	write, err := residueValueSetWrite(stored)
+
+	// then: the row keeps its rmsf; the run records the rule with the members, which the API returns
+	// as the parameters of the rmsf source.
+	require.NoError(t, err)
+	require.Len(t, write.Rows, 1)
+	assert.Equal(t, ptr(0.4826), write.Rows[0].RMSF)
+	fields, ok := write.Parameters["fields"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, cif.ResidueRMSFMethod(members), fields["rmsf"])
+	for name, rule := range cif.ResidueRowMethods() {
+		assert.Equal(t, rule, fields[name], name)
+	}
+}
+
+func Test_should_record_no_rmsf_rule_when_the_rows_have_no_rmsf(t *testing.T) {
+	// given: the rows of a file that is not an ensemble, so no row has an rmsf.
+	rows := StoredResidueRows{Rows: cif.ResidueRows{Rows: []cif.ResidueRow{{
+		LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "LYS", Key: cif.ResidueKeyLabel, BIso: ptr(12.5),
+	}}, Residues: 1}}
+
+	// when
+	write, err := residueValueSetWrite(rows)
+
+	// then
+	require.NoError(t, err)
+	assert.NotContains(t, write.Parameters["fields"], "rmsf")
+	assert.Nil(t, write.Rows[0].RMSF)
+}
+
 func Test_should_refuse_a_row_when_it_has_no_label_numbering(t *testing.T) {
 	// given: the file keys that never reach a row, and one no file has.
 	keys := []cif.ResidueKey{cif.ResidueKeyAuthor, cif.ResidueKeyMixed, "sequence"}

@@ -207,15 +207,17 @@ export const SEQUENCE_TRACK_HINTS: Record<string, HintNote> = {
       ["source", "As the catalogue stores it for this model. Not computed on this page."],
     ],
   },
-  // lib/structure-tracks.ts: per-atom positional spread across MODEL frames, no superposition.
+  // lib/structure-tracks.ts: per-atom positional spread across MODEL frames, no superposition; the
+  // stored value (lib/cif rmsf.go) also takes an ensemble of altloc letters.
   rmsf: {
     title: "RMSF",
     is: "Root-mean-square fluctuation across the members of the ensemble.",
     rows: [
       ["unit", "Å."],
-      ["what", "The spread of each heavy atom's position over the MODEL frames, averaged over the residue."],
+      ["what", "The spread of each heavy atom's position over the ensemble's members, averaged over the residue."],
+      ["members", "Computed on this page: the MODEL frames. Stored by the catalogue: the MODEL frames, or the alternate locations every residue carries."],
       ["frames", "Used as written, without superposing them."],
-      ["stored", "The catalogue's value is shown where it has one."],
+      ["stored", "Where the catalogue has values for the chain, they are shown, and a residue it has none for shows none."],
     ],
   },
   // lib/structure-tracks.ts unobservedSpans.

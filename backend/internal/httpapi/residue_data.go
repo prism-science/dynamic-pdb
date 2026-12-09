@@ -62,7 +62,48 @@ func (s *Server) residueDataForRevision(ctx context.Context, revision domainmode
 	if err != nil {
 		return revisionResidueData{}, fmt.Errorf("get the residue data of the entry's Deposited model: %w", err)
 	}
-	return fileResidueData(*set, deposited, isEnsembleModel(revision.Metadata))
+	rmsf, err := s.residueRMSFShown(ctx, revision)
+	if err != nil {
+		return revisionResidueData{}, fmt.Errorf("decide whether the revision shows rmsf: %w", err)
+	}
+	return fileResidueData(*set, deposited, fileResidueFields{
+		ensemble: isEnsembleModel(revision.Metadata),
+		rmsf:     rmsf,
+	})
+}
+
+// fileResidueFields says which of the rows and values a model file's read carries a revision
+// returns.
+type fileResidueFields struct {
+	// ensemble is true for an Ensemble (isEnsembleModel): its whole-residue rows only, without
+	// occupancy or conformer_count, as the schema says.
+	ensemble bool
+	// rmsf is true only where residueRMSFShown says so.
+	rmsf bool
+}
+
+// residueRMSFShown says whether a revision returns the rmsf its file's rows carry: only an Ensemble
+// (isEnsembleModel: by model_type or member_count), of an entry whose method is X-ray
+// crystallography. The schema defines rmsf as the
+// positional spread of an ensemble's members, so a Multiconformer model's conformers never give one,
+// even when every residue carries the same letters. The rule superposes nothing, which holds for
+// ensemble refinement against crystal data (every member in the crystal's frame) and not for bundles
+// of other methods.
+func (s *Server) residueRMSFShown(ctx context.Context, revision domainmodels.ModelRevision) (bool, error) {
+	if !isEnsembleModel(revision.Metadata) {
+		return false, nil
+	}
+	// The entry is what its active revision says; its edits pending, under review or rejected
+	// never decide. An entry not published, or deleted, has no method to go by.
+	entry, err := s.activeEntryRevision(ctx, revision.EntryID)
+	if errors.Is(err, db.ErrEntryRevisionNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get the entry's method: %w", err)
+	}
+	method := entry.Metadata.Method
+	return method != nil && *method == domainmodels.StructureMethodXRayCrystallography, nil
 }
 
 // ownResidueData is the residue data a revision holds itself. Every field takes the source recorded
@@ -108,20 +149,21 @@ func ownResidueData(residues []domainmodels.ResidueData, fieldSources domainmode
 	return revisionResidueData{rows: rows, sources: sourcesOrNil(sources)}, nil
 }
 
-// fileResidueData is the residue data Dynamic PDB read from a revision's model file. An Ensemble (by
-// model_type or member_count) gets its whole-residue rows only, without occupancy or
-// conformer_count, as the schema says: its letters, if any, are members, not conformers, and a file
-// with one model frame still gives a residue without letters an occupancy. uniprot_position comes
-// from the entry's Deposited model rows (see withUniProtPositions). Each computed field states its
-// definition for the row kinds that have values, as the read's run recorded it.
+// fileResidueData is the residue data Dynamic PDB read from a revision's model file. An Ensemble
+// (fields.ensemble) gets its whole-residue rows only, without occupancy or conformer_count, as the
+// schema says: its letters, if any, are members, not conformers, and a file with one model frame
+// still gives a residue without letters an occupancy. rmsf is returned where fields.rmsf says so.
+// uniprot_position comes from the entry's Deposited model rows (see withUniProtPositions). Each
+// computed field states its definition for the row kinds that have values, as the read's run
+// recorded it.
 func fileResidueData(
 	set domainmodels.ResidueValueSet,
 	deposited *domainmodels.DepositedResidueRows,
-	ensemble bool,
+	fields fileResidueFields,
 ) (revisionResidueData, error) {
 	rows := make([]ResidueData, 0, len(set.Rows))
 	for _, row := range set.Rows {
-		if ensemble && row.AltID != "" {
+		if fields.ensemble && row.AltID != "" {
 			continue
 		}
 		key, err := residueKeyFromModel(row.Key)
@@ -139,9 +181,12 @@ func fileResidueData(
 			ResidueKey:     &key,
 			BIso:           row.BIso,
 		}
-		if !ensemble {
+		if !fields.ensemble {
 			item.Occupancy = row.Occupancy
 			item.ConformerCount = row.ConformerCount
+		}
+		if fields.rmsf && row.IsWholeResidue() {
+			item.Rmsf = row.RMSF
 		}
 		rows = append(rows, item)
 	}
@@ -178,12 +223,18 @@ func fileResidueData(
 	if err != nil {
 		return revisionResidueData{}, err
 	}
-	conformerCount, err := computed(present.conformerCount, "conformer_count", conformerCountRulesVersion(set),
+	conformerCount, err := computed(present.conformerCount, "conformer_count", fieldRulesVersion(set, "conformer_count"),
 		func(row ResidueData) bool { return row.ConformerCount != nil })
 	if err != nil {
 		return revisionResidueData{}, err
 	}
-	sources := ResidueDataSources{BIso: bIso, Occupancy: occupancy, ConformerCount: conformerCount, UniprotPosition: uniprotSource}
+	rmsf, err := computed(present.rmsf, "rmsf", fieldRulesVersion(set, "rmsf"), func(row ResidueData) bool { return row.Rmsf != nil })
+	if err != nil {
+		return revisionResidueData{}, err
+	}
+	sources := ResidueDataSources{
+		BIso: bIso, Occupancy: occupancy, ConformerCount: conformerCount, Rmsf: rmsf, UniprotPosition: uniprotSource,
+	}
 	return revisionResidueData{rows: rows, sources: sourcesOrNil(sources)}, nil
 }
 
@@ -298,12 +349,12 @@ func residueFieldParameters(parameters map[string]any, field string) map[string]
 	return result
 }
 
-// conformerCountRulesVersion is the version of the conformer rule the read applied
-// (cif.ResidueCountVersion, which the run's parameters record), or the run's software version
-// when they record none.
-func conformerCountRulesVersion(set domainmodels.ResidueValueSet) *string {
+// fieldRulesVersion is the version of the rule the read applied to one field, as the run's
+// parameters record it (fields.<field>.rules_version: cif.ResidueCountVersion for conformer_count,
+// cif.ResidueRMSFVersion for rmsf), or the run's software version when they record none.
+func fieldRulesVersion(set domainmodels.ResidueValueSet, field string) *string {
 	fields, _ := set.Parameters["fields"].(map[string]any)
-	rule, _ := fields["conformer_count"].(map[string]any)
+	rule, _ := fields[field].(map[string]any)
 	if version, ok := rule["rules_version"].(string); ok && version != "" {
 		return &version
 	}
