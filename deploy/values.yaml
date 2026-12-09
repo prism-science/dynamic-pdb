@@ -185,13 +185,13 @@ modelCompoundsJob:
 
 # Computes the whole-model RSCC (CC_mask) of every X-ray model with its entry's deposited
 # structure factors, with the pinned cctbx (backend/mmtbx), and stores each value in a new
-# revision of the model with the run that computed it. Off: dev and production switch it on in
-# their own PRs, and backend/config/<env>.yml keeps a switched-on job in dry runs (counts only)
-# until model_rscc.dry_run is false there. With molprobity.enabled there, the same pods also
-# compute MolProbity scores and clashscores, within these limits. See the README, "Model RSCC
-# job" and "MolProbity calculator".
+# revision of the model with the run that computed it. On in dev and production, in dry runs:
+# each run logs how many models it would score and writes nothing until model_rscc.dry_run is
+# false in backend/config/<env>.yml, each environment in its own PR. With molprobity.enabled
+# there, the same pods also compute MolProbity scores and clashscores, within these limits. See
+# the README, "Model RSCC job" and "MolProbity calculator". To stop: false here.
 modelRsccJob:
-  enabled: false
+  enabled: true
   schedule: "0 * * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
