@@ -164,8 +164,8 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.MemberCountFill)
 }
 
-func Test_should_turn_member_counts_and_their_fill_on_in_dev_only_when_the_repository_configs_are_read(t *testing.T) {
-	for env, want := range map[string]bool{"local": false, "dev": true, "production": false} {
+func Test_should_turn_member_counts_and_their_fill_on_in_dev_and_production_when_the_repository_configs_are_read(t *testing.T) {
+	for env, want := range map[string]bool{"local": false, "dev": true, "production": true} {
 		t.Run(env, func(t *testing.T) {
 			// given
 			t.Chdir("../..")
@@ -173,7 +173,7 @@ func Test_should_turn_member_counts_and_their_fill_on_in_dev_only_when_the_repos
 			// when
 			cfg, err := readConfig(env)
 
-			// then: dev is switched on (S9); production gets its own switch-on PR.
+			// then: dev (S9) and production (S10) are switched on; local stays off.
 			require.NoError(t, err)
 			assert.Equal(t, want, cfg.CoordinateIndex.MemberCounts)
 			assert.Equal(t, want, cfg.CoordinateIndex.MemberCountFill)

@@ -936,8 +936,8 @@ larger, so only this job, which reads every file whole, can give it (issue #237)
   queue none of the new revisions' files (same file, entries and type). The archive sync keeps
   `member_count`.
 
-Both are on for dev (S9) and off for production and locally. Rollout, dev first, each step its
-own PR, daytime, with watch-deploy:
+Both are on for dev (S9) and production (S10), and off locally. Rollout, dev first, each step
+its own PR, daytime, with watch-deploy:
 
 1. Before: read the baseline (RDS `FreeStorageSpace`, `TransactionLogsDiskUsage`) and the counts:
 
@@ -952,11 +952,15 @@ own PR, daytime, with watch-deploy:
    ```
 
 2. Switch-on PR: `member_counts: true` and `member_count_fill: true` in
-   `backend/config/<env>.yml`. The first run queues the Ensemble files (about
-   36,000 on prod, about 1.4 TB from S3); each run then writes up to 500 revisions for the files
-   read so far. About 2.5 kB of disk and 42 kB of WAL per revision (about 90 MB and 1.5 GB for
-   all of prod): a revision copies the active one's metadata, and Ensembles carry no
-   `residue_data` (the archive sync's residue-data fill gives it to archive models only).
+   `backend/config/<env>.yml`. The first run queues the Ensemble files (43,310 on prod, 1.66 TB
+   from S3, 94% of all model bytes); each run then writes up to 500 revisions for the files read
+   so far. Reads and writes share each run's 4 claim minutes: an Ensemble file takes about 0.5
+   to 0.9 s to read (the chain fill read prod's 222,236 files at 0.22 s each on average) and its
+   revision 0.2 s, so the fill takes about 11 to 18 hours (2,400 to 4,000 files an hour; `files`
+   on the first hour's `finished` lines tells). About 2.5 kB of disk and 42 kB of WAL per
+   revision (about 110 MB and 1.8 GB for all of prod, 100 to 160 MB of WAL an hour): a revision
+   copies the active one's metadata, and Ensembles carry no `residue_data` (the archive sync's
+   residue-data fill gives it to archive models only).
 3. Stop rule: `TransactionLogsDiskUsage` over 1.5 GB, `FreeStorageSpace` under 5.5 GB, CPU over
    80 % for 5 minutes, API p95 or 5xx up, or an ERROR line: suspend the CronJob at once (as in
    "Coordinate index job"), then `member_counts: false` and `member_count_fill: false`. Written
