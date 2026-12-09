@@ -9,6 +9,7 @@ type Artifact struct {
 
 type EntryDetails struct {
 	Structure          EntryStructure            `json:"struct"`
+	Keywords           EntryKeywords             `json:"struct_keywords"`
 	Experiments        []EntryExperiment         `json:"exptl"`
 	Crystals           []EntryCrystal            `json:"exptl_crystal"`
 	CrystalGrowth      []EntryCrystalGrowth      `json:"exptl_crystal_grow"`
@@ -87,6 +88,12 @@ type EntryStructure struct {
 	ModelDetails string `json:"pdbx_model_details"`
 }
 
+// EntryKeywords is the struct_keywords block. Classification is the entry's one header
+// classification, for example "LYASE".
+type EntryKeywords struct {
+	Classification string `json:"pdbx_keywords"`
+}
+
 type EntryExperiment struct {
 	Method string `json:"method"`
 }
@@ -115,6 +122,12 @@ type EntryInfo struct {
 	DepositedUnmodeledPolymerMonomerCount *int      `json:"deposited_unmodeled_polymer_monomer_count"`
 	DepositedPolymerEntityInstanceCount   *int      `json:"deposited_polymer_entity_instance_count"`
 	NonpolymerBoundComponents             []string  `json:"nonpolymer_bound_components"`
+	// MolecularWeight is the mass of the deposited polymer and non-polymer entities, without
+	// solvent, in kilodaltons.
+	MolecularWeight *float64 `json:"molecular_weight"`
+	// SelectedPolymerEntityTypes is RCSB's summary of the polymer kinds in the entry, for example
+	// "Protein (only)" or "Protein/NA".
+	SelectedPolymerEntityTypes string `json:"selected_polymer_entity_types"`
 }
 
 type EntrySymmetry struct {
@@ -123,6 +136,7 @@ type EntrySymmetry struct {
 
 type EntryContainerIdentifiers struct {
 	PolymerEntityIDs []string `json:"polymer_entity_ids"`
+	AssemblyIDs      []string `json:"assembly_ids"`
 }
 
 type EntryAuthor struct {
@@ -148,13 +162,33 @@ type PolymerEntityDetails struct {
 	Polymer         PolymerData                       `json:"entity_poly"`
 	Identifiers     PolymerEntityContainerIdentifiers `json:"rcsb_polymer_entity_container_identifiers"`
 	SourceOrganisms []SourceOrganism                  `json:"rcsb_entity_source_organism"`
+	HostOrganisms   []SourceOrganism                  `json:"rcsb_entity_host_organism"`
+	Annotations     []PolymerEntityAnnotation         `json:"rcsb_polymer_entity_annotation"`
 	Alignments      []PolymerEntityAlignment          `json:"rcsb_polymer_entity_align"`
+}
+
+// PolymerEntityAnnotation is one rcsb_polymer_entity_annotation row. Type names the annotation's
+// source vocabulary, for example "Pfam", "GO" or "InterPro".
+type PolymerEntityAnnotation struct {
+	Type         string `json:"type"`
+	AnnotationID string `json:"annotation_id"`
+	Name         string `json:"name"`
+}
+
+// LineageNode is one node of a lineage RCSB attaches to a value: a taxon above an organism, or
+// an enzyme class above an EC number. RCSB repeats a node once per name it has.
+type LineageNode struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Depth int    `json:"depth"`
 }
 
 type PolymerEntityData struct {
 	Description string `json:"pdbx_description"`
 	Fragment    string `json:"pdbx_fragment"`
 	Mutation    string `json:"pdbx_mutation"`
+	// ECLineage lists the entity's EC numbers with every enzyme class above them.
+	ECLineage []LineageNode `json:"rcsb_ec_lineage"`
 }
 
 type PolymerData struct {
@@ -189,9 +223,25 @@ type ReferenceSequenceIdentifier struct {
 	ProvenanceSource  string `json:"provenance_source"`
 }
 
+// SourceOrganism is an organism of a polymer entity: one it comes from
+// (rcsb_entity_source_organism) or one it was expressed in (rcsb_entity_host_organism).
+// TaxonomyLineage lists the taxa above it and the organism itself.
 type SourceOrganism struct {
-	ScientificName string `json:"ncbi_scientific_name"`
-	NCBITaxonomyID *int   `json:"ncbi_taxonomy_id"`
+	ScientificName  string        `json:"ncbi_scientific_name"`
+	NCBITaxonomyID  *int          `json:"ncbi_taxonomy_id"`
+	TaxonomyLineage []LineageNode `json:"taxonomy_lineage"`
+}
+
+// AssemblyDetails is one assembly of an entry.
+type AssemblyDetails struct {
+	Symmetries []AssemblySymmetry `json:"rcsb_struct_symmetry"`
+}
+
+// AssemblySymmetry is one rcsb_struct_symmetry row. Kind is "Global Symmetry", "Pseudo Symmetry"
+// or "Local Symmetry"; OligomericState is, for example, "Monomer" or "Hetero 4-mer".
+type AssemblySymmetry struct {
+	Kind            string `json:"kind"`
+	OligomericState string `json:"oligomeric_state"`
 }
 
 type PolymerEntityInstanceDetails struct {

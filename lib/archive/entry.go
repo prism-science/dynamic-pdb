@@ -2,6 +2,7 @@ package archive
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,18 @@ type EntryMapping struct {
 	RevisionGroups        []RevisionGroup
 	Supersedes            []string
 	SupersededBy          []string
+
+	// Classification is the entry's header classification, for example "LYASE".
+	Classification *string
+	// MolecularWeightKDa is the mass of the deposited polymer and non-polymer entities, without
+	// solvent, in kilodaltons.
+	MolecularWeightKDa *float64
+	// PolymerEntityTypes is RCSB's summary of the polymer kinds in the entry, for example
+	// "Protein (only)" or "Protein/NA".
+	PolymerEntityTypes *string
+	// FirstAssemblyID is the first assembly RCSB lists for the entry, the one OligomericState is
+	// read from.
+	FirstAssemblyID *string
 }
 
 type Crystallography struct {
@@ -91,7 +104,47 @@ func MapEntry(details rcsb.EntryDetails) EntryMapping {
 	mapping.mapRevisionHistory(details.RevisionHistory)
 	mapping.mapRevisionGroups(details.RevisionGroups)
 	mapping.mapObsoleteRecords(details.ObsoleteRecords)
+	mapping.mapSummary(details)
 	return mapping
+}
+
+// mapSummary maps what RCSB says about the entry as a whole, beyond the experiment.
+func (mapping *EntryMapping) mapSummary(details rcsb.EntryDetails) {
+	mapping.Classification = optionalString(details.Keywords.Classification)
+	mapping.from("classification", "struct_keywords.pdbx_keywords")
+	mapping.PolymerEntityTypes = optionalString(details.Info.SelectedPolymerEntityTypes)
+	mapping.from("polymer_entity_types", "rcsb_entry_info.selected_polymer_entity_types")
+	mapping.from("molecular_weight_kda", "rcsb_entry_info.molecular_weight")
+	if weight := details.Info.MolecularWeight; weight != nil {
+		if *weight > 0 && !math.IsInf(*weight, 0) {
+			mapping.MolecularWeightKDa = weight
+		} else {
+			mapping.warn("molecular_weight_kda", "molecular weight %v is not a positive number", *weight)
+		}
+	}
+	mapping.from("first_assembly_id", "rcsb_entry_container_identifiers.assembly_ids[0]")
+	for _, assemblyID := range details.Identifiers.AssemblyIDs {
+		if assemblyID = strings.TrimSpace(assemblyID); assemblyID != "" {
+			mapping.FirstAssemblyID = &assemblyID
+			break
+		}
+	}
+}
+
+const rcsbGlobalSymmetry = "Global Symmetry"
+
+// OligomericState is the oligomeric state of an assembly's global symmetry, for example
+// "Monomer" or "Hetero 4-mer". It is nil when RCSB reports no global symmetry for the assembly.
+func OligomericState(assembly rcsb.AssemblyDetails) *string {
+	for _, symmetry := range assembly.Symmetries {
+		if !strings.EqualFold(strings.TrimSpace(symmetry.Kind), rcsbGlobalSymmetry) {
+			continue
+		}
+		if state := optionalString(symmetry.OligomericState); state != nil {
+			return state
+		}
+	}
+	return nil
 }
 
 func (mapping *EntryMapping) mapResolution(resolutions []float64) {

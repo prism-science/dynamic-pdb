@@ -388,3 +388,109 @@ func stringOrEmpty(value *string) string {
 	}
 	return *value
 }
+
+func Test_should_map_classification_weight_and_polymer_types_when_entry_is_mapped(t *testing.T) {
+	// given
+	details := readFixture[rcsb.EntryDetails](t, "entry_4HHB.json")
+
+	// when
+	mapping := MapEntry(details)
+
+	// then
+	assert.Equal(t, "OXYGEN TRANSPORT", stringOrEmpty(mapping.Classification))
+	assert.Equal(t, "Protein (only)", stringOrEmpty(mapping.PolymerEntityTypes))
+	require.NotNil(t, mapping.MolecularWeightKDa)
+	assert.InDelta(t, 64.74, *mapping.MolecularWeightKDa, 1e-9)
+	assert.Equal(t, "1", stringOrEmpty(mapping.FirstAssemblyID))
+	assert.Equal(t, "struct_keywords.pdbx_keywords", mapping.Provenance["classification"])
+	assert.Equal(t, "rcsb_entry_info.molecular_weight", mapping.Provenance["molecular_weight_kda"])
+}
+
+func Test_should_warn_and_drop_molecular_weight_when_it_is_not_positive(t *testing.T) {
+	// given
+	weight := 0.0
+	details := rcsb.EntryDetails{Info: rcsb.EntryInfo{MolecularWeight: &weight}}
+
+	// when
+	mapping := MapEntry(details)
+
+	// then
+	assert.Nil(t, mapping.MolecularWeightKDa)
+	assert.Contains(t, mapping.Warnings, Warning{
+		Field:  "molecular_weight_kda",
+		Detail: "molecular weight 0 is not a positive number",
+	})
+}
+
+func Test_should_read_oligomeric_state_from_global_symmetry_when_assembly_has_several_symmetries(t *testing.T) {
+	// given
+	assembly := rcsb.AssemblyDetails{Symmetries: []rcsb.AssemblySymmetry{
+		{Kind: "Pseudo Symmetry", OligomericState: "Homo 4-mer"},
+		{Kind: "Global Symmetry", OligomericState: "Hetero 4-mer"},
+	}}
+
+	// when
+	state := OligomericState(assembly)
+	missing := OligomericState(rcsb.AssemblyDetails{Symmetries: []rcsb.AssemblySymmetry{
+		{Kind: "Local Symmetry", OligomericState: "Homo 2-mer"},
+	}})
+
+	// then
+	assert.Equal(t, "Hetero 4-mer", stringOrEmpty(state))
+	assert.Nil(t, missing)
+}
+
+func Test_should_map_lineage_and_pfam_when_polymer_entity_is_mapped(t *testing.T) {
+	// given
+	details := readFixture[rcsb.PolymerEntityDetails](t, "polymer_entity_4HHB_1.json")
+
+	// when
+	mapping := MapPolymerEntity(details, "1", nil)
+
+	// then
+	assert.Equal(t, []PfamDomain{{Accession: "PF00042", Name: "Globin (Globin)"}}, mapping.PfamDomains)
+	assert.Contains(t, mapping.TaxonomyLineageIDs, 9606)
+	assert.Contains(t, mapping.TaxonomyLineageIDs, 40674)
+	assert.Contains(t, mapping.TaxonomyLineageIDs, 2759)
+	assert.IsIncreasing(t, mapping.TaxonomyLineageIDs)
+	assert.Empty(t, mapping.HostOrganisms)
+	assert.Empty(t, mapping.EnzymeClasses)
+	assert.Equal(t, "rcsb_entity_source_organism.taxonomy_lineage", mapping.Provenance["taxonomy_lineage_ids"])
+}
+
+func Test_should_map_host_organisms_and_enzyme_classes_when_rcsb_lists_them(t *testing.T) {
+	// given
+	human, coli := 9606, 562
+	details := rcsb.PolymerEntityDetails{
+		Entity: rcsb.PolymerEntityData{ECLineage: []rcsb.LineageNode{
+			{ID: "4", Name: "Lyases", Depth: 1},
+			{ID: "4.2", Name: "Carbon-oxygen lyases", Depth: 2},
+			{ID: "4.2.1", Name: "Hydro-lyases", Depth: 3},
+			{ID: "4.2.1.1", Name: "carbonic anhydrase", Depth: 4},
+			{ID: "4", Name: "Lyases", Depth: 1},
+			{ID: "4.2.1.69", Name: "cyanamide hydratase", Depth: 4},
+		}},
+		SourceOrganisms: []rcsb.SourceOrganism{{ScientificName: "Homo sapiens", NCBITaxonomyID: &human}},
+		HostOrganisms: []rcsb.SourceOrganism{
+			{},
+			{ScientificName: "Escherichia coli", NCBITaxonomyID: &coli},
+		},
+		Annotations: []rcsb.PolymerEntityAnnotation{
+			{Type: "GO", AnnotationID: "GO:0018820", Name: "cyanamide hydratase activity"},
+			{Type: "Pfam", AnnotationID: "pf00194", Name: "Eukaryotic-type carbonic anhydrase (Carb_anhydrase)"},
+			{Type: "Pfam", AnnotationID: "PF00194", Name: "Eukaryotic-type carbonic anhydrase (Carb_anhydrase)"},
+		},
+	}
+
+	// when
+	mapping := MapPolymerEntity(details, "1", nil)
+
+	// then
+	assert.Equal(t, []SourceOrganism{{ScientificName: "Escherichia coli", NCBITaxonomyID: &coli}}, mapping.HostOrganisms)
+	assert.Equal(t, []string{"4", "4.2", "4.2.1", "4.2.1.1", "4.2.1.69"}, mapping.EnzymeClasses)
+	assert.Equal(t, []PfamDomain{{
+		Accession: "PF00194",
+		Name:      "Eukaryotic-type carbonic anhydrase (Carb_anhydrase)",
+	}}, mapping.PfamDomains)
+	assert.Equal(t, []int{9606}, mapping.TaxonomyLineageIDs)
+}
