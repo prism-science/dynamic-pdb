@@ -691,6 +691,80 @@ type entryRevisionRow struct {
 	UpdatedAt         time.Time      `db:"updated_at"`
 }
 
+// ListWithoutArchiveAnnotations returns, in id order after the given id, at most limit active
+// revisions of active entries with a PDB ID whose metadata has no archive_annotations yet.
+func (r *EntriesRepository) ListWithoutArchiveAnnotations(
+	ctx context.Context,
+	after uuid.UUID,
+	limit int,
+) ([]models.ArchiveAnnotationCandidate, error) {
+	if limit <= 0 {
+		return nil, errors.New("candidate limit must be positive")
+	}
+	var rows []struct {
+		EntryRevisionID uuid.UUID `db:"id"`
+		EntryID         string    `db:"entry_id"`
+		PDBID           string    `db:"pdb_id"`
+	}
+	err := r.queriers.Querier(ctx, r.db).SelectContext(ctx, &rows,
+		`select revision.id, revision.entry_id,
+		        upper(btrim(revision.metadata -> 'external_refs' ->> 'pdb')) as pdb_id
+		 from entry_revisions revision
+		 join entries on entries.id = revision.entry_id
+		 where revision.state = 'active'
+		   and revision.entry_state = 'active'
+		   and entries.state = 'active'
+		   and coalesce(btrim(revision.metadata -> 'external_refs' ->> 'pdb'), '') <> ''
+		   and revision.metadata -> 'archive_annotations' is null
+		   and revision.id > $1
+		 order by revision.id
+		 limit $2`,
+		after, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list entry revisions without archive annotations: %w", err)
+	}
+	candidates := make([]models.ArchiveAnnotationCandidate, 0, len(rows))
+	for _, row := range rows {
+		candidates = append(candidates, models.ArchiveAnnotationCandidate{
+			EntryRevisionID: row.EntryRevisionID,
+			EntryID:         row.EntryID,
+			PDBID:           row.PDBID,
+		})
+	}
+	return candidates, nil
+}
+
+// SetArchiveAnnotations sets the archive annotations of an active entry revision in place, for
+// the archive annotations job. The other metadata keys and updated_at stay as they are.
+func (r *EntriesRepository) SetArchiveAnnotations(
+	ctx context.Context,
+	revisionID uuid.UUID,
+	annotations models.EntryArchiveAnnotations,
+) error {
+	encoded, err := json.Marshal(annotations)
+	if err != nil {
+		return fmt.Errorf("prepare archive annotations: %w", err)
+	}
+	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx,
+		`update entry_revisions
+		 set metadata = jsonb_set(metadata, '{archive_annotations}', cast($2 as jsonb))
+		 where id = $1 and state = 'active'`,
+		revisionID, string(encoded),
+	)
+	if err != nil {
+		return fmt.Errorf("set archive annotations of entry revision %s: %w", revisionID, err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count updated entry revisions: %w", err)
+	}
+	if updated != 1 {
+		return ErrEntryRevisionNotFound
+	}
+	return nil
+}
+
 // UpdateComposition sets the composition of an active entry revision in place, for the archive
 // re-derivation job. It changes only those values: the
 // other metadata keys and updated_at stay as they are.

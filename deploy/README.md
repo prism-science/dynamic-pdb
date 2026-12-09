@@ -153,6 +153,49 @@ archiveRederiveJob:
   maxEntriesPerRun: 1000
 ```
 
+## Archive annotations job
+
+The archive annotations job gives archive entries the annotations the entry sync writes only when
+it applies a new archive version, so entries synced before those fields existed have none. From
+the RCSB data API it reads, for each active archive revision whose metadata has no
+`archive_annotations`: the entry (release date, classification, molecular weight, polymer
+composition), its first assembly (oligomeric state) and each of its polymer entities (expression
+hosts, taxonomy lineage, Pfam domains, enzyme classes). It sets those keys in place on the active
+revision and its polymer entities, without a new revision; `updated_at` and every other key stay
+as they are. It runs `/app/archive-annotations-job` from the backend image and uses only the
+backend's database secret.
+
+It keeps no log table: an entry is done when its metadata has `archive_annotations`, so a run goes
+on where the last one stopped. An entry RCSB has no record of gets empty annotations and is not
+asked for again. An entry RCSB could not be read for is left and tried again on the next run. A
+revision activated from a draft made before the job ran has no annotations and is picked up by the
+next run. To undo the job, remove the keys:
+
+```sql
+update entry_revisions set metadata = metadata - 'archive_annotations';
+update polymer_entities
+set metadata = metadata - 'host_organisms' - 'taxonomy_lineage_ids' - 'pfam_domains' - 'enzyme_classes';
+```
+
+Each run takes pages of 200 revisions, reads 4 entries at a time, and writes each entry in its own
+transaction, pausing after each page as long as its writes took. An entry takes two requests plus
+one per polymer entity, so all 73,074 archive revisions take about 300,000 requests to RCSB. Runs
+stop taking pages after 50 minutes and are stopped after 55.
+
+It is on only for a planned run. Start with a dry run, which reads RCSB, logs the counts and
+writes nothing:
+
+```yaml
+archiveAnnotationsJob:
+  enabled: true
+  dryRun: true
+  maxEntriesPerRun: 1000
+```
+
+Once every archive revision has annotations, the archive annotation filters of `GET /v1/models`
+can be switched on (`model_search.archive_annotation_filters_enabled` in the backend config), dev
+first.
+
 ## altloc_fraction recompute
 
 `/app/altloc-recompute`, from the backend image, gives the active models of one type
