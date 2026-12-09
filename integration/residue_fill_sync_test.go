@@ -60,13 +60,13 @@ func Test_should_fill_missing_residue_data_and_record_baseline_when_model_job_fi
 	assert.Equal(t, []map[string]any{
 		{
 			"label_asym_id": "A", "label_seq_id": 1.0, "label_comp_id": "ALA", "auth_asym_id": "A",
-			"auth_seq_id": 1.0, "rscc": 0.95, "b_iso": 12.5, "occupancy": 1.0,
+			"auth_seq_id": 1.0, "b_iso": 12.5, "occupancy": 1.0,
 		},
 		{
 			"label_asym_id": "A", "label_seq_id": 2.0, "label_comp_id": "CYS", "auth_asym_id": "A",
-			"auth_seq_id": 2.0, "rscc": 0.88, "occupancy": 0.5,
+			"auth_seq_id": 2.0, "occupancy": 0.5,
 		},
-	}, residueData, "a value RCSB does not give stays null")
+	}, residueData, "wwPDB's per-residue RSCC is left out (#241), and a value RCSB does not give stays null")
 	assert.Equal(t, 1, atomCount, "the first run applies no other archive value (decision D2)")
 	assert.False(t, fieldSources.Valid, "NULL sources stay NULL (decision D1)")
 	assert.Equal(t, "RCSB version 1.1 (2026-08-12): per-residue values added", changeSummary)

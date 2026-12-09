@@ -262,7 +262,9 @@ func (s *modelSyncStrategy) applyArchiveVersion(
 ) error {
 	desiredRevision := models.ModelRevision{}
 	applyRCSBModelDetails(&desiredRevision, details)
-	residueData, err := s.buildResidueData(ctx, source.pdbID, details.Identifiers.PolymerEntityIDs)
+	residueData, err := s.archiveResidueData(
+		ctx, source.pdbID, details.Identifiers.PolymerEntityIDs, currentRevision.Metadata.ResidueData,
+	)
 	if err != nil {
 		return fmt.Errorf("build RCSB residue data for %s: %w", source.pdbID, err)
 	}
@@ -300,6 +302,50 @@ func (s *modelSyncStrategy) applyArchiveVersion(
 	return nil
 }
 
+// archiveResidueData is the residue data the archive gives a model whose residue data is now
+// current: RCSB's per-residue values, without wwPDB's per-residue RSCC unless current already
+// shows an rscc. Per-residue rscc is computed with mmtbx for every model type (#241), so RCSB's
+// value is never added to a model that shows none; one a model already shows stays, at RCSB's
+// value for the version applied, until a computed value replaces it. A new model has no current
+// residue data.
+func (s *modelSyncStrategy) archiveResidueData(
+	ctx context.Context,
+	pdbID string,
+	polymerEntityIDs []string,
+	current []models.ResidueData,
+) ([]models.ResidueData, error) {
+	residues, err := s.buildResidueData(ctx, pdbID, polymerEntityIDs)
+	if err != nil {
+		return nil, err
+	}
+	if showsRSCC(current) {
+		return residues, nil
+	}
+	return withoutRSCC(residues), nil
+}
+
+func showsRSCC(residues []models.ResidueData) bool {
+	return slices.ContainsFunc(residues, func(residue models.ResidueData) bool { return residue.RSCC != nil })
+}
+
+// withoutRSCC drops rscc from RCSB's residues and leaves out a residue left with no value, as
+// RCSB's mapping leaves out one with none. It returns nil when no residue is left, as
+// buildResidueData does, so a model with no residue data does not count as changed.
+func withoutRSCC(residues []models.ResidueData) []models.ResidueData {
+	var kept []models.ResidueData
+	for _, residue := range residues {
+		residue.RSCC = nil
+		if residue.BIso == nil && residue.Occupancy == nil {
+			continue
+		}
+		kept = append(kept, residue)
+	}
+	return kept
+}
+
+// buildResidueData reads RCSB's per-residue values (rscc, b_iso, occupancy) of the entry's
+// polymer instances, wwPDB's per-residue RSCC included; archiveResidueData decides what a model
+// keeps.
 func (s *modelSyncStrategy) buildResidueData(
 	ctx context.Context,
 	pdbID string,
@@ -332,8 +378,9 @@ func (s *modelSyncStrategy) buildResidueData(
 }
 
 // fillMissingResidueData gives an archive model whose active revision has no residue data the
-// residue data RCSB serves now, in a sync revision that changes nothing else. Creating an
-// archive model builds none, and a job's first run only records RCSB's version (decision D2).
+// residue data RCSB serves now, without wwPDB's per-residue RSCC (archiveResidueData), in a sync
+// revision that changes nothing else. Creating an archive model builds none, and a job's first
+// run only records RCSB's version (decision D2).
 // A failed read and residue data that breaks the schema rules are logged and left to the next
 // run, so the fill never keeps a run from recording the version. Saving can still fail the run.
 func (s *modelSyncStrategy) fillMissingResidueData(
@@ -346,7 +393,9 @@ func (s *modelSyncStrategy) fillMissingResidueData(
 		currentRevision.FieldSources.IsUserSupplied(models.ModelFieldResidueData) {
 		return nil
 	}
-	residueData, err := s.buildResidueData(ctx, source.pdbID, details.Identifiers.PolymerEntityIDs)
+	residueData, err := s.archiveResidueData(
+		ctx, source.pdbID, details.Identifiers.PolymerEntityIDs, currentRevision.Metadata.ResidueData,
+	)
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("build RCSB residue data for %s: %w", source.pdbID, err)
