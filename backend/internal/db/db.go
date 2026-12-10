@@ -37,6 +37,7 @@ type DB struct {
 	Selections                  *SelectionsRepository
 	Downloads                   *DownloadsRepository
 	AltlocFractions             *AltlocFractionsRepository
+	CoordinateRefresh           *CoordinateRefreshRepository
 	ArchiveImports              *ArchiveImportsRepository
 	MemberCounts                *MemberCountsRepository
 
@@ -116,6 +117,7 @@ func NewDB(cfg Config) (*DB, error) {
 		Selections:                  NewSelectionsRepository(sqlxDB, queriers),
 		Downloads:                   NewDownloadsRepository(sqlxDB, queriers),
 		AltlocFractions:             NewAltlocFractionsRepository(sqlxDB, queriers),
+		CoordinateRefresh:           NewCoordinateRefreshRepository(sqlxDB, queriers),
 		ArchiveImports:              NewArchiveImportsRepository(sqlxDB, queriers),
 		MemberCounts:                NewMemberCountsRepository(sqlxDB, queriers),
 		sqlx:                        sqlxDB,

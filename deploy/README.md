@@ -243,6 +243,66 @@ kubectl -n dynamicpdb patch cronjob dynamic-pdb-altloc-recompute-job -p '{"spec"
 
 The lasting stop is a PR that removes the environment from the list; the CronJob is then pruned.
 
+## Coordinate file refresh
+
+`/app/coordinate-refresh`, from the backend image, gives each Deposited model whose RCSB coordinate
+file failed its checksum the file RCSB serves now. Those files were described at the archive load
+(sha256 and size of the bytes then), RCSB reissued them before the checksum job copied them, and
+the checksum job keeps no copy of a mismatch, so these models have no stored file: no coordinate
+index set, no conformer counts, no `altloc_fraction`, no model RSCC. It is a one-off, run by hand
+as a Kubernetes Job with the backend's database secret, like the altloc recompute's hand runs. It
+reads RCSB (`data.rcsb.org` for the entry, `files.rcsb.org` for the file) and writes only the
+database.
+
+What a run does:
+
+- **What it lists.** Active Deposited models of active entries whose primary file is a model file
+  with checksum `mismatch`, in model ID order. A refreshed model links a new file, which is not a
+  mismatch, so a rerun no longer lists it.
+- **What it reads.** Per model: the RCSB entry (its revision history, groups and categories) and
+  the whole coordinate file, streamed once for its sha256 and size; its head gives the file's own
+  latest version (`_pdbx_audit_revision_history`).
+- **What it writes.** One new revision per model, made and activated in one transaction as the
+  archive sync makes one, created by the system user: the active revision copied with a new
+  artifact in the old file's place (same name, URL, format and metadata, plus `archive_version`,
+  and the sha256 and size of the bytes the run read) as its primary file, and its other links, run
+  and metric links, values and field sources kept. `altloc_fraction` is dropped, as after a sync
+  file swap. The change summary starts `Coordinate file refreshed from RCSB version …` and names
+  the revision groups since the copy and the old sha256. The previous revision keeps the old
+  artifact and its mismatch. Under the entry's lock it checks again that the listed revision is
+  still active and that no revision waits for review.
+- **What follows.** The checksum job verifies and copies the new file (within about an hour);
+  the coordinate index reads the copy; the daily altloc recompute gives the model its value; the
+  model RSCC queue takes it again (another coordinate file). The archive sync recognizes the refreshed
+  file: when RCSB's last "Atomic model" change is at or before the file's `archive_version`, it
+  applies the version's values without replacing the file again.
+- **What it leaves.** A model whose file and entry name other latest versions
+  (`version_disagrees`: RCSB is mid-update), whose file matches its declared sha256 again
+  (`matches_again`), that RCSB no longer serves (`rcsb_not_found`), whose file is not RCSB's
+  coordinate file (`not_rcsb_file`), that has a revision waiting for review (`in_review`), or
+  that changed while the run read RCSB (`changed_meanwhile`). A model whose coordinates RCSB changed
+  since the copy (an "Atomic model" group or an `atom_site` category, of the structure model, on
+  or after the day of the copy) is held (`atom_site_changed`) unless `--include-atom-site-changed`.
+  RCSB errors other than 404 are `failed`, logged with the error; the run goes on.
+- **Flags.** Without `--apply` it writes nothing and reports what it would do. `--limit N`
+  refreshes at most N models (`0`: no cap), `--rate` examines at most that many models a second
+  (2; each costs two RCSB requests), `--page-size` models per listing (200), `--pdb-ids` limits the
+  run to a comma-separated list (a pilot). Only one run works at a time.
+- **Logs.** `coordinate refresh started`, one `coordinate refresh model` per model (`outcome`,
+  `pdb_id`, `declared_sha256`, `file_sha256`, `rcsb_version`, `versions_since_copy`,
+  `groups_since_copy`, `categories_since_copy`, `atom_site_changed`, `sync_version_behind`),
+  one `coordinate refresh split` per combination of revision groups since the copy (models,
+  `atom_site_changed`, `would_refresh` or `refreshed`), and `coordinate refresh finished` with the
+  count of each outcome. `sync_version_behind` counts the models whose data-sync job applied an
+  older version: the sync catches them up on its next visit.
+- **Size and time.** Measured on a clone of the prod copy: a refresh adds about 12 kB to the
+  database and writes up to about 230 kB of WAL (56 refreshes right after a checkpoint, so mostly
+  full-page images). A dry run over 3,280 models took 41 minutes, reading about 2.2 GB from RCSB
+  (median file 0.5 MB); RCSB's speed, not `--rate`, set the pace.
+- **Stop and rollback.** Delete the Job; each model is its own transaction. There is no restore:
+  the previous file is one RCSB no longer serves and we never copied, so it stays in the history
+  on the previous revision.
+
 ## Archive import job
 
 The archive import job adds PDB entries released after the initial load. Each run lists the
