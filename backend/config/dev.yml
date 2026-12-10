@@ -87,10 +87,11 @@ model_rscc:
 molprobity:
   # The model-rscc job's MolProbity calculator: a MolProbity score for every model (an Ensemble's is
   # the mean over its members), and a clashscore for every model that is not an archive model and
-  # has none. Off until its own
-  # PR; while on, model_rscc.dry_run keeps it counting too. See deploy/README.md, "MolProbity
-  # calculator".
-  enabled: false
+  # has none. On for dev (S7): the same hourly pods score the models that need a value and store
+  # each one in a new revision of the model, as for the RSCC. Production stays off until its own
+  # PR. To stop: false here (suspend the CronJob to stop at once, which stops the RSCC too);
+  # written revisions stay. See deploy/README.md, "MolProbity calculator".
+  enabled: true
 coordinate_index:
   # The coordinate-index job (S2) also reads archive model files, from the checksum job's copies,
   # through its recent window and its fill. See deploy/README.md, "Coordinate index job".

@@ -125,14 +125,14 @@ export const EVALUATIONS_HINT: HintNote = {
     ["RSCC", "Good from 0.90, poor below 0.80."],
     ["Clashscore", "Good below 10, poor from 20."],
     ["MolProbity", "Good below 2, poor from 3."],
-    ["source", "Stored with each model as its source reported them, not recomputed here."],
+    ["source", "Stored with each model as its source reported them. Where the source gave none, an RSCC, clashscore or MolProbity score may be computed here with cctbx; the model's runs say which."],
   ],
 };
 
 /** lib/model-metrics.ts metricSpecs; components/ScopeRail.tsx. */
 export const MODEL_FIGURES_HINT: HintNote = {
   title: "Model figures",
-  is: "Each model's validation figures as the catalogue stores them, not recomputed here.",
+  is: "Each model's validation figures as the catalogue stores them: as the model's source reported them, or computed here with cctbx where the source gave none.",
   rows: [
     ["amber, red", "A value past the two fixed thresholds below."],
     ["R-work, R-free", "0.25 and 0.30."],

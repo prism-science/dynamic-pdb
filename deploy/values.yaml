@@ -188,9 +188,9 @@ modelCompoundsJob:
 # revision of the model with the run that computed it. On in dev and production. Dev writes
 # values; production runs dry: each run logs how many models it would score and writes nothing
 # until model_rscc.dry_run is false in backend/config/production.yml, in its own PR. With
-# molprobity.enabled in backend/config/<env>.yml, the same pods also compute MolProbity scores
-# and clashscores, within these limits. See the README, "Model RSCC job" and "MolProbity
-# calculator". To stop: false here.
+# molprobity.enabled in backend/config/<env>.yml (on for dev, off for production until its own
+# PR), the same pods also compute MolProbity scores and clashscores, within these limits. See the
+# README, "Model RSCC job" and "MolProbity calculator". To stop: false here.
 modelRsccJob:
   enabled: true
   schedule: "0 * * * *"
