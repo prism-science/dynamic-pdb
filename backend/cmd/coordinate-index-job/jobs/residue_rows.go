@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -24,6 +25,9 @@ type StoredResidueRows struct {
 	MappingFile *uuid.UUID
 	Key         cif.ResidueKey
 	Report      *MemberReport
+	// ConformerCountsOnly stores only the conformer counts of the rows (conformerCountRows): the
+	// rows of an archive copy.
+	ConformerCountsOnly bool
 }
 
 // residueValueSetWrite turns a read's residue rows into the set the save stores, under a run naming
@@ -33,8 +37,18 @@ type StoredResidueRows struct {
 // mixed or author), while each row carries its own (label or mapped); residue_mapping is how the
 // mapping went and residue_mapping_file the deposited mmCIF it used. For a file with several model
 // frames, members and pooling say what its rows pool, and member_report describes the report
-// written with them.
+// written with them. An archive copy's set (ConformerCountsOnly) keeps the conformer counts only,
+// under the conformer_count rule alone, with rows_kept saying why; it pools nothing, so it records
+// no members or pooling, and it has no report.
 func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, error) {
+	if stored.ConformerCountsOnly && stored.Report != nil {
+		return db.ResidueValueSetWrite{}, errors.New("an archive copy's conformer counts get no member report")
+	}
+	fields := cif.ResidueRowMethods()
+	if stored.ConformerCountsOnly {
+		stored.Rows = conformerCountRows(stored.Rows)
+		fields = map[string]any{"conformer_count": fields["conformer_count"]}
+	}
 	rows := make([]residuevalues.Row, 0, len(stored.Rows.Rows))
 	for _, row := range stored.Rows.Rows {
 		key, err := residueRowKey(row.Key)
@@ -56,7 +70,6 @@ func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, er
 			RMSF:           row.RMSF,
 		})
 	}
-	fields := cif.ResidueRowMethods()
 	if members := stored.Rows.RMSFMembers; members != nil {
 		fields["rmsf"] = cif.ResidueRMSFMethod(*members)
 	}
@@ -79,7 +92,12 @@ func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, er
 	if stored.MappingFile != nil {
 		parameters["residue_mapping_file"] = stored.MappingFile.String()
 	}
-	if !stored.Rows.ConformerRowsWritten {
+	if stored.ConformerCountsOnly {
+		// The kept rows are whole-residue rows by design (rows_kept says why), not a file whose split
+		// residues got no conformer rows, which conformer_rows false would say.
+		delete(parameters, "conformer_rows")
+		parameters["rows_kept"] = archiveCopyRowsNote
+	} else if !stored.Rows.ConformerRowsWritten {
 		parameters["members"] = stored.Rows.Members
 		parameters["pooling"] = cif.MemberPooling(stored.Rows.Members)
 	}

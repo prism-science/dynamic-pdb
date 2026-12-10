@@ -242,6 +242,14 @@ type ResidueConformerCount struct {
 	Residues       int
 }
 
+// ConformerCountsRead is the conformer scope the last read of a model file stored, and when that read
+// was: what the residue search counts the file by. Residue rows the same read stored have the same
+// read time.
+type ConformerCountsRead struct {
+	Scope  ConformerScope
+	ReadAt time.Time
+}
+
 // FileConformers is what the coordinate-index job stored about the conformers of a model file at
 // its last read with conformer counts.
 type FileConformers struct {

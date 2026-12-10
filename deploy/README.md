@@ -861,7 +861,9 @@ file's totals on its set (`residues`, `multi_conformer_residues`).
 
 They are on in every environment: `coordinate_index.residue_counts: true` in
 `backend/config/<env>.yml`. Their fill is done, and `coordinateIndexJob.residueFill` is off again.
-Off, a read stores chains only and keeps any counts an earlier read stored.
+Off, a read stores chains only and keeps any counts an earlier read stored. Residue rows need
+them: turn `residue_rows` off first, with every switch that needs it, or the job refuses its
+config (see "Residue rows").
 
 Rollout, once the job runs (`coordinateIndexJob.enabled`) and its own fill is done:
 
@@ -1025,8 +1027,11 @@ each field was obtained.
   version (`cif.ResidueRowsVersion`), its rules per field and each field's `definitions` per row
   kind. A later read of the file rewrites both, except that a read writing a member report, or a
   read after one, gets a new run: a run's file links cannot change.
-- Files in our bucket only (uploads). The checksum job's copies of archive files get none: their
-  models have RCSB's rows.
+- Files in our bucket (uploads) get every row. The checksum job's copies of archive files get rows
+  only with `coordinate_index.residue_rows_archive_copies` (#236): their models have RCSB's rows,
+  so the set holds whole-residue rows with `conformer_count` and no other value, and its run
+  records no `members`, `pooling` or member report. A copy with several model frames stores an
+  empty set.
 - Residues are numbered as for the conformer counts (label numbering, or author numbering mapped
   through the entry's deposited mmCIF). A residue no mapping numbers gets no row; the set counts
   them (`unnumbered_residues`) and the read's warnings say so. A set with no rows is still stored,
@@ -1037,7 +1042,15 @@ each field was obtained.
   member, pooled over every member, no conformer rows, no `occupancy` and no `conformer_count`; the
   run records `members` (the file's member count, the number `member_count` stores) and `pooling`.
   The API also leaves out conformer rows, `occupancy` and `conformer_count` for a model typed
-  Ensemble or with `member_count`.
+  Ensemble or with `member_count`, and `conformer_count` wherever the file's last read stored no
+  conformer counts (`coordinate_index_sets.conformers` is not `counted`), as the residue search
+  does.
+- `conformer_count` in a response is always the file's: rows a revision holds itself (RCSB's or a
+  person's) get it from the file's set, matched on label chain, number and type, and on author
+  numbering where both state it. A count stored on those rows is not returned. The set must come
+  from the read whose counts the search has (its `read_at` equals `coordinate_index_sets.read_at`),
+  else the response has none: a file read again while residue rows were off keeps rows from the
+  earlier read.
 - A file with two or more ensemble members (model frames, or the altloc letters on every polymer
   residue) gets `rmsf` on its whole-residue rows (`docs/cif-extraction.md`, "Residue RMSF"), the
   rule and the members in the run's `fields.rmsf`. The API returns it only for an Ensemble (typed
@@ -1057,14 +1070,16 @@ each field was obtained.
 - `uniprot_position` is not stored: the API joins it from the entry's oldest active Deposited
   model's rows by author numbering when the revision is returned.
 
-They are off in every environment: `coordinate_index.residue_rows`, `residue_rows_fill` and
-`residue_member_reports` are `false` in `backend/config/<env>.yml`, and so is
-`residue_data.sources_enabled` for the API. All four are in `backend/config/<env>.yml`, so each
-environment is switched on and off by its own PR (the Helm values are the same for dev and prod).
-Off, a read stores no rows and keeps any an earlier read stored; the API returns a revision's own
-rows only, without `residue_data_sources`. The job refuses to start with the fill on and the rows
-off, or with member reports on and the rows off. Member reports are their own switch-on PR, after
-the rows' fill and a way to download them through the API.
+They are off in every environment: `coordinate_index.residue_rows`, `residue_rows_fill`,
+`residue_member_reports` and `residue_rows_archive_copies` are `false` in
+`backend/config/<env>.yml`, and so is `residue_data.sources_enabled` for the API. All five are in
+`backend/config/<env>.yml`, so each environment is switched on and off by its own PR (the Helm
+values are the same for dev and prod). Off, a read stores no rows and keeps any an earlier read
+stored; the API returns a revision's own rows only, without `residue_data_sources`. The job
+refuses to start with the fill, member reports or archive copies on and the rows off, and with the
+rows on and `residue_counts` off: a row's `conformer_count` must come from the read that stored
+the search's counts. Member reports are their own switch-on PR, after the rows' fill and a way to
+download them through the API.
 
 Rollout, dev first, each step its own PR:
 
@@ -1074,9 +1089,15 @@ Rollout, dev first, each step its own PR:
 2. Switch-on PR: `residue_rows: true` and `residue_rows_fill: true` in
    `backend/config/<env>.yml`. Each run sends done sets of files in our bucket (found there by
    the checksum job, `own_storage`, or not checked yet with the URI in the artifact's own folder,
-   `.../artifacts/<id>/...`) whose rows are missing or from another rule version back to pending as fill rows, pages of
+   `.../artifacts/<id>/...`) whose rows are missing, from another rule version, or older than the
+   file's last read (kept while residue rows were off) back to pending as fill rows, pages of
    `fill_batch_size`, and logs `residue_rows_fill_sets_requeued`. It waits while fill rows are pending. Not in the same window
    as another fill. To stop at once, suspend the CronJob (as in "Coordinate index job").
+   For conformer counts on Deposited models, `residue_rows_archive_copies: true` in the same PR or
+   a later one (with `residue_rows_fill` on again): the fill then also sends done sets of archive
+   copies (`copy_status = 'copied'`) whose last read counted conformers (`conformers = 'counted'`;
+   not ensembles) back to pending. Their sets hold conformer counts only; check free storage again
+   first.
 3. Fill-off PR: `residue_rows_fill: false` once a run logs `residue_rows_fill_sets_requeued=0`
    and none are pending. `residue_rows` stays on, so new uploads get their rows:
 

@@ -93,6 +93,10 @@ coordinate_index:
   # also writes its per-member report, a gzip CSV next to its model's files, recorded as a file of
   # the rows' run. See deploy/README.md, "Residue rows".
   residue_member_reports: false
+  # Archive copies (#236) are off: on, with residue_rows, each read of an archive copy (a Deposited
+  # model's file, the checksum job's copy) also stores its conformer counts, and residue_rows_fill
+  # reads those files again too. See deploy/README.md, "Residue rows".
+  residue_rows_archive_copies: false
 model_search:
   # Search filters on GET /v1/models (S1) are on locally, so the website's search can be built
   # against them before dev and production switch them on.

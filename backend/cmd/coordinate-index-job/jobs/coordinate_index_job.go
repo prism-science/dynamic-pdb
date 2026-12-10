@@ -67,9 +67,17 @@ type Queue interface {
 	// read before a reader version without a member count, and whose file is the primary file of an
 	// active Ensemble revision without member_count, back to pending as fill rows.
 	RequeueForMemberCountsAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
-	// RequeueForResidueRowsAfter sends the done sets of files in our bucket in the next page after an
-	// artifact id whose residue rows are missing or from another version back to pending as fill rows.
-	RequeueForResidueRowsAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
+	// RequeueForResidueRowsAfter sends the done sets of files in our bucket (and, with archiveCopies,
+	// of archive copies) in the next page after an artifact id whose residue rows are missing, from
+	// another version or from an earlier read of the file back to pending as fill rows.
+	RequeueForResidueRowsAfter(
+		ctx context.Context,
+		after uuid.UUID,
+		limit int,
+		version string,
+		archiveCopies bool,
+		now time.Time,
+	) (models.RequeuedSetsPage, error)
 	// DepositedFileOf returns the deposited mmCIF of the entry of a model file's models, nil when
 	// there is none to map residue numbering through.
 	DepositedFileOf(ctx context.Context, artifactID uuid.UUID) (*models.DepositedFile, error)
@@ -144,13 +152,23 @@ type Config struct {
 	// none.
 	MemberCountFill bool `mapstructure:"member_count_fill"`
 	// ResidueRows stores each read's residue rows (cif.CoordinateIndex.ResidueRows) with its chains,
-	// for files in our bucket; archive copies get none (their models have RCSB's rows). Off, a read
-	// leaves any stored rows as they are.
+	// for files in our bucket; archive copies get none unless ResidueRowsArchiveCopies is on (their
+	// models have RCSB's rows). Off, a read leaves any stored rows as they are. It needs
+	// ResidueCounts, so every read that stores rows stores the residue search's counts too: the API
+	// gives rows their conformer_count only from the read whose counts the search has (same read
+	// time), and a read that kept older counts would pass that check with newer rows.
 	ResidueRows bool `mapstructure:"residue_rows"`
-	// ResidueRowsFill turns on the paced residue-rows fill: done sets of files in our bucket whose
-	// rows are missing or from another cif.ResidueRowsVersion go back to pending as fill rows. Like
-	// Fill, a run adds nothing while fill rows are pending. It needs ResidueRows. Off once a run
-	// requeues none.
+	// ResidueRowsArchiveCopies also stores rows for archive copies (the checksum job's copies of
+	// archive model files): only the whole-residue rows with a conformer count, and of their values
+	// only the count, which the API adds to the rows RCSB gave their models. Their reads write no
+	// member report. It needs ResidueRows; with ResidueRowsFill, the fill reads again the archive
+	// copies whose last read counted conformers.
+	ResidueRowsArchiveCopies bool `mapstructure:"residue_rows_archive_copies"`
+	// ResidueRowsFill turns on the paced residue-rows fill: done sets of files in our bucket (and of
+	// archive copies, with ResidueRowsArchiveCopies) whose rows are missing, from another
+	// cif.ResidueRowsVersion or from an earlier read of the file go back to pending as fill rows.
+	// Like Fill, a run adds nothing while fill rows are pending. It needs ResidueRows. Off once a
+	// run requeues none.
 	ResidueRowsFill bool `mapstructure:"residue_rows_fill"`
 	// ResidueMemberReports also writes, for each read with residue rows of a file with several model
 	// frames, the member report (cif.ResidueRows.MemberRows): a gzip CSV next to the files of the
@@ -181,6 +199,10 @@ func (c Config) validate() error {
 		return errors.New("residue_rows_fill needs residue_rows")
 	case c.ResidueMemberReports && !c.ResidueRows:
 		return errors.New("residue_member_reports needs residue_rows")
+	case c.ResidueRowsArchiveCopies && !c.ResidueRows:
+		return errors.New("residue_rows_archive_copies needs residue_rows")
+	case c.ResidueRows && !c.ResidueCounts:
+		return errors.New("residue_rows needs residue_counts")
 	}
 	return nil
 }
@@ -360,6 +382,7 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 		"member_count_fill_sets_requeued", memberCountFill,
 		"member_count_fill_waiting_for_pending", memberCountFillWaiting,
 		"residue_rows", j.cfg.ResidueRows,
+		"residue_rows_archive_copies", j.cfg.ResidueRowsArchiveCopies,
 		"residue_rows_fill_sets_requeued", residueRowsFill,
 		"residue_rows_fill_waiting_for_pending", residueRowsFillWaiting)
 	// Before the reads, so the writes have their time however many files are due; the files read
@@ -476,15 +499,20 @@ func (j *CoordinateIndexJob) writeMemberCounts(ctx context.Context) error {
 	return nil
 }
 
-// residueRowsFill sends every done set of a file in our bucket whose residue rows are missing or
-// from another cif.ResidueRowsVersion back to pending as a fill row, and returns how many it sent;
-// paced and waiting as residueFill.
+// residueRowsFill sends every done set of a file in our bucket (and, while archive copies get rows,
+// of an archive copy) whose residue rows are missing, from another cif.ResidueRowsVersion or from an
+// earlier read of the file back to pending as a fill row, and returns how many it sent; paced and
+// waiting as residueFill.
 func (j *CoordinateIndexJob) residueRowsFill(ctx context.Context) (int64, bool, error) {
-	return j.requeueFill(ctx, cif.ResidueRowsVersion, j.queue.RequeueForResidueRowsAfter)
+	requeue := func(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error) {
+		return j.queue.RequeueForResidueRowsAfter(ctx, after, limit, version, j.cfg.ResidueRowsArchiveCopies, now)
+	}
+	return j.requeueFill(ctx, cif.ResidueRowsVersion, requeue)
 }
 
 // requeuePage is one page of a requeueing fill (Queue.RequeueForConformersAfter,
-// Queue.RequeueForMemberCountsAfter, Queue.RequeueForResidueRowsAfter).
+// Queue.RequeueForResidueRowsAfter with the archive-copies switch bound by residueRowsFill,
+// Queue.RequeueForMemberCountsAfter).
 type requeuePage func(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
 
 // requeueFill walks the sets with requeue, as residueFill describes.
@@ -526,10 +554,12 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 	defer cancel()
 	read, from, readErr := j.read(readCtx, claim)
 	var numbering residueNumbering
-	// Residue rows only for files in our bucket: an archive copy's models have RCSB's rows.
-	withRows := j.cfg.ResidueRows && from == modelfiles.ReadFromOwnFile
+	rowsScope := residueRowsNone
 	if readErr == nil {
-		read, numbering, readErr = j.mapResidues(readCtx, claim, read, withRows)
+		rowsScope, readErr = j.residueRowsScopeOf(from)
+	}
+	if readErr == nil {
+		read, numbering, readErr = j.mapResidues(readCtx, claim, read, rowsScope != residueRowsNone)
 	}
 	if ctx.Err() != nil {
 		return outcomeStopped, nil
@@ -538,15 +568,21 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 		return j.recordFailure(ctx, claim, readErr)
 	}
 	var rows *StoredResidueRows
-	if withRows {
+	if rowsScope != residueRowsNone {
 		residueRows := read.ResidueRows()
 		if warning := residueRows.UnnumberedWarning(); warning != "" {
 			read.Warnings = append(read.Warnings, warning)
 		}
 		rows = &StoredResidueRows{
-			Rows: residueRows, Mapping: numbering.mapping, MappingFile: numbering.depositedFile, Key: read.Conformers.Key,
+			Rows:                residueRows,
+			Mapping:             numbering.mapping,
+			MappingFile:         numbering.depositedFile,
+			Key:                 read.Conformers.Key,
+			ConformerCountsOnly: rowsScope == residueRowsConformerCounts,
 		}
-		if j.cfg.ResidueMemberReports {
+		// A member report gives each member's values; an archive copy's set holds conformer counts
+		// only, so only a read storing every row writes one.
+		if j.cfg.ResidueMemberReports && rowsScope == residueRowsAll {
 			report, warning, err := j.memberReport(readCtx, claim, residueRows)
 			if ctx.Err() != nil {
 				return outcomeStopped, nil

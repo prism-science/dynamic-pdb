@@ -51,6 +51,9 @@ func readConfig(filename string) (config, error) {
 	v.SetDefault("coordinate_index::residue_rows_fill", false)
 	// Member reports are written only where config/<env>.yml turns them on.
 	v.SetDefault("coordinate_index::residue_member_reports", false)
+	// Archive copies get rows (their conformer counts only) only where config/<env>.yml turns them
+	// on.
+	v.SetDefault("coordinate_index::residue_rows_archive_copies", false)
 	v.SetConfigType("yaml")
 	v.AddConfigPath("config")
 	v.SetConfigName(filename)

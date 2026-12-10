@@ -373,8 +373,10 @@ mutation text has no matching rows.
 ## Residue rows
 
 `cif.ReadCoordinateIndex` also keeps what `CoordinateIndex.ResidueRows` needs: the
-coordinate-index job stores the rows for files in our bucket (`deploy/README.md`,
-"Residue rows"), and the API returns them as a model revision's `residue_data`
+coordinate-index job stores the rows for files in our bucket, and only the
+`conformer_count` of whole-residue rows for archive copies with
+`residue_rows_archive_copies` (`deploy/README.md`, "Residue rows"), and the API
+returns them as a model revision's `residue_data`
 (schema v0.4.0, "Residue rows"). The residues are the ones the conformer counts
 count, with the same keys, mapping and merges, so a residue's `conformer_count` is
 the one the residue filter counts.

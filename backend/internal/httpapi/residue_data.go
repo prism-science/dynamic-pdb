@@ -41,15 +41,21 @@ type revisionResidueData struct {
 // residueDataForRevision builds a model revision's residue_data and residue_data_sources. While
 // residue data sources are off, it returns the revision's own rows only. On, a revision with rows of
 // its own (the archive sync's, or a person's) returns them, with the source its field_sources
-// records. A revision without rows returns the rows Dynamic PDB read from its primary file
+// records, and the conformer counts read from its primary file (ownRowsWithFileConformerCounts). A
+// revision without rows returns the rows Dynamic PDB read from its primary file
 // (residue_value_sets, producer coordinate_read), with uniprot_position from the entry's Deposited
-// model; a file not read yet returns no rows.
+// model; a file not read yet returns no rows. Either way, conformer counts appear only where the
+// residue search has them, from rows of the same read (searchedConformerCountsRead).
 func (s *Server) residueDataForRevision(ctx context.Context, revision domainmodels.ModelRevision) (revisionResidueData, error) {
 	if !s.residueDataSourcesEnabled {
 		return revisionResidueData{rows: residueDataFromModels(revision.Metadata.ResidueData)}, nil
 	}
 	if len(revision.Metadata.ResidueData) > 0 || revision.PrimaryArtifactID == nil {
-		return ownResidueData(revision.Metadata.ResidueData, revision.FieldSources)
+		own, err := ownResidueData(revision.Metadata.ResidueData, revision.FieldSources)
+		if err != nil {
+			return revisionResidueData{}, fmt.Errorf("build the revision's own residue data: %w", err)
+		}
+		return s.ownRowsWithFileConformerCounts(ctx, own, revision)
 	}
 	set, err := s.database.ResidueValueSets.Get(ctx, *revision.PrimaryArtifactID, residuevalues.ProducerCoordinateRead)
 	if errors.Is(err, db.ErrResidueValueSetNotFound) {
@@ -66,10 +72,14 @@ func (s *Server) residueDataForRevision(ctx context.Context, revision domainmode
 	if err != nil {
 		return revisionResidueData{}, fmt.Errorf("decide whether the revision shows rmsf: %w", err)
 	}
-	return fileResidueData(*set, deposited, fileResidueFields{
+	data, err := fileResidueData(*set, deposited, fileResidueFields{
 		ensemble: isEnsembleModel(revision.Metadata),
 		rmsf:     rmsf,
 	})
+	if err != nil {
+		return revisionResidueData{}, fmt.Errorf("build the residue data read from the model file: %w", err)
+	}
+	return s.fileRowsWithShownConformerCounts(ctx, data, *set, revision)
 }
 
 // fileResidueFields says which of the rows and values a model file's read carries a revision
@@ -199,21 +209,7 @@ func fileResidueData(
 		if !has {
 			return nil, nil
 		}
-		stated, err := storedDefinitions(set.Parameters, field)
-		if err != nil {
-			return nil, err
-		}
-		parameters := residueFieldParameters(set.Parameters, field)
-		return &ResidueValueSource{
-			Source:          ResidueValueSourceSourceComputed,
-			SoftwareName:    set.SoftwareName,
-			SoftwareVersion: version,
-			RunId:           ptr(set.RunID),
-			Parameters:      &parameters,
-			ArtifactId:      ptr(set.ArtifactID),
-			Sha256:          set.ArtifactSHA256,
-			Definitions:     definitionsOf(stated, rowKindsWith(rows, value)),
-		}, nil
+		return computedResidueValueSource(set, field, version, rows, value)
 	}
 	bIso, err := computed(present.bIso, "b_iso", set.SoftwareVersion, func(row ResidueData) bool { return row.BIso != nil })
 	if err != nil {
@@ -321,6 +317,34 @@ func residueValueDefinition(name string) (ResidueValueDefinition, error) {
 	default:
 		return "", fmt.Errorf("unknown definition %q", name)
 	}
+}
+
+// computedResidueValueSource is the source of one field's values read from a model file: the read's
+// run, software and the field's rule version, the file, the part of the run's parameters that
+// describes the field (residueFieldParameters), and the field's definitions for the row kinds of
+// rows that have its values (hasValue), as the run states them.
+func computedResidueValueSource(
+	set domainmodels.ResidueValueSet,
+	field string,
+	version *string,
+	rows []ResidueData,
+	hasValue func(ResidueData) bool,
+) (*ResidueValueSource, error) {
+	stated, err := storedDefinitions(set.Parameters, field)
+	if err != nil {
+		return nil, fmt.Errorf("the %s source of the coordinate read: %w", field, err)
+	}
+	parameters := residueFieldParameters(set.Parameters, field)
+	return &ResidueValueSource{
+		Source:          ResidueValueSourceSourceComputed,
+		SoftwareName:    set.SoftwareName,
+		SoftwareVersion: version,
+		RunId:           ptr(set.RunID),
+		Parameters:      &parameters,
+		ArtifactId:      ptr(set.ArtifactID),
+		Sha256:          set.ArtifactSHA256,
+		Definitions:     definitionsOf(stated, rowKindsWith(rows, hasValue)),
+	}, nil
 }
 
 // residueFieldParameters is the part of a coordinate read's run parameters that describes one field:

@@ -49,7 +49,31 @@ cdn:
 	assert.False(t, cfg.CoordinateIndex.MemberCountFill)
 	assert.False(t, cfg.CoordinateIndex.ResidueRows)
 	assert.False(t, cfg.CoordinateIndex.ResidueRowsFill)
+	assert.False(t, cfg.CoordinateIndex.ResidueRowsArchiveCopies)
 	assert.Equal(t, "localhost", cfg.DB.Host)
+}
+
+func Test_should_read_the_archive_copies_switch_from_the_section_and_the_environment_when_both_set_it(t *testing.T) {
+	// given: the section turns residue rows and their archive copies on.
+	writeTestConfig(t, `
+db:
+  host: localhost
+coordinate_index:
+  residue_rows: true
+  residue_rows_archive_copies: true
+`)
+
+	// when: read as the section sets it, then with the environment turning the archive copies off
+	// again, as a rollback would.
+	fromSection, sectionErr := readConfig("test")
+	t.Setenv("DYNAMIC_PDB_COORDINATE_INDEX_RESIDUE_ROWS_ARCHIVE_COPIES", "false")
+	fromEnvironment, environmentErr := readConfig("test")
+
+	// then
+	require.NoError(t, sectionErr)
+	require.NoError(t, environmentErr)
+	assert.True(t, fromSection.CoordinateIndex.ResidueRowsArchiveCopies)
+	assert.False(t, fromEnvironment.CoordinateIndex.ResidueRowsArchiveCopies)
 }
 
 func Test_should_read_the_switches_from_the_section_and_the_environment_when_both_set_them(t *testing.T) {
@@ -144,6 +168,7 @@ func Test_should_store_no_residue_rows_in_any_environment_when_the_repository_co
 			assert.False(t, cfg.CoordinateIndex.ResidueRows)
 			assert.False(t, cfg.CoordinateIndex.ResidueRowsFill)
 			assert.False(t, cfg.CoordinateIndex.ResidueMemberReports)
+			assert.False(t, cfg.CoordinateIndex.ResidueRowsArchiveCopies)
 		})
 	}
 }
