@@ -125,7 +125,7 @@ export const EVALUATIONS_HINT: HintNote = {
     ["RSCC", "Good from 0.90, poor below 0.80."],
     ["Clashscore", "Good below 10, poor from 20."],
     ["MolProbity", "Good below 2, poor from 3."],
-    ["source", "Stored with each model as its source reported them. Where the source gave none, an RSCC, clashscore or MolProbity score may be computed here with cctbx; the model's runs say which."],
+    ["source", "Stored as the model's source reported them. Where the source gave none, an RSCC, clashscore or MolProbity score may be computed with cctbx; the model's runs record which."],
   ],
 };
 
