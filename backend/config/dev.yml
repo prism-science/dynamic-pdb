@@ -75,9 +75,11 @@ compounds:
   archive_files: true
   archive_fill: false
 model_rscc:
-  # Once deploy/values.yaml switches the model-rscc job on, its runs only count the models they
-  # would score until this is false. See deploy/README.md, "Model RSCC job".
-  dry_run: true
+  # Dev writes (S5): each run scores the models that need a value and stores each one in a new
+  # revision of the model. Production still only counts them, until its own PR. To go back to
+  # counting: true here (suspend the CronJob to stop at once); written revisions stay. See
+  # deploy/README.md, "Model RSCC job".
+  dry_run: false
 molprobity:
   # The model-rscc job's MolProbity calculator: a MolProbity score for every model (an Ensemble's is
   # the mean over its members), and a clashscore for every model that is not an archive model and
