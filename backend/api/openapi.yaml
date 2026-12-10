@@ -5,7 +5,7 @@ info:
   # The Dynamic PDB Schema version this API enforces (docs/schema/dynamic-pdb-schema-v<version>.md).
   # Every response carries it in Dynamic-PDB-Schema-Version, and info.version in
   # Dynamic-PDB-API-Version. A test keeps it equal to the schema doc's title and change log.
-  x-dynamic-pdb-schema-version: "0.4.0"
+  x-dynamic-pdb-schema-version: "0.4.1"
   description: |
     Dynamic PDB exposes deposited structural biology data, derived models, the
     programs that produced them, and evaluation metrics through a versioned

@@ -322,11 +322,20 @@ func (index CoordinateIndex) ResidueRows() ResidueRows {
 	return result
 }
 
-// MemberPooling is how a value pooled over a file's members says so (schema v0.4.0, "Ensembles"):
-// each member weighs the same. The rows of a file with several model frames (rowMembers) and the
-// rmsf of an ensemble (ResidueRMSFMethod) both state it, so the API can return one wording for both.
+// MemberPooling is how the rmsf of an ensemble (ResidueRMSFMethod) says it pools the file's members
+// (schema v0.4.1, "residue_data_sources", rmsf): each member counts once per atom, so the members
+// weigh the same.
 func MemberPooling(members int) string {
 	return fmt.Sprintf("pooled over %d members, equal weights", members)
+}
+
+// BIsoPooling is how the b_iso of a file with several model frames (rowMembers) says it pools the
+// file's members (schema v0.4.1, "Ensembles"): no member carries a weight of its own, and the value
+// is the occupancy-weighted mean over the heavy atoms of all members, so a member with more atoms or
+// higher occupancies in a residue counts for more there. It is not the mean of the members' values,
+// which "equal weights" (MemberPooling) would suggest.
+func BIsoPooling(members int) string {
+	return fmt.Sprintf("pooled over %d members, no member weights; occupancy-weighted over their atoms", members)
 }
 
 // rowMembers is the N of "pooled over N members" for a file's rows: the file's member count

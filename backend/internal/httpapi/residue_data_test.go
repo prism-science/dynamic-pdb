@@ -235,6 +235,32 @@ func Test_should_keep_a_fields_own_rows_rule_when_the_run_also_says_which_rows_a
 	assert.Equal(t, map[string]any{"whole_residue_row": "mean B", "rows": runRows}, bIso)
 }
 
+func Test_should_keep_a_fields_own_pooling_when_the_run_says_what_its_rows_pool(t *testing.T) {
+	// given a run of an ensemble's read: its rows' b_iso pools the members by their atoms, while the
+	// rmsf rule pools them with equal weights and says so itself
+	parameters := map[string]any{
+		"fields": map[string]any{
+			"b_iso": map[string]any{"whole_residue_row": "mean B"},
+			"rmsf":  map[string]any{"per_atom": "rmsd", "pooling": "pooled over 5 members, equal weights"},
+		},
+		"members": 5,
+		"pooling": "pooled over 5 members, no member weights; occupancy-weighted over their atoms",
+	}
+
+	// when
+	bIso := residueFieldParameters(parameters, "b_iso")
+	rmsf := residueFieldParameters(parameters, "rmsf")
+
+	// then b_iso gets the rows' pooling, and rmsf keeps its own, with the run's members for both
+	assert.Equal(t, map[string]any{
+		"whole_residue_row": "mean B", "members": 5,
+		"pooling": "pooled over 5 members, no member weights; occupancy-weighted over their atoms",
+	}, bIso)
+	assert.Equal(t, map[string]any{
+		"per_atom": "rmsd", "members": 5, "pooling": "pooled over 5 members, equal weights",
+	}, rmsf)
+}
+
 func Test_should_return_whole_residue_rows_only_without_occupancy_or_conformer_count_when_the_revision_is_an_ensemble(t *testing.T) {
 	// given: an Ensemble's read, with what its rows pool.
 	ensemble := domainmodels.StructureModelTypeEnsemble
@@ -243,7 +269,7 @@ func Test_should_return_whole_residue_rows_only_without_occupancy_or_conformer_c
 	multiconformer := domainmodels.StructureModelTypeMulticonformer
 	set := coordinateReadSet()
 	set.Parameters["members"] = 2
-	set.Parameters["pooling"] = "pooled over 2 members, equal weights"
+	set.Parameters["pooling"] = "pooled over 2 members, no member weights; occupancy-weighted over their atoms"
 
 	// when
 	data, err := fileResidueData(set, nil, fileResidueFields{ensemble: isEnsembleModel(byType)})
@@ -264,7 +290,8 @@ func Test_should_return_whole_residue_rows_only_without_occupancy_or_conformer_c
 	assert.Nil(t, data.sources.Occupancy)
 	assert.Equal(t, &ResidueValueDefinitions{WholeResidue: ptr(ResidueValueDefinitionWeightedMean)}, data.sources.BIso.Definitions)
 	assert.Equal(t, 2, (*data.sources.BIso.Parameters)["members"])
-	assert.Equal(t, "pooled over 2 members, equal weights", (*data.sources.BIso.Parameters)["pooling"])
+	assert.Equal(t, "pooled over 2 members, no member weights; occupancy-weighted over their atoms",
+		(*data.sources.BIso.Parameters)["pooling"])
 	assert.True(t, isEnsembleModel(byMembers))
 	assert.False(t, isEnsembleModel(domainmodels.ModelMetadata{ModelType: &multiconformer}))
 }
@@ -361,8 +388,9 @@ func Test_should_fail_when_a_stored_row_has_a_key_it_does_not_know(t *testing.T)
 }
 
 // rmsfReadSet is coordinateReadSet with the rmsf of an ensemble file: on the whole-residue rows, with
-// the rmsf rule in the run's parameters, and what the file's rows pool. One conformer row carries a
-// value too, which no read writes, to show the API never returns rmsf on a conformer row.
+// the rmsf rule in the run's parameters (pooling with equal weights), and what the file's rows' b_iso
+// pools (by the members' atoms). One conformer row carries a value too, which no read writes, to show
+// the API never returns rmsf on a conformer row.
 func rmsfReadSet() domainmodels.ResidueValueSet {
 	set := coordinateReadSet()
 	set.Parameters["fields"].(map[string]any)["rmsf"] = map[string]any{
@@ -371,7 +399,7 @@ func rmsfReadSet() domainmodels.ResidueValueSet {
 		"pooling": "pooled over 20 members, equal weights",
 	}
 	set.Parameters["members"] = 20
-	set.Parameters["pooling"] = "pooled over 20 members, equal weights"
+	set.Parameters["pooling"] = "pooled over 20 members, no member weights; occupancy-weighted over their atoms"
 	set.Rows[0].RMSF = ptr(0.48)
 	set.Rows[1].RMSF = ptr(0.9)
 	set.Rows[3].RMSF = ptr(0.36)
@@ -408,6 +436,8 @@ func Test_should_return_rmsf_on_whole_residue_rows_with_a_source_naming_its_rule
 		"residue_mapping_file": "6f1c1b4e-0d5a-4c39-9a8e-2b7f0c3d4e5a",
 		"members":              20, "pooling": "pooled over 20 members, equal weights",
 	}, *data.sources.Rmsf.Parameters)
+	assert.Equal(t, "pooled over 20 members, no member weights; occupancy-weighted over their atoms",
+		(*data.sources.BIso.Parameters)["pooling"], "b_iso keeps what the rows pool; rmsf its own rule's")
 	assert.Nil(t, data.sources.ConformerCount, "an Ensemble has no conformer_count")
 }
 

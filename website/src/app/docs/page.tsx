@@ -36,8 +36,8 @@ const GROUP_LINKS: Record<string, { title: string; body: string; href: string }[
   Overview: [
     {
       title: "Dynamic PDB Schema",
-      body: "Field definitions and validation rules applied to all submissions (v0.4.0).",
-      href: "https://github.com/prism-science/dynamic-pdb/blob/main/docs/schema/dynamic-pdb-schema-v0.4.0.md",
+      body: "Field definitions and validation rules applied to all submissions (v0.4.1).",
+      href: "https://github.com/prism-science/dynamic-pdb/blob/main/docs/schema/dynamic-pdb-schema-v0.4.1.md",
     },
   ],
 };

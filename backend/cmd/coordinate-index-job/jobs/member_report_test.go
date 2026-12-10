@@ -182,7 +182,7 @@ func Test_should_record_the_members_and_the_report_in_the_run_when_saving_an_ens
 	// then: the run says what the rows pool, and describes the report written with them.
 	require.NoError(t, err)
 	assert.Equal(t, 2, write.Parameters["members"])
-	assert.Equal(t, "pooled over 2 members, equal weights", write.Parameters["pooling"])
+	assert.Equal(t, "pooled over 2 members, no member weights; occupancy-weighted over their atoms", write.Parameters["pooling"])
 	report, ok := write.Parameters["member_report"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, reportID.String(), report["artifact_id"])
