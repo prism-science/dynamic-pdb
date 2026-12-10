@@ -285,7 +285,9 @@ func Test_should_return_no_sources_when_no_field_of_the_own_rows_has_a_value(t *
 }
 
 func Test_should_not_read_the_file_when_the_revision_is_an_ensemble_or_has_no_file(t *testing.T) {
-	// given: sources on; the server has no database, so reading the file's rows would panic.
+	// given: sources on; the server has no database, so reading the file's rows would panic. The
+	// rows come from revisionRows: residueDataForRevision then reads the file's per-residue RSCC set
+	// (withComputedRSCC), which needs the database for any revision with a file, an Ensemble's too.
 	server := (&Server{}).WithResidueDataSources(true)
 	ensemble := domainmodels.StructureModelTypeEnsemble
 	artifactID := uuid.New()
@@ -298,7 +300,7 @@ func Test_should_not_read_the_file_when_the_revision_is_an_ensemble_or_has_no_fi
 
 	for _, revision := range []domainmodels.ModelRevision{withoutFile, ensembleRevision} {
 		// when
-		data, err := server.residueDataForRevision(context.Background(), revision)
+		data, err := server.revisionRows(context.Background(), revision)
 
 		// then: the own rows, with no count.
 		require.NoError(t, err)
@@ -306,4 +308,8 @@ func Test_should_not_read_the_file_when_the_revision_is_an_ensemble_or_has_no_fi
 		require.NotNil(t, data.sources)
 		assert.Nil(t, data.sources.ConformerCount)
 	}
+	// and a revision without a file reads no per-residue RSCC set either.
+	data, err := server.residueDataForRevision(context.Background(), withoutFile)
+	require.NoError(t, err)
+	assert.Equal(t, []*int{nil, nil}, conformerCounts(data.rows))
 }

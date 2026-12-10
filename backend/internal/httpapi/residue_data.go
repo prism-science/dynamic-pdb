@@ -45,11 +45,30 @@ type revisionResidueData struct {
 // revision without rows returns the rows Dynamic PDB read from its primary file
 // (residue_value_sets, producer coordinate_read), with uniprot_position from the entry's Deposited
 // model; a file not read yet returns no rows. Either way, conformer counts appear only where the
-// residue search has them, from rows of the same read (searchedConformerCountsRead).
+// residue search has them, from rows of the same read (searchedConformerCountsRead), and the
+// per-residue RSCC the model RSCC job computed for the primary file, from data the revision links
+// (GetForRevision), replaces RCSB's rscc (withComputedRSCC).
 func (s *Server) residueDataForRevision(ctx context.Context, revision domainmodels.ModelRevision) (revisionResidueData, error) {
 	if !s.residueDataSourcesEnabled {
 		return revisionResidueData{rows: residueDataFromModels(revision.Metadata.ResidueData)}, nil
 	}
+	data, err := s.revisionRows(ctx, revision)
+	if err != nil || revision.PrimaryArtifactID == nil {
+		return data, err
+	}
+	set, err := s.database.ResidueValueSets.GetForRevision(ctx, revision.ID, *revision.PrimaryArtifactID, residuevalues.ProducerRSCC)
+	if errors.Is(err, db.ErrResidueValueSetNotFound) {
+		return data, nil
+	}
+	if err != nil {
+		return revisionResidueData{}, fmt.Errorf("get the per-residue rscc of the model file: %w", err)
+	}
+	return withComputedRSCC(data, set)
+}
+
+// revisionRows is a revision's own rows, or else its primary file's, with their sources
+// (residueDataForRevision).
+func (s *Server) revisionRows(ctx context.Context, revision domainmodels.ModelRevision) (revisionResidueData, error) {
 	if len(revision.Metadata.ResidueData) > 0 || revision.PrimaryArtifactID == nil {
 		own, err := ownResidueData(revision.Metadata.ResidueData, revision.FieldSources)
 		if err != nil {

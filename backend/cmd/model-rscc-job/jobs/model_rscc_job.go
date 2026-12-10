@@ -1,8 +1,9 @@
 // Package jobs is the model-rscc job: it gives every X-ray model with its entry's deposited
 // structure factors a whole-model RSCC (CC_mask), computed with the pinned cctbx by
 // backend/mmtbx/scripts/model_rscc.py, and stores each value in a new revision of the model with
-// the run that computed it. When MolProbity is switched on, its calculator (molprobity.go) scores
-// the same models after the RSCC, and the job writes both kinds' values in one revision.
+// the run that computed it. The same run's per-residue RSCC is stored on the whole-residue rows of
+// the model file (residue_rscc.go). When MolProbity is switched on, its calculator (molprobity.go)
+// scores the same models after the RSCC, and the job writes both kinds' values in one revision.
 package jobs
 
 import (
@@ -15,10 +16,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"dynamic-pdb/backend/internal/db"
 	revisions "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/mmtbx"
 	"dynamic-pdb/backend/internal/modelcomputation"
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/residuevalues"
 )
 
 const (
@@ -26,6 +29,8 @@ const (
 	runRef = "rscc"
 	// rsccName names the value in change summaries.
 	rsccName = "whole-model RSCC (CC_mask)"
+	// residueRSCCName names the per-residue values in change summaries.
+	residueRSCCName = "per-residue RSCC"
 	// reportFilename is the name of the run's output file: the script's JSON report.
 	reportFilename = "model_rscc.json"
 	// dataFilename is the structure-factor file in the run's working directory; the run's command
@@ -56,10 +61,12 @@ type Scorer interface {
 // NewModelRSCCJob is the job that scores the models in the model_rscc queue (queue) one at a time,
 // then with each of later, the calculators after the RSCC. Several pods share the queues. scorer is
 // the image's runner: it also checks the later calculators' scripts, which run in the same image.
+// residues reads the model files' residue rows, which the per-residue values are stored on.
 func NewModelRSCCJob(
 	queue modelcomputation.Queue,
 	files modelcomputation.Files,
 	scorer Scorer,
+	residues ResidueRows,
 	writer modelcomputation.Writer,
 	cfg Config,
 	logger *slog.Logger,
@@ -68,14 +75,18 @@ func NewModelRSCCJob(
 	if scorer == nil {
 		return nil, errors.New("model rscc job: scorer is required")
 	}
-	calculators := append([]modelcomputation.Calculator{{Computation: &RSCC{scorer: scorer}, Queue: queue}}, later...)
+	if residues == nil {
+		return nil, errors.New("model rscc job: residue rows are required")
+	}
+	calculators := append([]modelcomputation.Calculator{{Computation: &RSCC{scorer: scorer, residues: residues}, Queue: queue}}, later...)
 	return modelcomputation.NewJob(calculators, scorer, files, writer, cfg, logger)
 }
 
 // RSCC is the model_rscc kind's computation: a whole-model RSCC from the model's coordinate file
-// and its entry's deposited structure factors.
+// and its entry's deposited structure factors, and the per-residue RSCC of the same run.
 type RSCC struct {
-	scorer Scorer
+	scorer   Scorer
+	residues ResidueRows
 }
 
 func (c *RSCC) Name() string {
@@ -134,7 +145,9 @@ func staleValue(claim models.ModelComputationClaim) []modelcomputation.Stale {
 	return []modelcomputation.Stale{{Key: models.MetricKeyRSCC, MetricID: *claim.StaleRSCCMetricID, Name: rsccName}}
 }
 
-// score is Score without the stale value.
+// score is Score without the stale value. A model with a current value is scored only when its
+// file needs per-residue values (claim.ResidueRSCCDue) and has the coordinate read's rows for them.
+// The file's rows are read before the script runs, so a failed read wastes no run.
 func (c *RSCC) score(
 	ctx context.Context,
 	claim models.ModelComputationClaim,
@@ -143,9 +156,20 @@ func (c *RSCC) score(
 	if stop := ineligible(claim); stop != nil {
 		return *stop, nil
 	}
-	if claim.CurrentRSCCMetricID != nil && !claim.Rescore {
+	current := claim.CurrentRSCCMetricID != nil && !claim.Rescore
+	if current && !claim.ResidueRSCCDue {
+		return modelcomputation.Current(*claim.RevisionID, currentDetail(claim)), nil
+	}
+	read, err := readCoordinateRows(ctx, c.residues, claim.ModelFile.ArtifactID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return modelcomputation.Stopped(), nil
+		}
+		return modelcomputation.Retry(reasonResidueRowsUnreadable, err), nil
+	}
+	if current && read == nil {
 		return modelcomputation.Current(*claim.RevisionID,
-			"the active revision already has a current rscc: metric "+claim.CurrentRSCCMetricID.String()), nil
+			currentDetail(claim)+"; the file has no residue rows to store per-residue values on"), nil
 	}
 	modelFile, stop := workspace.FetchModel(ctx, *claim.ModelFile)
 	if stop != nil {
@@ -168,24 +192,44 @@ func (c *RSCC) score(
 	case mmtbx.RSCCStatusNoValue:
 		return modelcomputation.NoValue(rscc.Reason, rscc.Detail), nil
 	case mmtbx.RSCCStatusOK:
-		return values(claim, rscc, runStarted, runFinished)
+		return values(claim, rscc, read, runStarted, runFinished)
 	default:
 		return modelcomputation.Verdict{}, fmt.Errorf("unknown rscc status %q", rscc.Status)
 	}
 }
 
-// values is the run and the metric the job writes in the model's new revision.
+// currentDetail says why a model with a current value needs no new one.
+func currentDetail(claim models.ModelComputationClaim) string {
+	return "the active revision already has a current rscc: metric " + claim.CurrentRSCCMetricID.String()
+}
+
+// values is the run and the values the job writes: the whole-model metric in the model's new
+// revision, and the per-residue values on the file's residue rows (read; nil when the file has
+// none yet, which leaves the model due for them). A model whose current value the run gives again
+// gets only its per-residue values, without a new revision.
 func values(
 	claim models.ModelComputationClaim,
 	rscc mmtbx.RSCCResult,
+	read *coordinateRead,
 	runStarted time.Time,
 	runFinished time.Time,
 ) (modelcomputation.Verdict, error) {
+	if rscc.Value == nil || rscc.PerResidue == nil {
+		return modelcomputation.Failed(modelcomputation.ReasonScriptError,
+			errors.New("the script's ok result has no value or no per-residue values")), nil
+	}
 	parameters, err := modelcomputation.RunParameters(rscc.Parameters, rscc.Script)
 	if err != nil {
 		return modelcomputation.Verdict{}, fmt.Errorf("run parameters: %w", err)
 	}
-	return modelcomputation.WriteValues(modelcomputation.Values{
+	residues, err := residueValues(claim, rscc, read)
+	if err != nil {
+		return modelcomputation.Verdict{}, err
+	}
+	if perResidue, ok := parameters["per_residue"].(map[string]any); ok {
+		perResidue["matched_to"] = residueMatchRule
+	}
+	written := modelcomputation.Values{
 		Summary: changeSummary(claim, rscc),
 		Run: revisions.ComputedRun{
 			Ref:             runRef,
@@ -199,18 +243,81 @@ func values(
 			Inputs:          []uuid.UUID{claim.ModelFile.ArtifactID, claim.DataFile.ArtifactID},
 		},
 		ReportFilename: reportFilename,
-		Report:         rscc.Report,
-		Metrics: []revisions.ComputedMetric{{
-			Key:      models.MetricKeyRSCC,
-			Value:    *rscc.Value,
-			RunRef:   runRef,
-			Replaces: claim.RSCCMetricID,
-		}},
-	}), nil
+		Report:         residues.report,
+		OtherFiles:     residues.files,
+		ResidueSets:    residues.sets,
+		Detail:         residues.detail,
+	}
+	unchanged := claim.CurrentRSCCMetricID != nil && !claim.Rescore && claim.CurrentRSCCValue != nil &&
+		*claim.CurrentRSCCValue == *rscc.Value
+	if unchanged && len(residues.sets) > 0 {
+		written.Summary = "Added " + residueRSCCName + " computed with " + softwareOf(rscc)
+		return modelcomputation.WriteValues(written), nil
+	}
+	written.Metrics = []revisions.ComputedMetric{{
+		Key:      models.MetricKeyRSCC,
+		Value:    *rscc.Value,
+		RunRef:   runRef,
+		Replaces: claim.RSCCMetricID,
+	}}
+	return modelcomputation.WriteValues(written), nil
+}
+
+// residueOutputs are what the run stores for its per-residue values: the file's set, an
+// Ensemble's member report, the JSON report without the members' rows, and why values are missing.
+type residueOutputs struct {
+	sets   []modelcomputation.ResidueSet
+	files  []modelcomputation.File
+	report []byte
+	detail string
+}
+
+// residueValues matches the run's per-residue values to the file's rows (matchResidues,
+// memberReport); without a coordinate read (nil) it stores none and says so.
+func residueValues(claim models.ModelComputationClaim, rscc mmtbx.RSCCResult, read *coordinateRead) (residueOutputs, error) {
+	var outputs residueOutputs
+	var memberReportName *string
+	if read == nil {
+		outputs.detail = "per-residue rscc not stored: the file has no residue rows yet"
+	} else {
+		matched, unmatched := matchResidues(read.rows, rscc.PerResidue.Residues)
+		outputs.sets = []modelcomputation.ResidueSet{{
+			ArtifactID: claim.ModelFile.ArtifactID,
+			Set: db.RunResidueValueSet{
+				Producer:          residuevalues.ProducerRSCC,
+				RulesVersion:      rscc.Script.Version,
+				Rows:              matched,
+				UnmatchedResidues: unmatched,
+				MatchedReadAt:     read.readAt,
+			},
+		}}
+		if unmatched > 0 {
+			outputs.detail = fmt.Sprintf("per-residue rscc: %d of %d residues matched no residue row of the file",
+				unmatched, len(rscc.PerResidue.Residues))
+		}
+		content, err := memberReport(read.rows, rscc.PerResidue.PerMember)
+		if err != nil {
+			return residueOutputs{}, fmt.Errorf("member report: %w", err)
+		}
+		if content != nil {
+			outputs.files = []modelcomputation.File{{Filename: memberReportFilename, Format: memberReportFormat, Content: content}}
+			memberReportName = new(memberReportFilename)
+		}
+	}
+	report, err := storedReport(rscc.Report, memberReportName)
+	if err != nil {
+		return residueOutputs{}, fmt.Errorf("stored report: %w", err)
+	}
+	outputs.report = report
+	return outputs, nil
+}
+
+func softwareOf(rscc mmtbx.RSCCResult) string {
+	return strings.TrimSpace(rscc.Software.Name + " " + rscc.Software.Version)
 }
 
 func changeSummary(claim models.ModelComputationClaim, rscc mmtbx.RSCCResult) string {
-	software := strings.TrimSpace(rscc.Software.Name + " " + rscc.Software.Version)
+	software := softwareOf(rscc)
 	if claim.RSCCMetricID != nil {
 		return "Recomputed " + rsccName + " with " + software
 	}

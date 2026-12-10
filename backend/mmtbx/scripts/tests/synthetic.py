@@ -10,8 +10,10 @@ altloc_atoms gives the same helix with SER side chains in two conformers (altloc
 ALTLOC_RESIDUES, each conformer at the occupancy asked for. Data computed from it use those
 occupancies, so a model with other occupancies is off the data.
 
-Run as a program it writes one model and its data, for the job's integration test:
-  python synthetic.py --model model.cif --data structure_factors.cif
+Run as a program it writes one model and its data, for the job's integration test, and with
+--ensemble also a two-member Ensemble of the helix (ENSEMBLE_SHIFT apart, each at occupancy 0.5, as
+ensemble refinement writes its members), scored against the same data:
+  python synthetic.py --model model.cif --data structure_factors.cif [--ensemble ensemble.cif]
 """
 from __future__ import absolute_import, division, print_function
 
@@ -42,6 +44,9 @@ SIDE_CHAINS = {
 }
 # The conformers' occupancies in the altloc data.
 TRUE_OCCUPANCIES = (("A", 0.7), ("B", 0.3))
+
+# How far the second member of the --ensemble model sits from the first, in x, y and z (A).
+ENSEMBLE_SHIFT = (0.4, 0.3, -0.2)
 
 # One atom. occupancy None means the member's occupancy (pdb_text's occupancy argument).
 Atom = collections.namedtuple(
@@ -200,12 +205,16 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--model", required=True, help="where to write the model (mmCIF)")
   parser.add_argument("--data", required=True, help="where to write its structure factors (mmCIF)")
+  parser.add_argument("--ensemble", help="where to also write a two-member Ensemble of the helix (mmCIF)")
   args = parser.parse_args()
   members = [helix_atoms()]
   with open(args.model, "w") as model:
     model.write(model_cif(members))
   with open(args.data, "w") as data:
     data.write(structure_factors_cif([("r0testsf", members)]))
+  if args.ensemble:
+    with open(args.ensemble, "w") as ensemble:
+      ensemble.write(model_cif([helix_atoms(), helix_atoms(shift=ENSEMBLE_SHIFT)], occupancy=0.5))
 
 
 if __name__ == "__main__":

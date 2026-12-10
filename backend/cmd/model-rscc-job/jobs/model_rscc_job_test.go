@@ -26,6 +26,7 @@ import (
 	"dynamic-pdb/backend/internal/mmtbx"
 	"dynamic-pdb/backend/internal/modelcomputation"
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/residuevalues"
 	"dynamic-pdb/backend/internal/services/cdn"
 )
 
@@ -241,6 +242,7 @@ func okResult() mmtbx.RSCCResult {
 		Software:   mmtbx.Software{Name: "cctbx", Version: pinnedVersion},
 		Script:     mmtbx.Script{Name: mmtbx.RSCCScript, Version: "1", SHA256: strings.Repeat("c", 64)},
 		Parameters: parameters,
+		PerResidue: &mmtbx.RSCCPerResidue{},
 		Report:     []byte(reportJSON),
 		Command:    testCommand,
 	}
@@ -303,11 +305,12 @@ func testConfig() Config {
 }
 
 type testJob struct {
-	job    *modelcomputation.Job
-	queue  *fakeQueue
-	files  *fakeFiles
-	scorer *fakeScorer
-	writer *fakeWriter
+	job      *modelcomputation.Job
+	queue    *fakeQueue
+	files    *fakeFiles
+	scorer   *fakeScorer
+	residues *fakeResidueRows
+	writer   *fakeWriter
 }
 
 func newTestJob(t *testing.T, queue *fakeQueue, files *fakeFiles, cfg Config) testJob {
@@ -315,17 +318,19 @@ func newTestJob(t *testing.T, queue *fakeQueue, files *fakeFiles, cfg Config) te
 	cfg.WorkDir = t.TempDir()
 	scorer := &fakeScorer{version: pinnedVersion, result: okResult()}
 	writer := &fakeWriter{outcome: revisions.ComputedOutcome{Status: revisions.ComputedWritten, RevisionID: uuid.New()}}
-	job, err := NewModelRSCCJob(queue, files, scorer, writer, cfg, slog.New(slog.DiscardHandler))
+	residues := newFakeResidueRows()
+	job, err := NewModelRSCCJob(queue, files, scorer, residues, writer, cfg, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	job.SetClock(func() time.Time { return testNow })
-	return testJob{job: job, queue: queue, files: files, scorer: scorer, writer: writer}
+	return testJob{job: job, queue: queue, files: files, scorer: scorer, residues: residues, writer: writer}
 }
 
 func Test_should_write_the_value_with_its_run_inputs_and_report_and_finish_the_row_done_when_the_script_gives_a_value(t *testing.T) {
-	// given
+	// given: a file the coordinate read found no residues in
 	files := newFakeFiles()
 	claim := eligibleClaim(t, files)
 	test := newTestJob(t, newFakeQueue(claim), files, testConfig())
+	test.residues.rows[claim.ModelFile.ArtifactID] = []residuevalues.Row{}
 
 	// when
 	err := test.job.Run(context.Background())
@@ -371,6 +376,12 @@ func Test_should_write_the_value_with_its_run_inputs_and_report_and_finish_the_r
 	}, report)
 
 	assert.Equal(t, []revisions.ComputedMetric{{Key: models.MetricKeyRSCC, Value: 0.9666, RunRef: runRef}}, change.Metrics)
+	assert.Equal(t, []revisions.ComputedResidueSet{{
+		RunRef:     runRef,
+		ArtifactID: claim.ModelFile.ArtifactID,
+		Set: db.RunResidueValueSet{Producer: residuevalues.ProducerRSCC, RulesVersion: "1", Rows: []residuevalues.Row{},
+			MatchedReadAt: coordinateReadAt},
+	}}, test.writer.changes[0].ResidueSets)
 	assert.Equal(t, models.ModelComputationResult{
 		Status:          models.ModelComputationStatusDone,
 		ModelArtifactID: claim.ModelFile.ArtifactID,
@@ -795,7 +806,7 @@ func Test_should_refuse_a_config_without_limits_when_the_job_is_made(t *testing.
 			change(&cfg)
 
 			// when
-			_, err := NewModelRSCCJob(newFakeQueue(), newFakeFiles(), &fakeScorer{}, &fakeWriter{}, cfg, nil)
+			_, err := NewModelRSCCJob(newFakeQueue(), newFakeFiles(), &fakeScorer{}, newFakeResidueRows(), &fakeWriter{}, cfg, nil)
 
 			// then
 			require.Error(t, err)

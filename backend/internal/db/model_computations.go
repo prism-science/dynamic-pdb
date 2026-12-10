@@ -12,6 +12,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/residuevalues"
 )
 
 // ErrModelComputationClaimSuperseded means the claim no longer holds its row: the row is gone or
@@ -96,7 +97,8 @@ func (r *ModelComputationsRepository) DueModelRSCCCount(ctx context.Context, sof
 // either needs a whole-model RSCC or holds a stale one:
 //   - needs one: the entry's structure method is the placeholder method (X-ray), the revision
 //     links the entry's deposited structure-factor file and has no current rscc metric
-//     (currentRSCCCondition, with the software placeholders);
+//     (currentRSCCCondition, with the software placeholders), or has one but its coordinate file
+//     needs per-residue values (residueRSCCDueCondition): one more run stores them;
 //   - holds a stale one (staleRSCCCondition): the calculator's own rscc from other files, for
 //     example after a revision that no longer links the deposited structure factors. The
 //     calculator gets no value for it and removes the stale one.
@@ -117,13 +119,13 @@ func modelRSCCDue(method string, softwareName string, softwareVersion string) st
 			            where link.model_revision_id = revision.id
 			              and ` + depositedStructureFactorsCondition + `
 			          )
-			          and not exists (
+			          and (not exists (
 			            select 1
 			            from model_revision_metrics held
 			            join metrics on metrics.id = held.metric_id
 			            where held.model_revision_id = revision.id
 			              and ` + currentRSCCCondition(softwareName, softwareVersion) + `
-			          ))
+			          ) or ` + residueRSCCDueCondition(softwareName, softwareVersion) + `))
 			      or exists (
 			        select 1
 			        from model_revision_metrics held
@@ -149,9 +151,15 @@ func currentRSCCCondition(softwareName string, softwareVersion string) string {
 // rsccReadRevisionFiles holds for the metric "metrics" of the model revision "revision" (of the
 // active entry revision "entry") when its run read the revision's coordinate file and the entry's
 // deposited structure-factor file the revision links.
-const rsccReadRevisionFiles = `exists (
+var rsccReadRevisionFiles = runReadRevisionFiles("metrics.run_id")
+
+// runReadRevisionFiles holds when the run whose ID is the column runID read the coordinate file of
+// the model revision "revision" (of the active entry revision "entry") and the entry's deposited
+// structure-factor file the revision links.
+func runReadRevisionFiles(runID string) string {
+	return `exists (
 			          select 1 from run_artifacts input
-			          where input.run_id = metrics.run_id
+			          where input.run_id = ` + runID + `
 			            and input.direction = 'input'
 			            and input.artifact_id = revision.primary_artifact_id
 			        )
@@ -161,17 +169,54 @@ const rsccReadRevisionFiles = `exists (
 			          join model_revision_artifacts link
 			            on link.artifact_id = input.artifact_id and link.model_revision_id = revision.id
 			          join artifacts data on data.id = input.artifact_id
-			          where input.run_id = metrics.run_id
+			          where input.run_id = ` + runID + `
 			            and input.direction = 'input'
 			            and ` + depositedStructureFactorsCondition + `
 			        )`
+}
+
+// residueRSCCDueCondition holds when the coordinate file of the model revision "revision" needs
+// per-residue RSCC values (issue #241): it has the coordinate read's residue rows, which the values
+// are matched to, and no current per-residue rscc set. A set is current when it comes from the
+// software the placeholders softwareName and softwareVersion name, its run read that file, and it
+// was matched to the file's current read (read_at, RunResidueValueSet.MatchedReadAt) or has a value
+// for as many residues as that read has whole-residue rows: a later read that numbers more residues
+// (the entry gained the deposited mmCIF that maps them) queues the model once, while a read that
+// gives the same rows (a new reader version) costs no mmtbx run. A file without residue rows waits
+// for its coordinate read; one stored set, even an empty one, ends the wait.
+//
+// The structure factors the set's run read are not checked here: the job stores a set with each
+// whole-model value, so data the revision no longer links make that value stale and are scored
+// again through it, and two models that share a file but not their data would otherwise each
+// replace the other's set on every run. The API shows a set only for a revision that links every
+// file its run read (ResidueValueSetsRepository.GetForRevision).
+func residueRSCCDueCondition(softwareName string, softwareVersion string) string {
+	return `exists (
+			          select 1 from residue_value_sets coordinates
+			          where coordinates.artifact_id = revision.primary_artifact_id
+			            and coordinates.producer = '` + string(residuevalues.ProducerCoordinateRead) + `'
+			            and not exists (
+			              select 1
+			              from residue_value_sets residues
+			              join runs on runs.id = residues.run_id
+			              join run_artifacts input
+			                on input.run_id = residues.run_id and input.direction = 'input'
+			                   and input.artifact_id = residues.artifact_id
+			              where residues.artifact_id = coordinates.artifact_id
+			                and residues.producer = '` + string(residuevalues.ProducerRSCC) + `'
+			                and runs.software_name = ` + softwareName + `
+			                and runs.software_version = ` + softwareVersion + `
+			                and (residues.read_at = coordinates.read_at or residues.residues = coordinates.residues)
+			            )
+			        )`
+}
 
 // staleRSCCCondition holds for the metric "metrics" of the model revision "revision" (of the
 // active entry revision "entry") when it is an rscc the RSCC calculator made from other files than
 // the revision's (rsccReadRevisionFiles): its run is named models.ModelRSCCRunName and the system
 // user created it, as the computed revision writer does. An rscc from elsewhere (an upload) is
 // never stale: only the calculator's own values are removed.
-const staleRSCCCondition = `metrics.key = 'rscc'
+var staleRSCCCondition = `metrics.key = 'rscc'
 			        and exists (
 			          select 1 from runs
 			          where runs.id = metrics.run_id and runs.name = '` + models.ModelRSCCRunName + `'
@@ -224,34 +269,36 @@ const depositedStructureFactorsCondition = `data.type = 'structure_factors'
 			            || btrim(entry.metadata -> 'external_refs' ->> 'pdb') || '-sf.cif')`
 
 type modelComputationClaimRow struct {
-	ModelID             string         `db:"model_id"`
-	ClaimID             uuid.UUID      `db:"claim_id"`
-	Attempts            int            `db:"attempts"`
-	QueuedArtifactID    uuid.UUID      `db:"queued_artifact_id"`
-	EntryID             string         `db:"entry_id"`
-	EntryState          string         `db:"entry_state"`
-	ModelState          string         `db:"model_state"`
-	Method              sql.NullString `db:"method"`
-	PDBID               sql.NullString `db:"pdb_id"`
-	RevisionID          uuid.NullUUID  `db:"revision_id"`
-	EntryRevisionID     uuid.NullUUID  `db:"entry_revision_id"`
-	ModelArtifactID     uuid.NullUUID  `db:"model_artifact_id"`
-	ModelName           sql.NullString `db:"model_name"`
-	ModelFormat         sql.NullString `db:"model_format"`
-	ModelURI            sql.NullString `db:"model_uri"`
-	ModelCopyStatus     sql.NullString `db:"model_copy_status"`
-	ModelStoredURI      sql.NullString `db:"model_stored_uri"`
-	DataArtifactID      uuid.NullUUID  `db:"data_artifact_id"`
-	DataName            sql.NullString `db:"data_name"`
-	DataFormat          sql.NullString `db:"data_format"`
-	DataURI             sql.NullString `db:"data_uri"`
-	DataCopyStatus      sql.NullString `db:"data_copy_status"`
-	DataStoredURI       sql.NullString `db:"data_stored_uri"`
-	RSCCMetricID        uuid.NullUUID  `db:"rscc_metric_id"`
-	CurrentRSCCMetricID uuid.NullUUID  `db:"current_rscc_metric_id"`
-	StaleRSCCMetricID   uuid.NullUUID  `db:"stale_rscc_metric_id"`
-	Rescore             bool           `db:"rescore"`
-	Kind                string         `db:"kind"`
+	ModelID             string          `db:"model_id"`
+	ClaimID             uuid.UUID       `db:"claim_id"`
+	Attempts            int             `db:"attempts"`
+	QueuedArtifactID    uuid.UUID       `db:"queued_artifact_id"`
+	EntryID             string          `db:"entry_id"`
+	EntryState          string          `db:"entry_state"`
+	ModelState          string          `db:"model_state"`
+	Method              sql.NullString  `db:"method"`
+	PDBID               sql.NullString  `db:"pdb_id"`
+	RevisionID          uuid.NullUUID   `db:"revision_id"`
+	EntryRevisionID     uuid.NullUUID   `db:"entry_revision_id"`
+	ModelArtifactID     uuid.NullUUID   `db:"model_artifact_id"`
+	ModelName           sql.NullString  `db:"model_name"`
+	ModelFormat         sql.NullString  `db:"model_format"`
+	ModelURI            sql.NullString  `db:"model_uri"`
+	ModelCopyStatus     sql.NullString  `db:"model_copy_status"`
+	ModelStoredURI      sql.NullString  `db:"model_stored_uri"`
+	DataArtifactID      uuid.NullUUID   `db:"data_artifact_id"`
+	DataName            sql.NullString  `db:"data_name"`
+	DataFormat          sql.NullString  `db:"data_format"`
+	DataURI             sql.NullString  `db:"data_uri"`
+	DataCopyStatus      sql.NullString  `db:"data_copy_status"`
+	DataStoredURI       sql.NullString  `db:"data_stored_uri"`
+	RSCCMetricID        uuid.NullUUID   `db:"rscc_metric_id"`
+	CurrentRSCCMetricID uuid.NullUUID   `db:"current_rscc_metric_id"`
+	CurrentRSCCValue    sql.NullFloat64 `db:"current_rscc_value"`
+	ResidueRSCCDue      bool            `db:"residue_rscc_due"`
+	StaleRSCCMetricID   uuid.NullUUID   `db:"stale_rscc_metric_id"`
+	Rescore             bool            `db:"rescore"`
+	Kind                string          `db:"kind"`
 }
 
 // ClaimDue claims up to limit due pending rows of kind, oldest first: it moves each one's
@@ -359,7 +406,8 @@ func (r *ModelComputationsRepository) claimDue(
 			         data.id as data_artifact_id, data.name as data_name, data.format as data_format,
 			         data.uri as data_uri, data.copy_status as data_copy_status, data.stored_uri as data_stored_uri,
 			         rscc.id as rscc_metric_id, current_rscc.id as current_rscc_metric_id,
-			         stale_rscc.id as stale_rscc_metric_id
+			         current_rscc.value as current_rscc_value, stale_rscc.id as stale_rscc_metric_id,
+			         ` + residueRSCCDueCondition("$9", "$10") + ` as residue_rscc_due
 			  from claimed
 			  join models on models.id = claimed.model_id
 			  join entries on entries.id = models.entry_id
@@ -386,7 +434,7 @@ func (r *ModelComputationsRepository) claimDue(
 			    limit 1
 			  ) rscc on true
 			  left join lateral (
-			    select metrics.id
+			    select metrics.id, metrics.value
 			    from model_revision_metrics held
 			    join metrics on metrics.id = held.metric_id
 			    where held.model_revision_id = revision.id
@@ -455,6 +503,8 @@ func (row modelComputationClaimRow) toModel() (models.ModelComputationClaim, err
 		DataFile:            dataFile,
 		RSCCMetricID:        uuidPtrFromSQL(row.RSCCMetricID),
 		CurrentRSCCMetricID: uuidPtrFromSQL(row.CurrentRSCCMetricID),
+		CurrentRSCCValue:    floatPointer(row.CurrentRSCCValue),
+		ResidueRSCCDue:      row.ResidueRSCCDue,
 		StaleRSCCMetricID:   uuidPtrFromSQL(row.StaleRSCCMetricID),
 		Rescore:             row.Rescore,
 	}, nil

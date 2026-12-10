@@ -25,6 +25,14 @@ import synthetic  # noqa: E402
 
 SCRIPT = os.path.join(os.path.dirname(HERE), "model_rscc.py")
 
+# The residue the per-residue tests move off the density.
+MOVED_RESIDUE = 6
+
+
+def residue_key(residue):
+  """A per-residue row's key fields: chain, residue number, insertion code, names, altlocs."""
+  return (residue["chain"], residue["resseq"], residue["icode"], residue["resnames"], residue["altlocs"])
+
 
 class ModelRSCCTest(unittest.TestCase):
 
@@ -314,6 +322,7 @@ class ModelRSCCTest(unittest.TestCase):
         self.assertEqual("no_value", result["status"], result)
         self.assertEqual(reason, result["reason"])
         self.assertNotIn("value", result)
+        self.assertNotIn("per_residue", result)
 
   def test_should_print_only_the_software_and_the_script_when_asked_for_its_version(self):
     # when
@@ -326,6 +335,155 @@ class ModelRSCCTest(unittest.TestCase):
     self.assertEqual({"software", "script"}, set(identity))
     self.assertEqual("cctbx", identity["software"]["name"])
     self.assertEqual(64, len(identity["script"]["sha256"]))
+
+  def test_should_give_one_rscc_per_residue_with_its_method_when_the_model_has_one_member(self):
+    # given
+    members = [synthetic.helix_atoms()]
+
+    # when
+    result = self.score(synthetic.model_cif(members),
+                        synthetic.structure_factors_cif([("r0testsf", members)]))
+
+    # then
+    self.assert_ok(result)
+    residues = result["per_residue"]["residues"]
+    self.assertEqual([("A", number, "", ["ALA"], []) for number in range(1, synthetic.RESIDUES + 1)],
+                     [residue_key(residue) for residue in residues])
+    for residue in residues:
+      self.assertGreater(residue["rscc"], 0.9, residue)
+    self.assertIsNone(result["per_residue"]["per_member"])
+    method = result["parameters"]["per_residue"]
+    self.assertEqual("mmtbx.maps.correlation.from_map_map_atoms", method["method"])
+    self.assertAlmostEqual(model_rscc.eds_atom_radius(result["parameters"]["resolution"]["d_min"]),
+                           method["mask"]["radius_angstrom"], places=3)
+    self.assertEqual(1, method["pooling"]["members"])
+    self.assertIsNone(method["per_member"])
+    self.assertEqual(synthetic.RESIDUES, method["residues"])
+    for field in ("map", "model_density", "residue"):
+      self.assertTrue(method[field].strip(), field)
+    self.assertTrue(method["mask"]["rule"].strip())
+    self.assertTrue(method["pooling"]["rule"].strip())
+
+  def test_should_score_a_moved_residue_lower_than_the_rest_when_only_it_is_off_the_density(self):
+    # given
+    members = [synthetic.helix_atoms()]
+    data = synthetic.structure_factors_cif([("r0testsf", members)])
+    moved = [[atom._replace(x=atom.x + 1.0, y=atom.y - 0.8, z=atom.z + 0.6) if atom.residue == MOVED_RESIDUE
+              else atom for atom in synthetic.helix_atoms()]]
+
+    # when
+    result = self.score(synthetic.model_cif(moved), data)
+
+    # then
+    self.assert_ok(result)
+    values = {residue["resseq"]: residue["rscc"] for residue in result["per_residue"]["residues"]}
+    others = [value for number, value in values.items() if number != MOVED_RESIDUE]
+    # The margin is below the measured gap (moved 0.53, lowest other 0.66: the moved residue's
+    # neighbours share its map's phases).
+    self.assertLess(values[MOVED_RESIDUE], min(others) - 0.05, values)
+
+  def test_should_score_a_residues_altloc_conformers_together_when_it_has_altlocs(self):
+    # given
+    atoms = synthetic.altloc_atoms(synthetic.TRUE_OCCUPANCIES)
+
+    # when
+    result = self.score(synthetic.model_cif([atoms]), self.altloc_data())
+
+    # then
+    self.assert_ok(result)
+    keys = [residue_key(residue) for residue in result["per_residue"]["residues"]]
+    self.assertEqual(
+      [("A", number, "", ["SER"], ["A", "B"]) if number in synthetic.ALTLOC_RESIDUES
+       else ("A", number, "", ["ALA"], []) for number in range(1, synthetic.RESIDUES + 1)],
+      keys)
+
+  def test_should_pool_an_ensembles_members_and_list_each_members_values_when_the_file_has_several(self):
+    # given
+    members = [synthetic.helix_atoms(), synthetic.helix_atoms(shift=(0.4, 0.3, -0.2))]
+
+    # when
+    result = self.score(synthetic.model_cif(members, occupancy=0.5),
+                        synthetic.structure_factors_cif([("r0testsf", members)]))
+
+    # then
+    self.assert_ok(result)
+    expected_keys = [("A", number, "", ["ALA"], []) for number in range(1, synthetic.RESIDUES + 1)]
+    pooled = result["per_residue"]["residues"]
+    self.assertEqual(expected_keys, [residue_key(residue) for residue in pooled])
+    for residue in pooled:
+      self.assertGreater(residue["rscc"], 0.9, residue)
+    per_member = result["per_residue"]["per_member"]
+    self.assertEqual([1, 2], [member["model"] for member in per_member])
+    for member in per_member:
+      self.assertEqual(expected_keys, [residue_key(residue) for residue in member["residues"]])
+    method = result["parameters"]["per_residue"]
+    self.assertEqual(2, method["pooling"]["members"])
+    for field in ("occupancy_rule", "model_density", "mask"):
+      self.assertTrue(method["per_member"][field].strip(), field)
+
+  def test_should_change_a_members_values_when_another_member_moves_because_the_map_is_shared(self):
+    # given
+    still = synthetic.helix_atoms()
+    data = synthetic.structure_factors_cif(
+      [("r0testsf", [still, synthetic.helix_atoms(shift=(0.4, 0.3, -0.2))])])
+    near = [still, synthetic.helix_atoms(shift=(0.4, 0.3, -0.2))]
+    far = [still, synthetic.helix_atoms(shift=(1.6, -1.2, 0.9))]
+
+    # when
+    with_near = self.score(synthetic.model_cif(near, occupancy=0.5), data)
+    with_far = self.score(synthetic.model_cif(far, occupancy=0.5), data)
+
+    # then
+    self.assert_ok(with_near)
+    self.assert_ok(with_far)
+    first_near = [residue["rscc"] for residue in with_near["per_residue"]["per_member"][0]["residues"]]
+    first_far = [residue["rscc"] for residue in with_far["per_residue"]["per_member"][0]["residues"]]
+    # Member 1 is the same in both files; only the shared 2mFo-DFc map differs. The margin is
+    # below the measured largest change (0.13).
+    self.assertGreater(max(abs(a - b) for a, b in zip(first_near, first_far)), 0.05,
+                       (first_near, first_far))
+
+  def test_should_rescale_a_members_occupancies_so_its_single_conformer_atoms_sit_at_one(self):
+    cases = [
+      # name, member occupancy, altloc occupancies, the occupancies after rescaling (backbone
+      # first, then each altloc residue's CB and OG in A and B)
+      ("a member of two, with altlocs", 0.5, (("A", 0.35), ("B", 0.15)), (1.0, 0.7, 0.3)),
+      ("a member at full occupancy", 1.0, (("A", 0.6), ("B", 0.4)), (1.0, 0.6, 0.4)),
+    ]
+    for name, occupancy, altloc_occupancies, expected in cases:
+      with self.subTest(name):
+        # given
+        import iotbx.pdb
+        member = iotbx.pdb.input(
+          source_info=None,
+          lines=synthetic.pdb_text([synthetic.altloc_atoms(altloc_occupancies)], occupancy),
+        ).construct_hierarchy()
+
+        # when
+        rescaled = model_rscc.member_at_full_occupancy(member)
+
+        # then
+        by_altloc = {"": expected[0], "A": expected[1], "B": expected[2]}
+        self.assertEqual(sorted(by_altloc), sorted({atom.parent().altloc for atom in rescaled.atoms()}))
+        self.assertEqual([by_altloc[atom.parent().altloc] for atom in rescaled.atoms()],
+                         [round(atom.occ, 3) for atom in rescaled.atoms()])
+
+  def test_should_list_no_values_for_a_member_when_none_of_its_atoms_is_occupied(self):
+    # given
+    occupied = synthetic.helix_atoms()
+    empty = [atom._replace(occupancy=0.0) for atom in synthetic.helix_atoms(shift=(0.4, 0.3, -0.2))]
+
+    # when
+    result = self.score(synthetic.model_cif([occupied, empty]),
+                        synthetic.structure_factors_cif([("r0testsf", [occupied])]))
+
+    # then
+    self.assert_ok(result)
+    per_member = result["per_residue"]["per_member"]
+    self.assertEqual([1, 2], [member["model"] for member in per_member])
+    self.assertEqual(synthetic.RESIDUES, len(per_member[0]["residues"]))
+    self.assertEqual([], per_member[1]["residues"])
+    self.assertEqual(synthetic.RESIDUES, len(result["per_residue"]["residues"]))
 
 
 def amplitude_array(column):

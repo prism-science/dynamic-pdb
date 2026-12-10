@@ -28,6 +28,14 @@ merged one, the depositor's own merging; if several merged arrays are tied, the 
 standard column for its kind (F_meas_au, intensity_meas). parameters.data.labels names the array
 used.
 
+Per residue, from the same 2mFo-DFc map: mmtbx.maps.correlation.from_map_map_atoms, the
+correlation of that map with the Fc map over the grid points within wwPDB's (EDS) atom radius of
+the residue's atoms. A residue is one residue group (author chain, residue number, insertion
+code) with all of its altloc conformers, so it has one value. In an Ensemble the residue's atoms
+of every member are scored together against the Fc map of every member's atoms (the pooled
+value, under "residues"); "per_member" adds each member's own value: its atoms, its own Fc map
+with its occupancies rescaled to 1.0 (member_at_full_occupancy), against the same 2mFo-DFc map.
+
 Prints one JSON object on stdout. Exit code 0 means the JSON says what happened: "ok" with a
 value, or "no_value" with a reason that a rerun cannot change. Exit code 3 means the run hit
 --memory-limit-mb. Any other exit is a failure.
@@ -38,6 +46,7 @@ version before it reads any file.
 from __future__ import absolute_import, division, print_function
 
 import argparse
+import collections
 import contextlib
 import hashlib
 import json
@@ -47,7 +56,7 @@ import sys
 import time
 
 SCRIPT_NAME = "model_rscc.py"
-SCRIPT_VERSION = "2"
+SCRIPT_VERSION = "3"
 
 EXIT_MEMORY_LIMIT = 3
 
@@ -62,6 +71,23 @@ ISOTROPIZE_MAP = True
 # Which atoms the value covers, recorded as parameters.atoms.rule.
 ATOM_RULE = ("every non-hydrogen atom of every altloc conformer, each weighted by its own occupancy"
              " in Fmodel and the Fc map; the CC mask covers all of them")
+# How the per-residue values are computed, recorded as parameters.per_residue.
+PER_RESIDUE_METHOD = "mmtbx.maps.correlation.from_map_map_atoms"
+PER_RESIDUE_MAP = "the 2mFo-DFc map of the whole-model value"
+PER_RESIDUE_MODEL_DENSITY = ("Fc of the model's atoms (every member's) at the data's d_min, on the"
+                             " same grid, sigma-scaled")
+PER_RESIDUE_RESIDUE = ("one residue group per author chain, residue number and insertion code, with"
+                       " every altloc conformer's atoms at their own occupancies")
+PER_RESIDUE_MASK = ("grid points within radius_angstrom of any of the residue's atoms; the radius is"
+                    " wwPDB's (EDS) rule from d_min: 0.7 below 0.6 A, 0.7 + (d_min - 0.6)/3 up to"
+                    " 3.0 A, d_min/2 above")
+PER_RESIDUE_POOLING = ("the residue's atoms of every member, against the Fc map of every member's"
+                       " atoms")
+PER_MEMBER_OCCUPANCY = ("each member's occupancies divided by the highest occupancy of its atoms"
+                        " without an altloc (of all its atoms if it has none), so those atoms sit at"
+                        " 1.0 and altloc conformers keep their ratios")
+PER_MEMBER_MODEL_DENSITY = "Fc of the member's own atoms at the data's d_min, on the same grid, sigma-scaled"
+PER_MEMBER_MASK = "the per-residue radius around the member's atoms of the residue"
 
 # Reasons for "no_value". The Go job lists the same set.
 REASON_NO_ATOMS = "no_atoms"
@@ -284,13 +310,7 @@ def structure_of(hierarchy, symmetry, d_min):
 
 
 def member_structures(hierarchy, symmetry, d_min):
-  import iotbx.pdb.hierarchy
-  structures = []
-  for model in hierarchy.models():
-    member = iotbx.pdb.hierarchy.root()
-    member.append_model(model.detached_copy())
-    structures.append(structure_of(member, symmetry, d_min))
-  return structures
+  return [structure_of(member, symmetry, d_min) for _, member in member_hierarchies(hierarchy)]
 
 
 def atom_counts(hierarchy, hydrogens_removed):
@@ -338,38 +358,109 @@ def eds_atom_radius(d_min):
   return 0.5 * d_min
 
 
-def per_residue(map_data, hierarchy, structure, d_min):
-  """CC per residue group between the 2mFo-DFc map and the model's Fc map, over the grid points
-  within wwPDB's (EDS) atom radius of the group's atoms. Pilot comparison only."""
-  from cctbx import maptbx, miller
-  from scitbx.array_family import flex
+def sigma_scaled_fc_map(structure, d_min):
+  """The Fc map of the structure's atoms at d_min, on the grid of the whole-model maps."""
+  from cctbx import miller
   f_calc = structure.structure_factors(d_min=d_min).f_calc()
-  gridding = crystal_gridding(structure, d_min)
-  model_map = miller.fft_map(crystal_gridding=gridding, fourier_coefficients=f_calc)
-  model_map.apply_sigma_scaling()
-  model_map_data = model_map.real_map_unpadded()
-  radius = eds_atom_radius(d_min)
-  unit_cell = structure.unit_cell()
-  rows = []
+  fft_map = miller.fft_map(crystal_gridding=crystal_gridding(structure, d_min), fourier_coefficients=f_calc)
+  fft_map.apply_sigma_scaling()
+  return fft_map.real_map_unpadded()
+
+
+def residue_atoms(hierarchy):
+  """Each residue's names, altlocs and atom sites, by (author chain, residue number, insertion
+  code), in file order. Residue groups with the same key are one residue: in an Ensemble, the
+  same residue of every member (the pooled value)."""
+  from scitbx.array_family import flex
+  residues = collections.OrderedDict()
   for group in hierarchy.residue_groups():
-    sites_cart = group.atoms().extract_xyz()
-    selection = maptbx.grid_indices_around_sites(
-      unit_cell=unit_cell,
-      fft_n_real=map_data.focus(),
-      fft_m_real=map_data.all(),
-      sites_cart=sites_cart,
-      site_radii=flex.double(sites_cart.size(), radius))
-    cc = flex.linear_correlation(
-      x=map_data.select(selection), y=model_map_data.select(selection)).coefficient()
+    key = (group.parent().id.strip(), group.resseq_as_int(), group.icode.strip())
+    residue = residues.setdefault(key, {"resnames": set(), "altlocs": set(), "sites": flex.vec3_double()})
+    residue["resnames"].update(group.unique_resnames())
+    residue["altlocs"].update(conformer.altloc for conformer in group.conformers() if conformer.altloc)
+    residue["sites"].extend(group.atoms().extract_xyz())
+  return residues
+
+
+def residue_values(map_data, model_map, unit_cell, hierarchy, radius):
+  """One row per residue of the hierarchy: its key fields and its correlation of the two maps
+  around its atoms."""
+  from mmtbx.maps import correlation
+  rows = []
+  for (chain, resseq, icode), residue in residue_atoms(hierarchy).items():
+    value = correlation.from_map_map_atoms(
+      map_1=map_data, map_2=model_map, sites_cart=residue["sites"], unit_cell=unit_cell, radius=radius)
     rows.append({
-      "chain": group.parent().id.strip(),
-      "resseq": group.resseq_as_int(),
-      "icode": group.icode.strip(),
-      "resname": group.unique_resnames()[0],
-      "altlocs": sorted(set(conformer.altloc for conformer in group.conformers() if conformer.altloc)),
-      "cc": round(cc, 4),
+      "chain": chain,
+      "resseq": resseq,
+      "icode": icode,
+      "resnames": sorted(residue["resnames"]),
+      "altlocs": sorted(residue["altlocs"]),
+      "rscc": round(value, 4),
     })
-  return {"atom_radius_angstrom": round(radius, 3), "residue_groups": rows}
+  return rows
+
+
+def member_number(model, index):
+  """The member's model number (its MODEL serial, pdbx_PDB_model_num); its place in the file,
+  counted from 1, when it has none."""
+  return int(model.id) if model.id.strip() else index + 1
+
+
+def member_hierarchies(hierarchy):
+  """Each member (MODEL) of the hierarchy as a hierarchy of its own, with its model number."""
+  import iotbx.pdb.hierarchy
+  for index, model in enumerate(hierarchy.models()):
+    member = iotbx.pdb.hierarchy.root()
+    member.append_model(model.detached_copy())
+    yield member_number(model, index), member
+
+
+def member_at_full_occupancy(member):
+  """A copy of the member with its occupancies rescaled by PER_MEMBER_OCCUPANCY. A member whose
+  atoms are all at zero occupancy is copied unchanged."""
+  rescaled = member.deep_copy()
+  atoms = rescaled.atoms()
+  without_altloc = [atom.occ for atom in atoms if not atom.parent().altloc.strip()]
+  highest = max(without_altloc) if without_altloc and max(without_altloc) > 0 else max(atoms.extract_occ())
+  if highest > 0:
+    for atom in atoms:
+      atom.set_occ(atom.occ / highest)
+  return rescaled
+
+
+def per_residue(map_data, hierarchy, whole_model, symmetry, d_min):
+  """The per-residue values (the module docstring says how) and the parameters that record how.
+  "per_member" is set for an Ensemble only; a member with no occupied atom has no rows."""
+  radius = eds_atom_radius(d_min)
+  unit_cell = whole_model.unit_cell()
+  residues = residue_values(map_data, sigma_scaled_fc_map(whole_model, d_min), unit_cell, hierarchy, radius)
+  member_count = len(hierarchy.models())
+  per_member = None
+  if member_count > 1:
+    per_member = []
+    for number, member in member_hierarchies(hierarchy):
+      rescaled = member_at_full_occupancy(member)
+      rows = []
+      if any(occupancy > 0 for occupancy in rescaled.atoms().extract_occ()):
+        member_map = sigma_scaled_fc_map(structure_of(rescaled, symmetry, d_min), d_min)
+        rows = residue_values(map_data, member_map, unit_cell, rescaled, radius)
+      per_member.append({"model": number, "residues": rows})
+  parameters = {
+    "method": PER_RESIDUE_METHOD,
+    "map": PER_RESIDUE_MAP,
+    "model_density": PER_RESIDUE_MODEL_DENSITY,
+    "residue": PER_RESIDUE_RESIDUE,
+    "mask": {"rule": PER_RESIDUE_MASK, "radius_angstrom": round(radius, 3)},
+    "pooling": {"members": member_count, "rule": PER_RESIDUE_POOLING},
+    "per_member": None if per_member is None else {
+      "occupancy_rule": PER_MEMBER_OCCUPANCY,
+      "model_density": PER_MEMBER_MODEL_DENSITY,
+      "mask": PER_MEMBER_MASK,
+    },
+    "residues": len(residues),
+  }
+  return {"residues": residues, "per_member": per_member}, parameters
 
 
 def compute(args):
@@ -426,6 +517,7 @@ def compute(args):
     compute_cc_mask=True,
     compute_cc_volume=False,
     compute_cc_peaks=False)
+  residue_rows, per_residue_parameters = per_residue(map_data, hierarchy, whole_model, symmetry, d_min)
 
   result = identity()
   result.update({
@@ -474,10 +566,10 @@ def compute(args):
         "members": member_count,
         "mode": args.ensemble_mode if member_count > 1 else None,
       },
+      "per_residue": per_residue_parameters,
     },
+    "per_residue": residue_rows,
   })
-  if args.per_residue:
-    result["per_residue"] = per_residue(map_data, hierarchy, whole_model, d_min)
   result["seconds"] = round(time.time() - started, 2)
   # ru_maxrss is in KiB on Linux.
   result["peak_rss_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
@@ -501,8 +593,6 @@ def main(argv):
   parser.add_argument("--ensemble-mode", default=ENSEMBLE_MODE_MEMBERS,
                       choices=[ENSEMBLE_MODE_MEMBERS, ENSEMBLE_MODE_SINGLE_STRUCTURE],
                       help="how a file with several MODEL records is scored (pilot comparison only)")
-  parser.add_argument("--per-residue", action="store_true",
-                      help="also print CC per residue group (pilot comparison only, not stored)")
   args = parser.parse_args(argv)
   if args.version:
     result = identity()

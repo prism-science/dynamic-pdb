@@ -22,8 +22,11 @@ const (
 	exitMemoryLimit = 3
 	// stderrTail is how much of a failed run's stderr an error keeps.
 	stderrTail = 2000
-	// maxOutput bounds a script's stdout: one JSON object, at most a few kB without --per-residue.
-	maxOutput = 4 << 20
+	// maxOutput bounds a script's stdout: one JSON object. model_rscc.py prints about 100 bytes
+	// per residue, and for an Ensemble per residue of every member: the pilot's 67-member Ensemble
+	// of 359 residues printed 2.2 MB. 64 MiB fits about 600,000 rows and leaves the Go process
+	// well inside the pod's memory above the script's cap.
+	maxOutput = 64 << 20
 	// waitDelay is how long a run that timed out may take to close its output.
 	waitDelay = 10 * time.Second
 )

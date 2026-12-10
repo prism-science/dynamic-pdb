@@ -80,7 +80,7 @@ func execute() error {
 	if err != nil {
 		return fmt.Errorf("create the calculators after the rscc: %w", err)
 	}
-	job, err := jobs.NewModelRSCCJob(queue, files, runner, writer, cfg.ModelRSCC, slog.Default(), later...)
+	job, err := jobs.NewModelRSCCJob(queue, files, runner, database.ResidueValueSets, writer, cfg.ModelRSCC, slog.Default(), later...)
 	if err != nil {
 		return fmt.Errorf("create model rscc job: %w", err)
 	}

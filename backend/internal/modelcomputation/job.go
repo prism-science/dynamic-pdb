@@ -120,9 +120,29 @@ type Values struct {
 	// ReportFilename names the stored report, next to the model's other files.
 	ReportFilename string
 	Report         []byte
-	Metrics        []revisions.ComputedMetric
+	// OtherFiles are more files the run wrote, stored as its outputs after the report.
+	OtherFiles []File
+	Metrics    []revisions.ComputedMetric
+	// ResidueSets are residue rows the run computed for one of its input files, stored with the
+	// run. Values without metrics and with residue sets make no new revision (see
+	// revisions.ComputedChange.ResidueSets).
+	ResidueSets []ResidueSet
 	// Detail is the done verdict's detail, such as the values the model cannot have.
 	Detail string
+}
+
+// File is a file a run wrote besides its report.
+type File struct {
+	Filename string
+	// Format is the artifact's format, such as csv.gz.
+	Format  string
+	Content []byte
+}
+
+// ResidueSet is residue rows of the run's input file ArtifactID.
+type ResidueSet struct {
+	ArtifactID uuid.UUID
+	Set        db.RunResidueValueSet
 }
 
 type Config struct {
@@ -473,7 +493,7 @@ func (j *Job) write(ctx context.Context, group []claimed, results []Verdict) err
 		}
 		if result.kind == verdictWrite {
 			values := *result.values
-			report, err := j.uploadReport(ctx, claim, values.ReportFilename, values.Report)
+			outputs, err := j.uploadOutputs(ctx, claim, values)
 			if err != nil {
 				if ctx.Err() != nil {
 					results[index] = Stopped()
@@ -483,9 +503,13 @@ func (j *Job) write(ctx context.Context, group []claimed, results []Verdict) err
 				continue
 			}
 			run := values.Run
-			run.Outputs = append(slices.Clone(run.Outputs), report)
+			run.Outputs = append(slices.Clone(run.Outputs), outputs...)
 			change.Runs = append(change.Runs, run)
 			change.Metrics = append(change.Metrics, values.Metrics...)
+			for _, set := range values.ResidueSets {
+				change.ResidueSets = append(change.ResidueSets,
+					revisions.ComputedResidueSet{RunRef: run.Ref, ArtifactID: set.ArtifactID, Set: set.Set})
+			}
 			summaries = append(summaries, values.Summary)
 		}
 		if result.removal != nil {
@@ -600,14 +624,29 @@ func metricKeys(change revisions.ComputedChange) string {
 	return strings.Join(keys, " and ")
 }
 
-// uploadReport stores the run's report as a new artifact's file named filename, next to the
-// model's other files, and returns it as the run's output file.
+// uploadOutputs stores the run's report, then its other files, and returns them as the run's
+// output files in that order.
+func (j *Job) uploadOutputs(ctx context.Context, claim models.ModelComputationClaim, values Values) ([]revisions.ComputedFile, error) {
+	files := append([]File{{Filename: values.ReportFilename, Format: "json", Content: values.Report}}, values.OtherFiles...)
+	outputs := make([]revisions.ComputedFile, 0, len(files))
+	for _, file := range files {
+		output, err := j.uploadReport(ctx, claim, file)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file.Filename, err)
+		}
+		outputs = append(outputs, output)
+	}
+	return outputs, nil
+}
+
+// uploadReport stores a file the run wrote as a new artifact's file named file.Filename, next to
+// the model's other files, and returns it as the run's output file.
 func (j *Job) uploadReport(
 	ctx context.Context,
 	claim models.ModelComputationClaim,
-	filename string,
-	report []byte,
+	file File,
 ) (revisions.ComputedFile, error) {
+	filename, report := file.Filename, file.Content
 	artifactID, err := uuid.NewV7()
 	if err != nil {
 		return revisions.ComputedFile{}, fmt.Errorf("new artifact id: %w", err)
@@ -643,7 +682,7 @@ func (j *Job) uploadReport(
 		Name:      filename,
 		Level:     models.ArtifactLevelL3,
 		Type:      models.ArtifactTypeOther,
-		Format:    "json",
+		Format:    file.Format,
 		URI:       uri,
 		SHA256:    hex.EncodeToString(digest[:]),
 		SizeBytes: int64(len(report)),

@@ -31,6 +31,7 @@ type residueRow struct {
 	Occupancy       *float64 `json:"occupancy"`
 	ConformerCount  *int     `json:"conformer_count"`
 	UniProtPosition *string  `json:"uniprot_position"`
+	RSCC            *float64 `json:"rscc"`
 }
 
 type residueValueSource struct {

@@ -41,6 +41,37 @@ func Test_should_read_back_the_rows_when_decoding_what_it_encoded(t *testing.T) 
 	assert.Equal(t, rows, decoded)
 }
 
+func Test_should_read_back_rscc_values_when_a_set_has_them(t *testing.T) {
+	// given: the per-residue RSCC set's rows, whole-residue rows with only an rscc each, one without.
+	rows := []Row{
+		{LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "LYS", AuthAsymID: "A", AuthSeqID: ptr(51), Key: KeyMapped, RSCC: ptr(0.8123)},
+		{LabelAsymID: "A", LabelSeqID: 2, LabelCompID: "GLY", AuthAsymID: "A", AuthSeqID: ptr(52), Key: KeyMapped, RSCC: ptr(-0.0456)},
+		{LabelAsymID: "A", LabelSeqID: 3, LabelCompID: "SER", AuthAsymID: "A", AuthSeqID: ptr(53), Key: KeyMapped},
+	}
+
+	// when
+	encoded, err := Encode(rows)
+	require.NoError(t, err)
+	decoded, err := Decode(encoded)
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, rows, decoded)
+	assert.Equal(t, byte(5), encoded[columnCountOffset(t, encoded)])
+}
+
+func Test_should_write_no_rscc_column_when_no_row_has_an_rscc(t *testing.T) {
+	// given: rows of a coordinate read, which has no rscc.
+	rows := sampleRows()
+
+	// when
+	encoded, err := Encode(rows)
+	require.NoError(t, err)
+
+	// then: the four columns a coordinate read wrote before rscc existed, so its bytes do not change.
+	assert.Equal(t, byte(4), encoded[columnCountOffset(t, encoded)])
+}
+
 func Test_should_read_back_residue_numbers_when_their_steps_span_the_whole_int32_range(t *testing.T) {
 	// given: steps of 2^32-1 down and up, wider than an int32 themselves.
 	rows := []Row{
@@ -269,7 +300,8 @@ func Test_should_refuse_a_producer_or_key_when_the_package_does_not_define_it(t 
 	knownKeys := []Key{KeyLabel, KeyMapped, KeyAuthor}
 
 	// when
-	knownProducer, unknownProducer := ProducerCoordinateRead.Validate(), Producer("rscc").Validate()
+	knownProducers := []error{ProducerCoordinateRead.Validate(), ProducerRSCC.Validate()}
+	unknownProducer := Producer("rmsf").Validate()
 	knownKeyErrs := make([]error, 0, len(knownKeys))
 	for _, key := range knownKeys {
 		knownKeyErrs = append(knownKeyErrs, key.Validate())
@@ -277,7 +309,9 @@ func Test_should_refuse_a_producer_or_key_when_the_package_does_not_define_it(t 
 	unknownKey := Key("mixed").Validate()
 
 	// then
-	assert.NoError(t, knownProducer)
+	for _, err := range knownProducers {
+		assert.NoError(t, err)
+	}
 	assert.Error(t, unknownProducer)
 	for index, err := range knownKeyErrs {
 		assert.NoError(t, err, knownKeys[index])

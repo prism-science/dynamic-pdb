@@ -40,9 +40,44 @@ const (
 		`"fmodel":{"bulk_solvent":true,"anisotropic_scaling":true,"twin_law":null,"r_work":0.152,"r_free":0.175},` +
 		`"scattering_table":"n_gaussian",` +
 		`"atoms":{"included":3120,"hydrogens_removed":0,"with_altloc":412,"waters":301,"protein":2700,"ligands":119,"models_in_file":1},` +
-		`"ensemble":{"members":1,"mode":null}}`
-	okJSON = `{"status":"ok","value":0.9666,` + identityJSON + `,` + parameters + `,"seconds":6.4,"peak_rss_mb":690.5}`
+		`"ensemble":{"members":1,"mode":null},` + perResidueMethod + `}`
+	perResidueMethod = `"per_residue":{"method":"mmtbx.maps.correlation.from_map_map_atoms","map":"2mFo-DFc",` +
+		`"model_density":"Fc","residue":"residue group","mask":{"rule":"EDS radius","radius_angstrom":0.9},` +
+		`"pooling":{"members":1,"rule":"every member"},"per_member":null,"residues":2}`
+	perResidueRows = `"per_residue":{"residues":[` +
+		`{"chain":"A","resseq":1,"icode":"","resnames":["MET"],"altlocs":[],"rscc":0.91},` +
+		`{"chain":"A","resseq":2,"icode":"A","resnames":["SER","THR"],"altlocs":["A","B"],"rscc":0.83}],"per_member":null}`
+	okJSON = `{"status":"ok","value":0.9666,` + identityJSON + `,` + parameters + `,` + perResidueRows +
+		`,"seconds":6.4,"peak_rss_mb":690.5}`
+	// An Ensemble's per-member method and rows; member 2 has no occupied atom, so no rows.
+	perMemberMethod = `{"occupancy_rule":"rescaled to 1.0","model_density":"member Fc","mask":"same radius"}`
+	perMemberRows   = `[{"model":1,"residues":[` +
+		`{"chain":"A","resseq":1,"icode":"","resnames":["MET"],"altlocs":[],"rscc":0.88},` +
+		`{"chain":"A","resseq":2,"icode":"A","resnames":["SER","THR"],"altlocs":["A","B"],"rscc":0.8}]},` +
+		`{"model":2,"residues":[]}]`
 )
+
+// ensembleJSON is okJSON for a file with two members: the pooled rows and each member's.
+func ensembleJSON(t *testing.T) string {
+	t.Helper()
+	return replaceOnce(t, okJSON,
+		`"ensemble":{"members":1,"mode":null}`, `"ensemble":{"members":2,"mode":"members"}`,
+		`"pooling":{"members":1,"rule":"every member"},"per_member":null`,
+		`"pooling":{"members":2,"rule":"every member"},"per_member":`+perMemberMethod,
+		`"per_member":null}`, `"per_member":`+perMemberRows+`}`)
+}
+
+// replaceOnce replaces each old (pairs of old, new) in text, failing the test unless old occurs
+// exactly once.
+func replaceOnce(t *testing.T, text string, pairs ...string) string {
+	t.Helper()
+	require.Zero(t, len(pairs)%2, "pairs of old and new")
+	for i := 0; i < len(pairs); i += 2 {
+		require.Equal(t, 1, strings.Count(text, pairs[i]), pairs[i])
+		text = strings.Replace(text, pairs[i], pairs[i+1], 1)
+	}
+	return text
+}
 
 type runnerTest struct {
 	runner *Runner
@@ -93,6 +128,17 @@ func Test_should_return_the_value_its_parameters_the_report_and_the_command_when
 	assert.Equal(t, 3120, result.Parameters.Atoms.Included)
 	assert.Equal(t, 119, result.Parameters.Atoms.Ligands)
 	assert.InDelta(t, 0.9, result.Parameters.Mask.ShrinkTruncationRadiusAngstrom, 0)
+	require.NotNil(t, result.Parameters.PerResidue)
+	assert.Equal(t, "mmtbx.maps.correlation.from_map_map_atoms", result.Parameters.PerResidue.Method)
+	assert.InDelta(t, 0.9, result.Parameters.PerResidue.Mask.RadiusAngstrom, 0)
+	assert.Equal(t, 1, result.Parameters.PerResidue.Pooling.Members)
+	assert.Nil(t, result.Parameters.PerResidue.PerMember)
+	require.NotNil(t, result.PerResidue)
+	assert.Equal(t, []RSCCResidue{
+		{Chain: "A", ResSeq: 1, ICode: "", ResNames: []string{"MET"}, AltLocs: []string{}, RSCC: 0.91},
+		{Chain: "A", ResSeq: 2, ICode: "A", ResNames: []string{"SER", "THR"}, AltLocs: []string{"A", "B"}, RSCC: 0.83},
+	}, result.PerResidue.Residues)
+	assert.Nil(t, result.PerResidue.PerMember)
 	assert.JSONEq(t, okJSON, string(result.Report))
 	scriptPath := filepath.Join(test.runner.cfg.ScriptsDir, RSCCScript)
 	assert.Equal(t, "/bin/sh "+scriptPath+" --model model.cif --data structure_factors.cif --memory-limit-mb 2048", result.Command)
@@ -100,6 +146,71 @@ func Test_should_return_the_value_its_parameters_the_report_and_the_command_when
 	require.NoError(t, err)
 	assert.Equal(t, "--model model.cif --data structure_factors.cif --memory-limit-mb 2048\n", string(arguments),
 		"the script runs in the run's directory, with the files named relative to it")
+}
+
+func Test_should_return_the_pooled_values_and_each_members_when_the_model_is_an_ensemble(t *testing.T) {
+	// given
+	test := newRunnerTest(t, time.Minute)
+
+	// when
+	result, err := test.score(t, ensembleJSON(t))
+
+	// then
+	require.NoError(t, err)
+	require.NotNil(t, result.Parameters.PerResidue.PerMember)
+	assert.Equal(t, "rescaled to 1.0", result.Parameters.PerResidue.PerMember.OccupancyRule)
+	assert.Equal(t, 2, result.Parameters.PerResidue.Pooling.Members)
+	assert.Len(t, result.PerResidue.Residues, 2)
+	require.Len(t, result.PerResidue.PerMember, 2)
+	assert.Equal(t, 1, result.PerResidue.PerMember[0].Model)
+	assert.Equal(t, []float64{0.88, 0.8}, []float64{
+		result.PerResidue.PerMember[0].Residues[0].RSCC, result.PerResidue.PerMember[0].Residues[1].RSCC})
+	assert.Equal(t, 2, result.PerResidue.PerMember[1].Model)
+	assert.Empty(t, result.PerResidue.PerMember[1].Residues, "a member with no occupied atom has no rows")
+}
+
+func Test_should_refuse_per_residue_values_that_break_the_scripts_contract_when_the_script_exits_cleanly(t *testing.T) {
+	ensemble := ensembleJSON(t)
+	cases := map[string]string{
+		"no per-residue values":             strings.Replace(okJSON, ","+perResidueRows, "", 1),
+		"no per-residue method":             strings.Replace(okJSON, ","+perResidueMethod, "", 1),
+		"other per-residue method":          strings.Replace(okJSON, "from_map_map_atoms", "real_space_correlation", 1),
+		"no map named":                      strings.Replace(okJSON, `"map":"2mFo-DFc"`, `"map":" "`, 1),
+		"no model density":                  strings.Replace(okJSON, `"model_density":"Fc"`, `"model_density":""`, 1),
+		"no residue rule":                   strings.Replace(okJSON, `"residue":"residue group"`, `"residue":""`, 1),
+		"no mask rule":                      strings.Replace(okJSON, `"rule":"EDS radius"`, `"rule":""`, 1),
+		"no mask radius":                    strings.Replace(okJSON, `"radius_angstrom":0.9`, `"radius_angstrom":0`, 1),
+		"no pooling rule":                   strings.Replace(okJSON, `"rule":"every member"`, `"rule":""`, 1),
+		"pooled members not the ensemble's": strings.Replace(okJSON, `"pooling":{"members":1`, `"pooling":{"members":2`, 1),
+		"residue count not the rows'":       strings.Replace(okJSON, `"residues":2}`, `"residues":3}`, 1),
+		"no residues":                       strings.Replace(strings.Replace(okJSON, `"residues":2}`, `"residues":0}`, 1), perResidueRows, `"per_residue":{"residues":[],"per_member":null}`, 1),
+		"rscc above one":                    strings.Replace(okJSON, `"rscc":0.91`, `"rscc":1.2`, 1),
+		"same residue twice":                strings.Replace(okJSON, `"resseq":2,"icode":"A"`, `"resseq":1,"icode":""`, 1),
+		"no residue name":                   strings.Replace(okJSON, `"resnames":["MET"]`, `"resnames":[]`, 1),
+		"member rows for one member":        strings.Replace(okJSON, `"per_member":null}`, `"per_member":[{"model":1,"residues":[]}]}`, 1),
+		"member method for one member":      strings.Replace(okJSON, `"per_member":null,`, `"per_member":`+perMemberMethod+`,`, 1),
+		"ensemble without member rows":      strings.Replace(ensemble, `"per_member":`+perMemberRows, `"per_member":null`, 1),
+		"ensemble without member method":    strings.Replace(ensemble, `"per_member":`+perMemberMethod, `"per_member":null`, 1),
+		"no occupancy rule":                 strings.Replace(ensemble, `"occupancy_rule":"rescaled to 1.0"`, `"occupancy_rule":""`, 1),
+		"a member missing":                  strings.Replace(ensemble, `,{"model":2,"residues":[]}`, ``, 1),
+		"member numbered twice":             strings.Replace(ensemble, `{"model":2,`, `{"model":1,`, 1),
+		"member rscc below minus one":       strings.Replace(ensemble, `"rscc":0.88`, `"rscc":-1.5`, 1),
+		"member's residue twice":            strings.Replace(ensemble, `"resseq":2,"icode":"A","resnames":["SER","THR"],"altlocs":["A","B"],"rscc":0.8}`, `"resseq":1,"icode":"","resnames":["SER","THR"],"altlocs":["A","B"],"rscc":0.8}`, 1),
+	}
+	for name, output := range cases {
+		t.Run(name, func(t *testing.T) {
+			// given
+			require.NotEqual(t, okJSON, output, "the case changes the output")
+			require.NotEqual(t, ensemble, output, "the case changes the output")
+			test := newRunnerTest(t, time.Minute)
+
+			// when
+			_, err := test.score(t, output)
+
+			// then
+			require.ErrorIs(t, err, ErrScript)
+		})
+	}
 }
 
 func Test_should_return_the_reason_when_the_script_finds_no_value(t *testing.T) {

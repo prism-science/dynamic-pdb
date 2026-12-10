@@ -66,3 +66,14 @@ The value covers:
 Every value comes from one pinned version of cctbx (mmtbx), 2026.10. The metric names the program and its version and links the run that computed it. The run records the command, settings, input files and full report, including the Fmodel R-work and R-free.
 
 > **This is not `_refine.pdbx_density_correlation`.** That PDBx/mmCIF item correlates densities sampled at each atom, within 2.5 Å of its centre, rather than over a mask. The two numbers are not interchangeable. An `rscc` metric that links no run came with the model from its source and may follow another definition.
+
+### Per-residue RSCC
+
+The same run gives each residue of the model an `rscc`, returned in `residue_data` on the residue's whole-residue row (the row without `label_alt_id`). `residue_data_sources.rscc` names the program and its version, the run, and its settings.
+
+- **Maps:** the model's 2mFo-DFc map, the same as for the whole-model value, against the calculated density of the model's atoms at the resolution of the data.
+- **Mask:** the grid points within a radius of the residue's non-hydrogen atoms. The radius follows wwPDB's validation rule (EDS) from the data's high-resolution limit d_min: 0.7 Å below 0.6 Å, 0.7 + (d_min − 0.6)/3 up to 3.0 Å, and d_min/2 above.
+- **Residue:** one author chain, residue number and insertion code, with every alternate conformer's atoms at their own occupancies. Conformer rows have no `rscc`.
+- **Ensembles:** one value per residue over the atoms of every member. The run's report file `residue-member-rscc.csv.gz` lists each member's values, keyed by PDB model number, chain, residue number and residue name as wwPDB validation reports key theirs.
+
+A model with a computed per-residue `rscc` returns it on every residue in place of the RSCC from the wwPDB validation report, deposited models included, so one model never mixes the two. The two come from different map calculations and need not match. Values a depositor sent are kept.
