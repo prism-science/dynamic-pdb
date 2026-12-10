@@ -104,13 +104,13 @@ coordinate_index:
   residue_counts: true
   # Member counts (#237) are on for production (S10): each run first gives every active Ensemble
   # revision without member_count the member count its primary file's read found, as a new
-  # revision, and member_count_fill sends the done files of such revisions read before reader 1.2.0
-  # back to pending, so they are read again with their count (43,310 files, 1.66 TB, about 11 to
-  # 18 hours). To stop: both false (suspend the CronJob to stop at once); written revisions stay.
-  # member_count_fill goes off again once a run logs member_count_fill_sets_requeued=0 and none
-  # are pending. See deploy/README.md, "Member counts".
+  # revision, so new Ensemble uploads get theirs within a run or two of their file's first read.
+  # member_count_fill read the 43,310 Ensemble files read before reader 1.2.0 again (S10) and is
+  # off since that fill ended (S11): with nothing left to queue, it walked every set each run. To
+  # stop the writes: member_counts false; written revisions stay. See deploy/README.md,
+  # "Member counts".
   member_counts: true
-  member_count_fill: true
+  member_count_fill: false
 model_search:
   # Search filters, the capped total and the entry and review warnings on GET /v1/models (S1) are
   # on. Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_FILTERS_ENABLED=false. count_cap and

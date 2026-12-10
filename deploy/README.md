@@ -936,8 +936,9 @@ larger, so only this job, which reads every file whole, can give it (issue #237)
   queue none of the new revisions' files (same file, entries and type). The archive sync keeps
   `member_count`.
 
-Both are on for dev (S9) and production (S10), and off locally. Rollout, dev first, each step
-its own PR, daytime, with watch-deploy:
+`member_counts` is on for dev (S9) and production (S10); both fills ended and `member_count_fill`
+is off again there (S11). Both are off locally. Rollout, dev first, each step its own PR, daytime,
+with watch-deploy:
 
 1. Before: read the baseline (RDS `FreeStorageSpace`, `TransactionLogsDiskUsage`) and the counts:
 
@@ -966,7 +967,9 @@ its own PR, daytime, with watch-deploy:
    "Coordinate index job"), then `member_counts: false` and `member_count_fill: false`. Written
    revisions stay; a set already queued stays pending until it is read.
 4. Fill-off PR: `member_count_fill: false` once a run logs `member_count_fill_sets_requeued=0` and
-   none are pending. `member_counts` stays on, so new uploads get their count.
+   none are pending. `member_counts` stays on, so new uploads get their count. Do it soon after:
+   from then on, until it deploys, each run walks every set again (pages of `fill_batch_size`,
+   each followed by an equal pause) and queues none.
 5. Done check: the counts above show no active Ensemble without `member_count` whose set has one.
    The rest, by reason (a failed set with its error; a read without a count with the set warning
    that explains it):

@@ -164,8 +164,13 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.MemberCountFill)
 }
 
-func Test_should_turn_member_counts_and_their_fill_on_in_dev_and_production_when_the_repository_configs_are_read(t *testing.T) {
-	for env, want := range map[string]bool{"local": false, "dev": true, "production": true} {
+func Test_should_keep_member_counts_on_and_their_fill_off_in_dev_and_production_when_the_repository_configs_are_read(t *testing.T) {
+	type switches struct{ memberCounts, memberCountFill bool }
+	for env, want := range map[string]switches{
+		"local":      {memberCounts: false, memberCountFill: false},
+		"dev":        {memberCounts: true, memberCountFill: false},
+		"production": {memberCounts: true, memberCountFill: false},
+	} {
 		t.Run(env, func(t *testing.T) {
 			// given
 			t.Chdir("../..")
@@ -173,10 +178,11 @@ func Test_should_turn_member_counts_and_their_fill_on_in_dev_and_production_when
 			// when
 			cfg, err := readConfig(env)
 
-			// then: dev (S9) and production (S10) are switched on; local stays off.
+			// then: dev (S9) and production (S10) write member counts; their fills ended and are off
+			// again (S11); local has neither.
 			require.NoError(t, err)
-			assert.Equal(t, want, cfg.CoordinateIndex.MemberCounts)
-			assert.Equal(t, want, cfg.CoordinateIndex.MemberCountFill)
+			assert.Equal(t, want.memberCounts, cfg.CoordinateIndex.MemberCounts)
+			assert.Equal(t, want.memberCountFill, cfg.CoordinateIndex.MemberCountFill)
 		})
 	}
 }
