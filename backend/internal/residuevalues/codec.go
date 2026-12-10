@@ -104,7 +104,11 @@ func Encode(rows []Row) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode column %s: %w", columnConformerCount, err)
 	}
-	columns := []encodedColumn{bIso, occupancy, counts}
+	rmsf, err := floatColumn(columnRMSF, rows, func(row Row) *float64 { return row.RMSF })
+	if err != nil {
+		return nil, fmt.Errorf("encode column %s: %w", columnRMSF, err)
+	}
+	columns := []encodedColumn{bIso, occupancy, counts, rmsf}
 	out = binary.AppendUvarint(out, uint64(len(columns)))
 	for _, column := range columns {
 		out = binary.AppendUvarint(out, uint64(len(column.name)))
@@ -398,7 +402,7 @@ func (r *byteReader) readColumn(rows []Row) (string, error) {
 
 // knownColumns are the columns this package reads. Decode skips any other: a newer producer added
 // it, and this reader does not return it.
-var knownColumns = map[string]bool{columnBIso: true, columnOccupancy: true, columnConformerCount: true}
+var knownColumns = map[string]bool{columnBIso: true, columnOccupancy: true, columnConformerCount: true, columnRMSF: true}
 
 // setColumnValue stores one value of a known column (knownColumns) on its row.
 func setColumnValue(row *Row, name string, kind columnType, value []byte) error {
@@ -415,6 +419,12 @@ func setColumnValue(row *Row, name string, kind columnType, value []byte) error 
 			return err
 		}
 		row.Occupancy = &decoded
+	case columnRMSF:
+		decoded, err := float32Value(name, kind, value)
+		if err != nil {
+			return err
+		}
+		row.RMSF = &decoded
 	case columnConformerCount:
 		if kind != columnUint8 {
 			return fmt.Errorf("%w: column %s has type %d", ErrMalformed, name, kind)

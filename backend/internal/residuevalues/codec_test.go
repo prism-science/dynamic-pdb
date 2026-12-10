@@ -16,7 +16,7 @@ func ptr[T any](value T) *T {
 func sampleRows() []Row {
 	return []Row{
 		{LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "LYS", AuthAsymID: "A", AuthSeqID: ptr(51), Key: KeyMapped,
-			BIso: ptr(18.123), Occupancy: ptr(0.75), ConformerCount: ptr(2)},
+			BIso: ptr(18.123), Occupancy: ptr(0.75), ConformerCount: ptr(2), RMSF: ptr(0.4826)},
 		{LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "LYS", AuthAsymID: "A", AuthSeqID: ptr(51), AltID: "A", Key: KeyMapped,
 			BIso: ptr(20.5), Occupancy: ptr(0.6)},
 		{LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "LYS", AuthAsymID: "A", AuthSeqID: ptr(51), AltID: "B", Key: KeyMapped,
@@ -109,14 +109,32 @@ func Test_should_give_back_the_shortest_decimal_when_reading_a_stored_value(t *t
 }
 
 func Test_should_skip_a_column_when_a_newer_producer_added_it(t *testing.T) {
-	// given: a set with one more float column, "rmsf", after the known ones.
+	// given: a set with one more float column, "future_value", after the known ones.
 	rows := sampleRows()[:1]
 	encoded, err := Encode(rows)
 	require.NoError(t, err)
-	withNewColumn := appendColumn(t, encoded, "rmsf", byte(columnFloat32), []byte{1}, []byte{0, 0, 128, 63})
+	withNewColumn := appendColumn(t, encoded, "future_value", byte(columnFloat32), []byte{1}, []byte{0, 0, 128, 63})
 
 	// when
 	decoded, err := Decode(withNewColumn)
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, rows, decoded)
+}
+
+func Test_should_read_rows_without_rmsf_when_the_set_was_written_before_the_rmsf_column(t *testing.T) {
+	// given: a set as the writer before rmsf stored it: the same rows and columns, without the last
+	// column (rmsf, which no row has here: its name, type and presence bitmap).
+	rows := sampleRows()[1:]
+	encoded, err := Encode(rows)
+	require.NoError(t, err)
+	rmsfColumn := 1 + len(columnRMSF) + 1 + (len(rows)+7)/8
+	older := append([]byte{}, encoded[:len(encoded)-rmsfColumn]...)
+	older[columnCountOffset(t, encoded)]--
+
+	// when
+	decoded, err := Decode(older)
 
 	// then
 	require.NoError(t, err)
@@ -189,6 +207,7 @@ func Test_should_refuse_to_write_a_row_when_it_could_not_be_read_back(t *testing
 			LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "ALA", Key: KeyLabel, Occupancy: ptr(-1e40),
 		},
 		"B not a number": {LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "ALA", Key: KeyLabel, BIso: ptr(math.NaN())},
+		"RMSF infinite":  {LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "ALA", Key: KeyLabel, RMSF: ptr(math.Inf(1))},
 	}
 
 	// when

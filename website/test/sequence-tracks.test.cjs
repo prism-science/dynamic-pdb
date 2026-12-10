@@ -12,6 +12,7 @@ const {
 } = require("../src/lib/sequence-tracks.ts");
 const { polymerEntityViews } = require("../src/lib/polymer-entities.ts");
 const { storedBFactorIsWeightedMean } = require("../src/lib/residue-rows.ts");
+const { residueDetail } = require("../src/lib/residue-detail.ts");
 const { readStructure } = require("../src/lib/structure-tracks.ts");
 
 // Entity 1 in two chains, entity 2 in one.
@@ -141,7 +142,306 @@ test("should draw RMSF calculated from coordinates", () => {
       "RMSF: 0.500 Å | Residue 2 | Chain A",
     ],
   );
+  // and the note on its name says the page worked it out itself
+  assert.equal(rmsf.hint.title, "RMSF");
+  assert.deepEqual(rmsf.hint.rows.at(-1), ["source", "Computed in this page from the model file."]);
 });
+
+test("should draw the stored RMSF, named by its source, when the page also worked one out", () => {
+  // given -- the same ensemble, with Dynamic PDB's stored value for residue 1
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1ABC_1|Chain A", sequence: "AC" }],
+    [{ label_asym_id: "A", label_seq_id: 1, rmsf: 0.25 }],
+    [],
+    {
+      rmsf: {
+        source: "computed",
+        parameters: { members_from: "model_frames", member_count: 2, superposition: "none" },
+      },
+    },
+  );
+
+  // when
+  const [chain] = sequenceChains([entity], readStructure(ENSEMBLE_CIF));
+  const rows = chain.tracks.filter((track) => track.key === "rmsf");
+
+  // then -- one RMSF row, the stored one, and the panel gets the same sources
+  assert.equal(rows.length, 1);
+  assert.deepEqual(
+    rows[0].features.map((feature) => feature.title),
+    ["RMSF: 0.250 Å | Residue 1 | Chain A"],
+  );
+  assert.deepEqual(rows[0].hint.rows.at(-1), [
+    "source",
+    "Computed by Dynamic PDB from the model file: 2 model frames as members, no superposition.",
+  ]);
+  assert.equal(chain.residueDataSources.rmsf.source, "computed");
+});
+
+// The residue panel of a chain view at a position.
+function detailAt(chain, position) {
+  return residueDetail(
+    {
+      sequence: chain.sequence,
+      structure: chain.structure,
+      residueData: chain.residueData,
+      bFactorFromStoredRows: chain.bFactorFromStoredRows,
+      residueDataSources: chain.residueDataSources,
+      agreement: chain.agreement,
+    },
+    position,
+  );
+}
+
+// Two model frames of one GLY that the file numbers 1 (label) and 6 (author),
+// for an entry whose sequence is AAAAAG: the file's label numbering restarts
+// where its chain does, as qFit's output for 4GS3 does.
+const RENUMBERED_ENSEMBLE_CIF = `data_RENUMBERED
+loop_
+_atom_site.group_PDB
+_atom_site.label_asym_id
+_atom_site.auth_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.auth_seq_id
+_atom_site.label_comp_id
+_atom_site.label_alt_id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.pdbx_PDB_model_num
+ATOM A A 1 1 6 GLY . C CA 0 0 0 1
+ATOM A A 1 1 6 GLY . C CA 1 0 0 2
+#
+`;
+
+test("should put stored values where the page puts the residue when the file's label numbering is not the entry's", () => {
+  // given -- the stored row of that GLY, numbered as its file numbers it
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1ABC_1|Chain A", sequence: "AAAAAG" }],
+    [{ label_asym_id: "A", label_seq_id: 1, auth_seq_id: 6, label_comp_id: "GLY", residue_key: "label", rmsf: 0.25 }],
+    [],
+    { rmsf: { source: "computed", parameters: { members_from: "model_frames", member_count: 2 } } },
+  );
+
+  // when
+  const [chain] = sequenceChains([entity], readStructure(RENUMBERED_ENSEMBLE_CIF));
+  const detail = detailAt(chain, 6);
+
+  // then -- the RMSF row draws the stored value at position 6, the G, where
+  // the page's own value for that residue sits
+  const rmsf = chain.tracks.find((track) => track.key === "rmsf");
+  assert.deepEqual(
+    rmsf.features.map((feature) => [feature.start, feature.title]),
+    [[6, "RMSF: 0.250 Å | GLY 6 [auth 6] | Chain A"]],
+  );
+  assert.equal(chain.structure.rmsf.get(6), 0.5);
+  // and the panel for position 6 gives the stored value
+  const fact = detail.groups.flatMap((group) => group.facts).find((item) => item.key === "rmsf");
+  assert.equal(fact?.value, "0.25 Å");
+});
+
+// One model of chain A for the sequence ACDEFGHIK: residues the file numbers
+// 1-5 by label and 2-4, 6-7 by author (its label numbering runs on where the
+// author numbering skips residue 5), and two residues with no label numbering.
+const GAPPED_LABELS_CIF = `data_GAPPED
+loop_
+_atom_site.group_PDB
+_atom_site.label_asym_id
+_atom_site.auth_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.auth_seq_id
+_atom_site.label_comp_id
+_atom_site.label_alt_id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.pdbx_PDB_model_num
+ATOM A A 1 1 2 CYS . C CA 0 0 0 1
+ATOM A A 1 2 3 ASP . C CA 1 0 0 1
+ATOM A A 1 3 4 GLU . C CA 2 0 0 1
+ATOM A A 1 4 6 GLY . C CA 3 0 0 1
+ATOM A A 1 5 7 HIS . C CA 4 0 0 1
+ATOM A A 1 . 8 ILE . C CA 5 0 0 1
+ATOM A A 1 . 9 LYS . C CA 6 0 0 1
+#
+`;
+
+// The stored rows of GAPPED_LABELS_CIF's model: by its label numbering (one
+// with a conformer row), mapped onto the Deposited model, and one of RCSB's.
+function gappedLabelsEntity() {
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1ABC_1|Chain A", sequence: "ACDEFGHIK" }],
+    [
+      { label_asym_id: "A", label_seq_id: 1, auth_seq_id: 2, label_comp_id: "CYS", residue_key: "label", rmsf: 0.1 },
+      { label_asym_id: "A", label_seq_id: 2, auth_seq_id: 3, label_comp_id: "ASP", residue_key: "label", rmsf: 0.2 },
+      { label_asym_id: "A", label_seq_id: 2, auth_seq_id: 3, label_comp_id: "ASP", label_alt_id: "A", residue_key: "label", b_iso: 20 },
+      { label_asym_id: "A", label_seq_id: 3, auth_seq_id: 4, label_comp_id: "GLU", residue_key: "label", rmsf: 0.3 },
+      { label_asym_id: "A", label_seq_id: 4, auth_seq_id: 6, label_comp_id: "GLY", residue_key: "label", rmsf: 0.4 },
+      { label_asym_id: "A", label_seq_id: 5, auth_seq_id: 7, label_comp_id: "HIS", residue_key: "label", rmsf: 0.5 },
+      { label_asym_id: "A", label_seq_id: 8, auth_seq_id: 8, label_comp_id: "ILE", residue_key: "mapped", rmsf: 0.6 },
+      { label_asym_id: "A", label_seq_id: 9, auth_seq_id: 9, label_comp_id: "LYS", residue_key: "mapped", rmsf: 0.7 },
+      { label_asym_id: "A", label_seq_id: 1, label_comp_id: "ALA", rscc: 0.9 },
+    ],
+  );
+  return entity;
+}
+
+test("should place each stored row where the page draws its residue when the file's numberings disagree", () => {
+  // given -- the page draws that model's residues at 2-4 and 6-9
+  const entity = gappedLabelsEntity();
+
+  // when
+  const [chain] = sequenceChains([entity], readStructure(GAPPED_LABELS_CIF));
+
+  // then -- the label-numbered rows sit at the page's positions 2-4 and 6-7,
+  // the conformer row with its residue; the mapped rows and RCSB's row stay
+  assert.deepEqual([...chain.structure.observed].sort((first, second) => first - second), [2, 3, 4, 6, 7, 8, 9]);
+  const rmsf = chain.tracks.find((track) => track.key === "rmsf");
+  assert.deepEqual(rmsf.features.map((feature) => feature.start), [2, 3, 4, 6, 7, 8, 9]);
+  assert.deepEqual(
+    chain.residueData.map((row) => [row.label_comp_id, row.label_alt_id ?? "", row.label_seq_id]),
+    [
+      ["CYS", "", 2], ["ASP", "", 3], ["ASP", "A", 3], ["GLU", "", 4], ["GLY", "", 6],
+      ["HIS", "", 7], ["ILE", "", 8], ["LYS", "", 9], ["ALA", "", 1],
+    ],
+  );
+});
+
+test("should keep each stored row's label number without coordinates when the names do not line up", () => {
+  // given -- the file's label rows match the sequence by name at only 3 of 5
+  // positions at their best shift
+  const entity = gappedLabelsEntity();
+
+  // when
+  const [chain] = sequenceChains([entity], []);
+
+  // then -- no coordinates to follow and no convincing shift by name for the
+  // label rows; mapped rows and RCSB's never move
+  assert.deepEqual(chain.residueData.map((row) => row.label_seq_id), [1, 2, 2, 3, 4, 5, 8, 9, 1]);
+});
+
+// One model of chain A for the sequence MACDEFG, numbered from 1 by both
+// numberings, so the page lines it up one residue on (a shift of 1); its ASP
+// has no author number, so the page numbers it by its label.
+const SHIFTED_CIF = `data_SHIFTED
+loop_
+_atom_site.group_PDB
+_atom_site.label_asym_id
+_atom_site.auth_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.auth_seq_id
+_atom_site.label_comp_id
+_atom_site.label_alt_id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.pdbx_PDB_model_num
+ATOM A A 1 1 1 ALA . C CA 0 0 0 1
+ATOM A A 1 2 2 CYS . C CA 1 0 0 1
+ATOM A A 1 3 ? ASP . C CA 2 0 0 1
+ATOM A A 1 4 4 GLU . C CA 3 0 0 1
+ATOM A A 1 5 5 PHE . C CA 4 0 0 1
+#
+`;
+
+function shiftedEntity(rows) {
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1ABC_1|Chain A", sequence: "MACDEFG" }],
+    rows,
+    [],
+    { rmsf: { source: "computed", parameters: { members_from: "model_frames", member_count: 2 } } },
+  );
+  return entity;
+}
+
+test("should move the file's own rows by the page's shift and leave rows on the entry's numbering when the shift is not zero", () => {
+  // given -- rows by the file's label and author numbering (ASP's with no
+  // author number), PHE and GLY mapped onto the entry's numbering (the file
+  // numbers its GLY 9), and two of RCSB's
+  const entity = shiftedEntity([
+    { label_asym_id: "A", label_seq_id: 1, label_comp_id: "MET", rscc: 0.8 },
+    { label_asym_id: "A", label_seq_id: 1, auth_seq_id: 1, label_comp_id: "ALA", residue_key: "label", rmsf: 0.1 },
+    { label_asym_id: "A", label_seq_id: 2, auth_seq_id: 2, label_comp_id: "CYS", residue_key: "label", rmsf: 0.2 },
+    { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ASP", residue_key: "label", rmsf: 0.3 },
+    { label_asym_id: "A", label_seq_id: 4, auth_seq_id: 4, label_comp_id: "GLU", residue_key: "author", rmsf: 0.4 },
+    { label_asym_id: "A", label_seq_id: 6, auth_seq_id: 5, label_comp_id: "PHE", residue_key: "mapped", rmsf: 0.5 },
+    { label_asym_id: "A", label_seq_id: 7, auth_seq_id: 9, label_comp_id: "GLY", residue_key: "mapped", rmsf: 0.6 },
+    { label_asym_id: "A", label_seq_id: 7, label_comp_id: "GLY", rscc: 0.9 },
+  ]);
+
+  // when
+  const [chain] = sequenceChains([entity], readStructure(SHIFTED_CIF));
+
+  // then -- the page draws the file's residues at 2-6, and each RMSF value
+  // sits on its residue there; the mapped GLY stays at 7, not 9 + 1
+  assert.deepEqual([...chain.structure.observed].sort((first, second) => first - second), [2, 3, 4, 5, 6]);
+  const rmsf = chain.tracks.find((track) => track.key === "rmsf");
+  assert.deepEqual(
+    rmsf.features.map((feature) => feature.start),
+    [2, 3, 4, 5, 6, 7],
+  );
+  assert.deepEqual(
+    chain.residueData.map((row) => [row.label_comp_id, row.label_seq_id]),
+    [["MET", 1], ["ALA", 2], ["CYS", 3], ["ASP", 4], ["GLU", 5], ["PHE", 6], ["GLY", 7], ["GLY", 7]],
+  );
+});
+
+test("should show one stored value at a position when two residues land on it", () => {
+  // given -- PHE 5 and GLY 5A: the page draws both at 5, shifted to 6
+  const entity = shiftedEntity([
+    { label_asym_id: "A", label_seq_id: 5, auth_seq_id: 5, label_comp_id: "PHE", residue_key: "label", rmsf: 0.5 },
+    { label_asym_id: "A", label_seq_id: 6, auth_seq_id: 5, pdbx_pdb_ins_code: "A", label_comp_id: "GLY", residue_key: "label", rmsf: 0.9 },
+  ]);
+
+  // when
+  const [chain] = sequenceChains([entity], readStructure(SHIFTED_CIF));
+  const detail = detailAt(chain, 6);
+
+  // then -- the RMSF row and the panel both give the first row's value there
+  const rmsf = chain.tracks.find((track) => track.key === "rmsf");
+  assert.deepEqual(
+    rmsf.features.map((feature) => [feature.start, feature.title]),
+    [[6, "RMSF: 0.500 Å | PHE 6 [auth 5] | Chain A"]],
+  );
+  const fact = detail.groups.flatMap((group) => group.facts).find((item) => item.key === "rmsf");
+  assert.equal(fact?.value, "0.50 Å");
+});
+
+for (const compound of ["GLY", "PHE"]) {
+  test(`should show the first stored value at a position when the first residue there has none and the second is ${compound}`, () => {
+    // given -- PHE 5 with no RMSF and 5A with one, both drawn at 6
+    const entity = shiftedEntity([
+      { label_asym_id: "A", label_seq_id: 5, auth_seq_id: 5, label_comp_id: "PHE", residue_key: "label", b_iso: 30 },
+      { label_asym_id: "A", label_seq_id: 6, auth_seq_id: 5, pdbx_pdb_ins_code: "A", label_comp_id: compound, residue_key: "label", rmsf: 0.9 },
+    ]);
+
+    // when
+    const [chain] = sequenceChains([entity], readStructure(SHIFTED_CIF));
+    const detail = detailAt(chain, 6);
+
+    // then -- the RMSF row and the panel give 5A's value
+    const rmsf = chain.tracks.find((track) => track.key === "rmsf");
+    assert.deepEqual(
+      rmsf.features.map((feature) => [feature.start, feature.title]),
+      [[6, `RMSF: 0.900 Å | ${compound} 6 [auth 5A] | Chain A`]],
+    );
+    const fact = detail.groups.flatMap((group) => group.facts).find((item) => item.key === "rmsf");
+    assert.equal(fact?.value, "0.90 Å");
+  });
+}
 
 test("should fall back to the chains the entry names when a model has none", () => {
   // when
@@ -539,6 +839,38 @@ function oneEntity() {
   );
 }
 
+for (const [which, when, first, expected] of [
+  ["first", "", { b_iso: 30 }, "30.0"],
+  ["second", " and the first has none", { rmsf: 0.4 }, "50.0"],
+]) {
+  test(`should show the ${which} residue's stored B-factor at a position when two residues land on it${when}`, () => {
+    // given -- PHE 5 and GLY 5A, both drawn at 6, with B-factors the catalogue
+    // computed by the page's rule
+    const [entity] = polymerEntityViews(
+      [{ id: "e1", label_entity_id: "1" }],
+      [{ header: ">1ABC_1|Chain A", sequence: "MACDEFG" }],
+      [
+        { label_asym_id: "A", label_seq_id: 5, auth_seq_id: 5, label_comp_id: "PHE", residue_key: "label", ...first },
+        { label_asym_id: "A", label_seq_id: 6, auth_seq_id: 5, pdbx_pdb_ins_code: "A", label_comp_id: "GLY", residue_key: "label", b_iso: 50 },
+      ],
+      [],
+      COMPUTED_B,
+    );
+
+    // when
+    const [chain] = sequenceChains([entity], readStructure(SHIFTED_CIF));
+    const detail = detailAt(chain, 6);
+
+    // then -- the B-factor row and the panel give the same row's value there
+    const bFactor = chain.tracks.find((track) => track.key === "bfactor");
+    const atSix = bFactor.features.filter((feature) => feature.start === 6);
+    assert.equal(atSix.length, 1);
+    assert.match(atSix[0].title, new RegExp(`^B-factor: ${expected}0 Å²`));
+    const fact = detail.groups.flatMap((group) => group.facts).find((item) => item.key === "b_iso");
+    assert.equal(fact?.value, `${expected} Å²`);
+  });
+}
+
 test("should draw the comparison rows from the other models' own coordinates", () => {
   // when
   const [chain] = sequenceChains(oneEntity(), readStructure(MINE), [
@@ -662,8 +994,8 @@ ${rows.join("\n")}
 
 /** Stored rows for the file's residues 1 to 7 (none for its 8th), numbered
  *  from `first` in the numbering `residueKey` names (the file's own label
- *  numbering unless given), with the B-factor computed by the board's own
- *  rule. */
+ *  numbering unless given), with the file's author numbers (3 to 9) as the
+ *  API gives them, and the B-factor computed by the board's own rule. */
 function partEntities(first, residueKey = "label") {
   return polymerEntityViews(
     [{ id: "e1", label_entity_id: "1" }],
@@ -672,6 +1004,7 @@ function partEntities(first, residueKey = "label") {
       label_asym_id: "A",
       label_seq_id: first + index,
       label_comp_id: name,
+      auth_seq_id: index + 3,
       residue_key: residueKey,
       b_iso: 70 + index,
     })),
@@ -720,18 +1053,18 @@ test("should draw a file's stored B-factors at the entry's residues without coor
   const [chain] = sequenceChains(entities, []);
   const bFactors = chain.tracks.filter((track) => track.key === "bfactor");
 
-  // then
+  // then -- each title also gives the file's author number
   assert.equal(bFactors.length, 1);
   assert.deepEqual(
     bFactors[0].features.map((feature) => feature.title),
     [
-      "B-factor: 70.00 Å² | ALA 3 | Chain A",
-      "B-factor: 71.00 Å² | CYS 4 | Chain A",
-      "B-factor: 72.00 Å² | ASP 5 | Chain A",
-      "B-factor: 73.00 Å² | GLU 6 | Chain A",
-      "B-factor: 74.00 Å² | PHE 7 | Chain A",
-      "B-factor: 75.00 Å² | GLY 8 | Chain A",
-      "B-factor: 76.00 Å² | HIS 9 | Chain A",
+      "B-factor: 70.00 Å² | ALA 3 [auth 3] | Chain A",
+      "B-factor: 71.00 Å² | CYS 4 [auth 4] | Chain A",
+      "B-factor: 72.00 Å² | ASP 5 [auth 5] | Chain A",
+      "B-factor: 73.00 Å² | GLU 6 [auth 6] | Chain A",
+      "B-factor: 74.00 Å² | PHE 7 [auth 7] | Chain A",
+      "B-factor: 75.00 Å² | GLY 8 [auth 8] | Chain A",
+      "B-factor: 76.00 Å² | HIS 9 [auth 9] | Chain A",
     ],
   );
 });
@@ -791,4 +1124,41 @@ test("should refuse a row numbering it does not know", () => {
 
   // when / then
   assert.throws(() => sequenceChains(entities, []), /unknown residue_key: sequence/);
+});
+
+test("should move a file's own-numbered rows by their names and leave its mapped rows without coordinates", () => {
+  // given -- one file's rows: three mapped onto the entry (3 to 5) and four in
+  // the file's own numbering (4 to 7, the entry's 6 to 9)
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">4GS3_1|Chain A", sequence: PART_SEQUENCE }],
+    [
+      ...NAMES.slice(0, 3).map((name, index) => ({
+        label_asym_id: "A",
+        label_seq_id: 3 + index,
+        label_comp_id: name,
+        residue_key: "mapped",
+        b_iso: 70 + index,
+      })),
+      ...NAMES.slice(3, 7).map((name, index) => ({
+        label_asym_id: "A",
+        label_seq_id: 4 + index,
+        label_comp_id: name,
+        residue_key: "label",
+        b_iso: 73 + index,
+      })),
+    ],
+    [],
+    COMPUTED_B,
+  );
+
+  // when
+  const [chain] = sequenceChains([entity], []);
+
+  // then -- the mapped rows stay; the others move by the shift their own names
+  // give, so every row sits at its residue
+  assert.deepEqual(
+    chain.residueData.map((row) => [row.label_seq_id, row.label_comp_id]),
+    [[3, "ALA"], [4, "CYS"], [5, "ASP"], [6, "GLU"], [7, "PHE"], [8, "GLY"], [9, "HIS"]],
+  );
 });

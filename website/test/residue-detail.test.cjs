@@ -208,6 +208,81 @@ test("should read a split residue's values from its whole-residue row when it al
   assert.equal(fact(detail, "model", "conformer_count").value, "2");
 });
 
+test("should show the stored RMSF with where it came from when the page also worked one out", () => {
+  // given -- an Ensemble whose file this page read (RMSF 0.70 at position 3)
+  // and whose stored rows carry Dynamic PDB's value
+  const context = {
+    ...CONTEXT,
+    structure: { ...STRUCTURE, rmsf: new Map([[3, 0.7]]) },
+    residueData: [
+      { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ILE", rmsf: 0.4826 },
+      { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ILE", label_alt_id: "A", b_iso: 18.5 },
+    ],
+    residueDataSources: {
+      rmsf: {
+        source: "computed",
+        parameters: { members_from: "model_frames", member_count: 20, superposition: "none" },
+      },
+    },
+  };
+
+  // when
+  const detail = residueDetail(context, 3);
+
+  // then
+  const rmsf = fact(detail, "model", "rmsf");
+  assert.equal(rmsf.value, "0.48 Å");
+  assert.equal(
+    rmsf.note,
+    "across the members of this ensemble; computed by Dynamic PDB from the model file: 20 model frames as members, no superposition",
+  );
+});
+
+test("should show the page's own RMSF, labelled as such, when none is stored", () => {
+  // given -- an altloc ensemble the API has no value for yet, and a chain with
+  // neither a stored nor a page RMSF
+  const pageOnly = { ...CONTEXT, structure: { ...STRUCTURE, rmsf: new Map([[3, 0.7]]) } };
+
+  // when
+  const detail = residueDetail(pageOnly, 3);
+  const withNeither = residueDetail(CONTEXT, 3);
+
+  // then
+  const rmsf = fact(detail, "model", "rmsf");
+  assert.equal(rmsf.value, "0.70 Å");
+  assert.equal(
+    rmsf.note,
+    "across the members of this ensemble; computed in this page from the model file",
+  );
+  // and a residue with neither has no RMSF line
+  assert.equal(
+    group(withNeither, "model").facts.some((item) => item.key === "rmsf"),
+    false,
+  );
+});
+
+test("should show no RMSF for a residue the stored rows leave out when the chain has stored RMSF", () => {
+  // given -- the page worked out RMSF at positions 2 and 3, and the stored
+  // rows carry one at position 2 only
+  const context = {
+    ...CONTEXT,
+    structure: { ...STRUCTURE, rmsf: new Map([[2, 0.6], [3, 0.7]]) },
+    residueData: [
+      { label_asym_id: "A", label_seq_id: 2, label_comp_id: "LYS", rmsf: 0.25 },
+      { label_asym_id: "A", label_seq_id: 3, rscc: 0.97 },
+    ],
+  };
+
+  // when
+  const leftOut = residueDetail(context, 3);
+  const stored = residueDetail(context, 2);
+
+  // then -- as on the sequence panel's RMSF row, the stored values stand for
+  // the whole chain, so position 3 shows none rather than the page's
+  assert.equal(group(leftOut, "model").facts.some((item) => item.key === "rmsf"), false);
+  assert.equal(fact(stored, "model", "rmsf").value, "0.25 Å");
+});
+
 test("should read the stored validation value for the residue", () => {
   // when
   const detail = residueDetail(CONTEXT, 3);

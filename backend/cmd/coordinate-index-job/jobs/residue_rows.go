@@ -27,12 +27,13 @@ type StoredResidueRows struct {
 }
 
 // residueValueSetWrite turns a read's residue rows into the set the save stores, under a run naming
-// the parser, cif.ResidueRowsVersion and the rules of each value (cif.ResidueRowMethods). The run's
-// parameters also say how the file was numbered: file_residue_key is the key of the file as a whole
-// (label, mapped, mixed or author), while each row carries its own (label or mapped);
-// residue_mapping is how the mapping went and residue_mapping_file the deposited mmCIF it used. For a
-// file with several model frames, members and pooling say what its rows pool, and member_report
-// describes the report written with them.
+// the parser, cif.ResidueRowsVersion and the rules of each value (cif.ResidueRowMethods, and
+// cif.ResidueRMSFMethod with the file's members when its rows have rmsf). The run's parameters also
+// say how the file was numbered: file_residue_key is the key of the file as a whole (label, mapped,
+// mixed or author), while each row carries its own (label or mapped); residue_mapping is how the
+// mapping went and residue_mapping_file the deposited mmCIF it used. For a file with several model
+// frames, members and pooling say what its rows pool, and member_report describes the report
+// written with them.
 func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, error) {
 	rows := make([]residuevalues.Row, 0, len(stored.Rows.Rows))
 	for _, row := range stored.Rows.Rows {
@@ -52,10 +53,15 @@ func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, er
 			BIso:           row.BIso,
 			Occupancy:      row.Occupancy,
 			ConformerCount: row.ConformerCount,
+			RMSF:           row.RMSF,
 		})
 	}
+	fields := cif.ResidueRowMethods()
+	if members := stored.Rows.RMSFMembers; members != nil {
+		fields["rmsf"] = cif.ResidueRMSFMethod(*members)
+	}
 	parameters := map[string]any{
-		"fields":               cif.ResidueRowMethods(),
+		"fields":               fields,
 		"conformer_rows":       stored.Rows.ConformerRowsWritten,
 		"unnumbered_residues":  stored.Rows.Unnumbered,
 		"residue_rows_version": cif.ResidueRowsVersion,
@@ -75,7 +81,7 @@ func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, er
 	}
 	if !stored.Rows.ConformerRowsWritten {
 		parameters["members"] = stored.Rows.Members
-		parameters["pooling"] = fmt.Sprintf("pooled over %d members, equal weights", stored.Rows.Members)
+		parameters["pooling"] = cif.MemberPooling(stored.Rows.Members)
 	}
 	var report *db.ResidueValueSetReport
 	if stored.Report != nil {

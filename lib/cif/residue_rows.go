@@ -16,7 +16,8 @@ import (
 // coordinate-index job stores it with the rows of every read; bump it when a rule changes, so stored
 // rows can be told apart and read again. It is separate from CoordinateIndexVersion and
 // ResidueCountVersion, so a change here does not read the chains or the conformer counts again.
-const ResidueRowsVersion = "1.0.0"
+// 1.1.0: the whole-residue rows of a file with two or more members carry rmsf (ResidueRMSFVersion).
+const ResidueRowsVersion = "1.1.0"
 
 // ResidueRow is one row of a file's residue data, keyed by label chain, label residue number,
 // residue type and alternate location letter (schema v0.4.0, "Residue rows").
@@ -25,8 +26,8 @@ const ResidueRowsVersion = "1.0.0"
 // with several model frames, all its frames; every numbered residue has exactly one. A conformer row
 // (AltID set) describes the heavy atoms that carry one alternate location letter; only residues with
 // letters on heavy atoms have them. A value sits on the row it describes and is never repeated:
-// ConformerCount only on the whole-residue row; Occupancy on conformer rows, and on the whole-residue
-// row of a residue without letters only.
+// ConformerCount and RMSF only on the whole-residue row; Occupancy on conformer rows, and on the
+// whole-residue row of a residue without letters only.
 type ResidueRow struct {
 	LabelAsymID string
 	LabelSeqID  int
@@ -50,6 +51,12 @@ type ResidueRow struct {
 	// ConformerCount is the residue's conformer count (the rule of ConformerCounts), on the
 	// whole-residue row only. Whether it applies (not for ensembles) is for the reader to decide.
 	ConformerCount *int
+	// RMSF is the residue's RMSF in Å across the file's members (rmsfAccumulator), on the
+	// whole-residue row of a file with two or more members only; nil when no atom of the residue
+	// has one. The read does not know the model's type, so a Multiconformer file whose residues
+	// all carry the same letters gets one too: a reader of the stored rows shows it only where the
+	// API does (httpapi residueRMSFShown: Ensembles of X-ray crystallography entries).
+	RMSF *float64
 }
 
 // ResidueRows is what CoordinateIndex.ResidueRows found: the rows in label order, and the residues
@@ -76,6 +83,9 @@ type ResidueRows struct {
 	// else 0.
 	report          *memberReport
 	reportLeftOutAt int
+	// RMSFMembers are the members the rows' rmsf was computed across (ResidueRMSFMethod); nil
+	// when no row has one.
+	RMSFMembers *Members
 }
 
 // MemberRow is one row of a file's member report: a residue's values in one model frame, keyed as
@@ -244,6 +254,8 @@ func (index CoordinateIndex) ResidueRows() ResidueRows {
 		residue *conformerResidue
 		// author is the residue's author numbering (conformerResidue.authorNumbering).
 		author authorResidue
+		// mapKey is the residue's key in mapped.residues.
+		mapKey string
 	}
 	residues := make([]numbered, 0, len(mapped.residues))
 	for key, residue := range mapped.residues {
@@ -257,7 +269,7 @@ func (index CoordinateIndex) ResidueRows() ResidueRows {
 			result.Unnumbered++
 			continue
 		}
-		residues = append(residues, numbered{label: label, seqID: seqID, key: rowKey, residue: residue, author: residue.authorNumbering()})
+		residues = append(residues, numbered{label: label, seqID: seqID, key: rowKey, residue: residue, author: residue.authorNumbering(), mapKey: key})
 	}
 	slices.SortFunc(residues, func(left, right numbered) int {
 		return cmp.Or(
@@ -284,6 +296,10 @@ func (index CoordinateIndex) ResidueRows() ResidueRows {
 			count := entry.residue.conformerCount()
 			whole.ConformerCount = &count
 		}
+		whole.RMSF = index.residueRMSFOf(mapped.readKeysOf(entry.mapKey))
+		if whole.RMSF != nil {
+			result.RMSFMembers = index.Members
+		}
 		result.Rows = append(result.Rows, whole)
 		result.Residues++
 		if result.report != nil {
@@ -304,6 +320,13 @@ func (index CoordinateIndex) ResidueRows() ResidueRows {
 		}
 	}
 	return result
+}
+
+// MemberPooling is how a value pooled over a file's members says so (schema v0.4.0, "Ensembles"):
+// each member weighs the same. The rows of a file with several model frames (rowMembers) and the
+// rmsf of an ensemble (ResidueRMSFMethod) both state it, so the API can return one wording for both.
+func MemberPooling(members int) string {
+	return fmt.Sprintf("pooled over %d members, equal weights", members)
 }
 
 // rowMembers is the N of "pooled over N members" for a file's rows: the file's member count

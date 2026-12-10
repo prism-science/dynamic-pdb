@@ -70,9 +70,9 @@ const (
 	maxSequencePositions = 200_000
 	// maxPendingAtoms bounds the HETATM records of a PDB-format model that ReadCoordinateIndex
 	// holds until it knows whether they belong to their chain: those after a chain's last ATOM
-	// record in a file without TER records (ligands and modified residues, not water), about
-	// 400 bytes each. With the two limits above, one read keeps under about 600 MB plus its
-	// altloc letters; the job's pod has 1 GiB.
+	// record in a file without TER records (ligands and modified residues, not water), each as
+	// its line, about 130 bytes. With the two limits above and maxRMSFAtoms (about 40 MB), one
+	// read keeps under about 600 MB plus its altloc letters; the job's pod has 1 GiB.
 	maxPendingAtoms = 200_000
 )
 

@@ -81,6 +81,10 @@ type CoordinateIndex struct {
 	multipleModelFrames bool
 	// mapping is the residue mapping Mapped applied; nil when none was.
 	mapping *ResidueMapping
+	// rmsf holds the RMSF of each residue across the file's members, by the key the conformer
+	// counts read it under (conformerResidueKey); nil when the file has fewer than two members or
+	// the RMSF was left out (rmsfAccumulator.residueValues).
+	rmsf map[string]residueRMSF
 }
 
 // ConformersMapped recounts the conformers with the residues the file keys by author numbering given
@@ -115,6 +119,7 @@ const (
 	tooManyPendingAtomError     = "more than %d HETATM records wait to be sorted into or out of their chain"
 	tooManyLettersWarning       = "%d alternate location letters were left out of conformer counts: a residue has more than %d"
 	skippedConformerRowsWarning = "%d coordinate rows were left out of conformer counts: a label, altloc, atom or element field is not plain text of at most %d bytes"
+	tooManyRMSFAtomsWarning     = "the residue rows carry no rmsf: the first member has more than %d heavy atoms"
 )
 
 // ErrCoordinateIndexLimit marks a file over one of ReadCoordinateIndex's memory limits: reading it
@@ -166,7 +171,8 @@ func ReadCoordinateIndex(ctx context.Context, source io.Reader, format Structure
 	chains := newChainAccumulator()
 	conformers := newConformerAccumulator()
 	conformers.keepMembers = settings.memberReport
-	sinks := []polymerAtomSink{chains, conformers}
+	rmsfAccumulator := newRMSFAccumulator()
+	sinks := []polymerAtomSink{chains, conformers, rmsfAccumulator}
 	var read fileFacts
 	switch format {
 	case FormatMMCIF:
@@ -189,6 +195,14 @@ func ReadCoordinateIndex(ctx context.Context, source io.Reader, format Structure
 		Warnings:            read.warnings,
 		conformerTally:      conformers,
 		multipleModelFrames: read.multipleModelFrames,
+	}
+	rmsf, rmsfWarning, err := rmsfAccumulator.residueValues(index.Members)
+	if err != nil {
+		return CoordinateIndex{}, fmt.Errorf("compute the residues' rmsf: %w", err)
+	}
+	index.rmsf = rmsf
+	if rmsfWarning != "" {
+		index.Warnings = append(index.Warnings, rmsfWarning)
 	}
 	if conformers.skipped > 0 {
 		index.Warnings = append(index.Warnings, fmt.Sprintf(skippedConformerRowsWarning, conformers.skipped, maxCopyFieldBytes))
@@ -235,6 +249,9 @@ type polymerAtom struct {
 	// bIso is the raw isotropic B-factor (mmCIF B_iso_or_equiv, PDB columns 61-66), empty when the
 	// file gives none; residue rows read it (parseOptionalNumber).
 	bIso string
+	// x, y and z are the raw Cartesian coordinates in Å (mmCIF Cartn_x/y/z, PDB columns 31-54),
+	// empty when the file gives none; the residue RMSF reads them (parsePosition).
+	x, y, z string
 }
 
 // polymerAtomSink takes the polymer-residue atoms of one read. The strings of an atom may share
@@ -373,7 +390,7 @@ var coordinateIndexCategories = []string{"_atom_site", "_entity_poly", "_entity_
 type indexAtomSite struct {
 	columns struct {
 		group, labelCompound, authCompound, authAsymID, labelAsymID, authSeqID, labelSeqID, insCode, entityID, model int
-		altID, labelAtom, authAtom, element, occupancy, bIso                                                         int
+		altID, labelAtom, authAtom, element, occupancy, bIso, x, y, z                                                int
 	}
 	sinks []polymerAtomSink
 	// firstModel is the pdbx_PDB_model_num of the first row; laterModel is set once a row of
@@ -410,6 +427,9 @@ func newIndexAtomSite(columns []string, sinks []polymerAtomSink) *indexAtomSite 
 	site.columns.element = slices.Index(columns, "type_symbol")
 	site.columns.occupancy = slices.Index(columns, "occupancy")
 	site.columns.bIso = slices.Index(columns, "b_iso_or_equiv")
+	site.columns.x = slices.Index(columns, "cartn_x")
+	site.columns.y = slices.Index(columns, "cartn_y")
+	site.columns.z = slices.Index(columns, "cartn_z")
 	site.noGroupColumn = site.columns.group < 0
 	return site
 }
@@ -465,6 +485,9 @@ func (s *indexAtomSite) add(row []string) {
 		element:     strings.ToUpper(cell(row, s.columns.element)),
 		occupancy:   cell(row, s.columns.occupancy),
 		bIso:        cell(row, s.columns.bIso),
+		x:           cell(row, s.columns.x),
+		y:           cell(row, s.columns.y),
+		z:           cell(row, s.columns.z),
 	}
 	if atom.chain == "" || atom.authSeqID == "" ||
 		!plainCopyText(atom.chain, atom.entityID, atom.authSeqID, atom.insCode, atom.compound) {
@@ -687,9 +710,10 @@ func readIndexMMCIF(ctx context.Context, source io.Reader, atoms []polymerAtomSi
 }
 
 // pendingAtom is a HETATM record of a PDB-format file waiting to be sorted into or out of its
-// chain. afterAtom is set when an ATOM record of the chain came before it in the model.
+// chain: its line, read again when it is sorted in (pdbIndexReader.atomOf), which takes less memory
+// than its fields. afterAtom is set when an ATOM record of the chain came before it in the model.
 type pendingAtom struct {
-	atom      polymerAtom
+	line      string
 	afterAtom bool
 }
 
@@ -785,25 +809,34 @@ func (r *pdbIndexReader) addTer(line string) {
 	r.terminated[chain] = true
 }
 
-// addCoordinate reads an ATOM or HETATM record of the current model.
-func (r *pdbIndexReader) addCoordinate(record string, line string) {
-	r.frames.coordinate()
-	compound := upperSlice(line, 17, 20)
-	atom := polymerAtom{
+// atomOf reads the fields of an ATOM or HETATM record of the current model. line is a string of
+// its own (readIndexPDB copies each line), so the fields may share its memory.
+func (r *pdbIndexReader) atomOf(line string) polymerAtom {
+	return polymerAtom{
 		firstModel: r.frames.count == 0,
 		frame:      r.frames.count,
 		model:      r.model,
 		chain:      slice(line, 21, 22),
 		authSeqID:  slice(line, 22, 26),
 		insCode:    slice(line, 26, 27),
-		compound:   compound,
+		compound:   upperSlice(line, 17, 20),
 
 		altID:     slice(line, 16, 17),
 		atomName:  slice(line, 12, 16),
 		element:   upperSlice(line, 76, 78),
 		occupancy: slice(line, 54, 60),
 		bIso:      slice(line, 60, 66),
+		x:         slice(line, 30, 38),
+		y:         slice(line, 38, 46),
+		z:         slice(line, 46, 54),
 	}
+}
+
+// addCoordinate reads an ATOM or HETATM record of the current model.
+func (r *pdbIndexReader) addCoordinate(record string, line string) {
+	r.frames.coordinate()
+	atom := r.atomOf(line)
+	compound := atom.compound
 	r.lastChain = atom.chain
 	if compound == "" || isWater(compound) {
 		return
@@ -829,16 +862,7 @@ func (r *pdbIndexReader) addCoordinate(record string, line string) {
 			r.overflow = true
 			return
 		}
-		atom.chain = strings.Clone(atom.chain)
-		atom.authSeqID = strings.Clone(atom.authSeqID)
-		atom.insCode = strings.Clone(atom.insCode)
-		atom.compound = strings.Clone(atom.compound)
-		atom.altID = strings.Clone(atom.altID)
-		atom.atomName = strings.Clone(atom.atomName)
-		atom.element = strings.Clone(atom.element)
-		atom.occupancy = strings.Clone(atom.occupancy)
-		atom.bIso = strings.Clone(atom.bIso)
-		r.pending[atom.chain] = append(r.pending[atom.chain], pendingAtom{atom: atom, afterAtom: r.chainHasAtoms[atom.chain]})
+		r.pending[atom.chain] = append(r.pending[atom.chain], pendingAtom{line: line, afterAtom: r.chainHasAtoms[atom.chain]})
 		r.pendingCount++
 	default:
 		panic(fmt.Sprintf("pdbIndexReader.addCoordinate called with record %q", record))
@@ -855,8 +879,9 @@ func (r *pdbIndexReader) resolve(chain string, byAtom bool) {
 	}
 	names := r.seqresNames[chain]
 	for _, held := range waiting {
-		if (byAtom && held.afterAtom) || names[held.atom.compound] {
-			r.emit(held.atom)
+		atom := r.atomOf(held.line)
+		if (byAtom && held.afterAtom) || names[atom.compound] {
+			r.emit(atom)
 		}
 	}
 	r.pendingCount -= len(waiting)

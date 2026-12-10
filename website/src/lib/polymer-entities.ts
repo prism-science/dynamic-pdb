@@ -40,6 +40,9 @@ export type PolymerEntityView = {
    *  B-factor, before the one computed in the browser
    *  (storedBFactorIsWeightedMean). */
   bFactorFromStoredRows: boolean;
+  /** How the selected model's residue values were obtained, one source per
+   *  field (the same for every entity). */
+  residueDataSources: ResidueDataSources;
 };
 
 /**
@@ -53,7 +56,7 @@ export function polymerEntityViews(
   sequences: ProteinSequence[],
   residueData: ResidueData[] = [],
   depositorEntities: DepositorPolymerEntity[] = [],
-  residueDataSources?: ResidueDataSources,
+  residueDataSources: ResidueDataSources = {},
 ): PolymerEntityView[] {
   const bFactorFromStoredRows = storedBFactorIsWeightedMean(residueDataSources);
   return entities
@@ -104,6 +107,7 @@ export function polymerEntityViews(
         uniprotMappings: entity.uniprot_mappings ?? [],
         residueData: residueDataForChains(chains, residueData, entities.length),
         bFactorFromStoredRows,
+        residueDataSources,
       };
     })
     .sort(byEntityId);

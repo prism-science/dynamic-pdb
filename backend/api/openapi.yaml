@@ -6101,6 +6101,13 @@ components:
         rmsf:
           type: number
           format: double
+          description: >
+            Whole-residue row only. The residue's positional spread across the members of an
+            ensemble, in Å: per heavy atom, the root-mean-square deviation from its mean position
+            over the members holding it, with no superposition; then the unweighted mean over the
+            residue's atoms. Rows Dynamic PDB derives from a model file carry it only for
+            Ensembles (model_type Ensemble, or member_count set) of X-ray crystallography entries;
+            residue_data_sources.rmsf names the members and the rule.
 
     ResidueDataSources:
       type: object

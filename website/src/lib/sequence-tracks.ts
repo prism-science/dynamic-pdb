@@ -5,9 +5,13 @@ import {
   type OtherChain,
 } from "@/lib/model-agreement";
 import type { PolymerEntityView } from "@/lib/polymer-entities";
-import type { ResidueData } from "@/lib/api/entries";
+import type { ResidueData, ResidueDataSources } from "@/lib/api/entries";
 import { SEQUENCE_TRACK_HINTS, type HintNote } from "@/lib/hints";
 import { wholeResidueRows } from "@/lib/residue-rows";
+import {
+  COMPUTED_IN_THIS_PAGE,
+  residueValueSourceLabel,
+} from "@/lib/residue-value-source";
 import {
   chainsOfEntity,
   sequenceShift,
@@ -115,7 +119,11 @@ export function sequenceTracks(
   const storedBFactors = entity.bFactorFromStoredRows
     ? storedBFactorsBySequence(wholeRows)
     : new Map<number, number>();
-  const residueTracks = residueMetricTracks(wholeRows, length).filter(
+  const residueTracks = residueMetricTracks(
+    wholeRows,
+    length,
+    (key) => storedSourceHint(key, entity.residueDataSources),
+  ).filter(
     (track) =>
       track.key !== "bfactor" || (entity.bFactorFromStoredRows && !structure),
   );
@@ -133,11 +141,17 @@ export function sequenceTracks(
     : [...tracks, ...residueTracks];
 }
 
-/** The stored whole-residue B-factors by label_seq_id, finite values only. */
+/** The stored whole-residue B-factors by label_seq_id, finite values only: the
+ *  first row with one at each position, as firstAtEachPosition (residues 52
+ *  and 52A are drawn at one position). */
 function storedBFactorsBySequence(rows: ResidueData[]): Map<number, number> {
   const values = new Map<number, number>();
   for (const row of rows) {
-    if (row.b_iso !== undefined && Number.isFinite(row.b_iso)) {
+    if (
+      row.b_iso !== undefined &&
+      Number.isFinite(row.b_iso) &&
+      !values.has(row.label_seq_id)
+    ) {
       values.set(row.label_seq_id, row.b_iso);
     }
   }
@@ -221,6 +235,7 @@ function coordinateTracks(
   const coordinateResidueTracks = residueMetricTracks(
     residueDataFromCoordinates(structure, storedBFactors),
     length,
+    pageSourceHint,
   );
   const preferredResidueTrack = (key: ResidueMetric["key"]) =>
     residueTracks.find((track) => track.key === key) ??
@@ -352,31 +367,100 @@ const RESIDUE_METRICS: ResidueMetric[] = [
   },
 ];
 
+/**
+ * Where a row's values came from, for the note on its name (metricHint).
+ *
+ * Only RMSF says so for now: it is the one value the page may show twice --
+ * stored by Dynamic PDB, and worked out here from the model file -- and the
+ * viewer draws a third, its own "Ensemble RMSF". Stored values win (see
+ * coordinateTracks), so the row says which one it is drawing.
+ */
+type SourceHint = (key: ResidueMetric["key"]) => string | undefined;
+
+function storedSourceHint(
+  key: ResidueMetric["key"],
+  sources: ResidueDataSources,
+): string | undefined {
+  switch (key) {
+    case "rmsf": {
+      const label = residueValueSourceLabel(sources.rmsf);
+      return label === null ? undefined : asSentence(label);
+    }
+    case "bfactor":
+    case "occupancy":
+    case "rscc":
+      return undefined;
+    default: {
+      const unknown: never = key;
+      throw new Error(`unknown residue metric ${String(unknown)}`);
+    }
+  }
+}
+
+function pageSourceHint(key: ResidueMetric["key"]): string | undefined {
+  switch (key) {
+    case "rmsf":
+      return asSentence(COMPUTED_IN_THIS_PAGE);
+    case "bfactor":
+    case "occupancy":
+    case "rscc":
+      return undefined;
+    default: {
+      const unknown: never = key;
+      throw new Error(`unknown residue metric ${String(unknown)}`);
+    }
+  }
+}
+
+function asSentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
+
+/**
+ * The note behind the asterisk on a metric row's name: what the metric is
+ * (lib/hints.ts SEQUENCE_TRACK_HINTS) and, when the row says where its values
+ * came from, that source as the note's last "source" row, in place of any
+ * general one.
+ */
+function metricHint(key: ResidueMetric["key"], source: string | undefined): HintNote {
+  const note = SEQUENCE_TRACK_HINTS[key];
+  if (source === undefined) {
+    return note;
+  }
+  const sourceRow: readonly [string, string] = ["source", source];
+  const otherRows = (note.rows ?? []).filter(([label]) => label !== "source");
+  return { ...note, rows: [...otherRows, sourceRow] };
+}
+
 function residueMetricTracks(
   residues: ResidueData[],
   length: number,
+  sourceHint: SourceHint,
 ): SequenceTrack[] {
   return RESIDUE_METRICS.flatMap((metric) => {
-    const measured = residues
-      .map((residue) => ({ residue, value: metric.value(residue) }))
-      .filter(
-        (item): item is { residue: ResidueData; value: number } =>
-          item.value !== undefined &&
-          Number.isFinite(item.value) &&
-          item.residue.label_seq_id >= 1 &&
-          item.residue.label_seq_id <= length,
-      );
+    const measured = firstAtEachPosition(
+      residues
+        .map((residue) => ({ residue, value: metric.value(residue) }))
+        .filter(
+          (item): item is { residue: ResidueData; value: number } =>
+            item.value !== undefined &&
+            Number.isFinite(item.value) &&
+            item.residue.label_seq_id >= 1 &&
+            item.residue.label_seq_id <= length,
+        ),
+    );
     if (measured.length === 0) {
       return [];
     }
 
     const values = measured.map((item) => item.value);
+    const hint = metricHint(metric.key, sourceHint(metric.key));
     return [
       {
         key: metric.key,
         label: metric.label,
         kind: "level" as const,
-        hint: SEQUENCE_TRACK_HINTS[metric.key],
+        hint,
         features: measured.map(({ residue, value }) => ({
           key: `${metric.key}${residue.label_seq_id}`,
           start: residue.label_seq_id,
@@ -386,6 +470,22 @@ function residueMetricTracks(
         })),
       },
     ];
+  });
+}
+
+/**
+ * The first row with a value at each position. The page draws residues 52 and
+ * 52A at one position; the track shows one value there, as the residue panel
+ * does for RMSF (residue-detail.ts rmsfFact).
+ */
+function firstAtEachPosition<Item extends { residue: ResidueData }>(items: Item[]): Item[] {
+  const positions = new Set<number>();
+  return items.filter(({ residue }) => {
+    if (positions.has(residue.label_seq_id)) {
+      return false;
+    }
+    positions.add(residue.label_seq_id);
+    return true;
   });
 }
 
@@ -541,6 +641,9 @@ export type SequenceChain = {
   /** Whether the stored whole-residue B-factor is shown before the one
    *  computed from the coordinates (PolymerEntityView.bFactorFromStoredRows). */
   bFactorFromStoredRows: boolean;
+  /** How the model's stored per-residue values were obtained, for the same
+   *  panel's labels. */
+  residueDataSources: ResidueDataSources;
   tracks: SequenceTrack[];
 };
 
@@ -613,7 +716,12 @@ function chainView(
   // this is the one coordinate they all have in common -- the same one the
   // ruler above the rows is drawn in.
   const sequence = residueLetters(entity);
-  const aligned = residues === null ? null : onSequence(residues, sequence);
+  const coordinateShift =
+    residues === null ? null : sequenceShift(residues, sequence);
+  const aligned =
+    residues === null || coordinateShift === null
+      ? null
+      : shiftResidues(residues, coordinateShift);
   // Only a chain we actually read coordinates for can be compared: the rows
   // are differences between two sets of atoms, and a chain we know only from
   // the entry's sequence has none.
@@ -626,6 +734,7 @@ function chainView(
     residueData: rowsOnSequence(
       residueDataForChain(entity.residueData, chainId),
       sequence,
+      coordinateShift,
     ),
   };
   return {
@@ -641,6 +750,7 @@ function chainView(
     structure: aligned,
     residueData: chainEntity.residueData,
     bFactorFromStoredRows: entity.bFactorFromStoredRows,
+    residueDataSources: entity.residueDataSources,
     tracks: sequenceTracks(chainEntity, aligned, agreement),
   };
 }
@@ -676,15 +786,31 @@ function onSequence(
  * rows in a model file's own numbering can be off it: a program that writes out
  * only the part it modelled starts its numbering there (qFit's 4GS3 numbers the
  * deposit's residue 10 as 1). Those rows move by the rule that moves the
- * coordinates (sequenceShift), each numbering by its own rows' names. Every
- * other row is in the entry's numbering already and stays where it is, however
- * its names line up: rows mapped through the deposited mmCIF, and the rows a
- * revision holds itself, the archive's among them.
+ * coordinates (sequenceShift). On a chain whose coordinates the page drew, they
+ * go where the page put their residue: its author number, else its label
+ * number, moved by the coordinates' own shift (coordinateShift). Label numbers
+ * alone would not do there: a file's label numbering can run on where its
+ * author numbering skips residues (see StructureResidues). Without
+ * coordinates, each numbering moves by its own rows' names. Every other row is
+ * in the entry's numbering already and stays where it is, however its names
+ * line up: rows mapped through the deposited mmCIF, and the rows a revision
+ * holds itself, the archive's among them.
  */
 function rowsOnSequence(
   rows: ResidueData[],
   sequence: string | null,
+  coordinateShift: number | null,
 ): ResidueData[] {
+  if (coordinateShift !== null) {
+    return rows.map((row) =>
+      inFileOwnNumbering(row.residue_key)
+        ? {
+            ...row,
+            label_seq_id: (row.auth_seq_id ?? row.label_seq_id) + coordinateShift,
+          }
+        : row,
+    );
+  }
   const shifts = new Map<ResidueData["residue_key"], number>();
   for (const key of new Set(rows.map((row) => row.residue_key))) {
     if (inFileOwnNumbering(key)) {
