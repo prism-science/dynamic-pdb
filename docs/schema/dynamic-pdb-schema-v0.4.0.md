@@ -141,7 +141,7 @@ Residue data are optional and returned with the model revision: the rows the rev
 - In files without label numbering (PDB format, and mmCIF rows without label_seq_id), map author chain, residue number, insertion code and residue name to label numbering through the entry's deposited mmCIF (_pdbx_poly_seq_scheme). Rows derived from a file record which numbering they use in residue_key: label (from the file) or mapped. A residue that no mapping can number has no label numbering, which a row requires: it is left out of the rows and counted in the read's warnings.
 - Preserve author chain/residue numbering (auth_asym_id, auth_seq_id) and insertion codes (pdbx_pdb_ins_code) with every residue record.
 - Use label_alt_id for conformer-specific values. A residue key alone cannot distinguish alternate conformers.
-- Supported values: rscc, b_iso (atomic displacement parameter, averaged as the row's definition says), occupancy, conformer_count, rmsf (ensemble positional spread), and uniprot_position.
+- Supported values: rscc (real-space correlation coefficient; computed by Dynamic PDB with mmtbx, see #241), b_iso (atomic displacement parameter, averaged as the row's definition says), occupancy, conformer_count, rmsf (ensemble positional spread), and uniprot_position.
 
 Residue rows come in two kinds, and a value appears once, on the row it describes.
 - Each residue has one whole-residue row (no label_alt_id), returned first. A split residue also has one conformer row per alternate location found on a heavy atom (label_alt_id set). Heavy atoms: element not H or D. Letters found only on hydrogens get no row.
@@ -154,7 +154,7 @@ Residue rows come in two kinds, and a value appears once, on the row it describe
 - uniprot_position on rows derived from a file comes from the entry's Deposited model rows with the same author chain, residue number, insertion code and residue type, read when the revision is returned.
 
 residue_data_sources, beside residue_data and never inside metadata, records how each field's values were obtained, keyed by field: one source per field for the whole revision, so a field never mixes sources. A field without a source is not stated. A source is one of:
-- rcsb: copied from RCSB by the archive sync, with the PDB ID, archive version, retrieval time and the RCSB feature (RSCC, OWAB, AVERAGE_OCCUPANCY, or UniProt alignment); b_iso and occupancy also give their definitions (owab, average_occupancy).
+- rcsb: copied from RCSB by the archive sync, with the PDB ID, archive version, retrieval time and the RCSB feature (RSCC, OWAB, AVERAGE_OCCUPANCY, or UniProt alignment); b_iso and occupancy also give their definitions (owab, average_occupancy). RSCC applies only to values imported before #285 and retained on Deposited models until computed values replace them. No further RCSB RSCC is imported.
 - depositor: a user sent the rows.
 - file: a user sent the rows as read from a file they uploaded, named by artifact and checksum.
 - computed: Dynamic PDB computed the values from the stored model file, named by artifact and checksum, with the program, the version of the rule, the run, the rule itself (atoms, averaging, numbering, and for an ensemble the members pooled), and each value's definition per row kind (whole_residue, conformer).
