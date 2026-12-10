@@ -129,7 +129,9 @@ func Test_should_return_rmsf_with_its_method_only_when_the_model_is_an_ensemble_
 	assert.Equal(t, "model_frames", rmsf.Parameters["members_from"])
 	assert.InDelta(t, 5, rmsf.Parameters["member_count"], 0)
 	assert.Equal(t, "none", rmsf.Parameters["superposition"])
-	assert.Equal(t, "pooled over 5 members, equal weights", rmsf.Parameters["pooling"])
+	assert.Equal(t, "pooled over 5 members, equal weights", rmsf.Parameters["pooling"], "rmsf's own pooling, not the rows' b_iso's")
+	assert.Equal(t, "pooled over 5 members, no member weights; occupancy-weighted over their atoms",
+		frameDetail.ResidueDataSources["b_iso"].Parameters["pooling"])
 	assert.InDelta(t, 5, rmsf.Parameters["members"], 0, "the same members as the rows' b_iso")
 	assert.Equal(t, "Å", rmsf.Parameters["unit"])
 	for _, key := range []string{"atom_selection", "atom_match", "per_atom", "aggregation"} {

@@ -351,9 +351,10 @@ func computedResidueValueSource(
 // that field's rule (the run's fields.<field>, but its definitions, which the source returns as its
 // own property), the rule for which rows a file gets (fields.rows), how the read numbered the file's
 // residues (file_residue_key, residue_mapping and residue_mapping_file), and, for a file with several
-// model frames, what its rows pool (members, pooling). A field whose rule has a rows entry of its own
-// (conformer_count: whole-residue rows only, none for an ensemble) keeps it: the field's rule is the
-// more specific.
+// model frames, what its rows pool (members, pooling: b_iso's, cif.BIsoPooling). A field whose rule
+// has an entry of its own keeps it, as the field's rule is the more specific: conformer_count's rows
+// (whole-residue rows only, none for an ensemble), and rmsf's pooling (cif.MemberPooling, equal
+// weights), which differs from what the rows' b_iso pools.
 func residueFieldParameters(parameters map[string]any, field string) map[string]any {
 	result := map[string]any{}
 	if fields, ok := parameters["fields"].(map[string]any); ok {
@@ -366,6 +367,9 @@ func residueFieldParameters(parameters map[string]any, field string) map[string]
 		}
 	}
 	for _, key := range []string{"file_residue_key", "residue_mapping", "residue_mapping_file", "members", "pooling"} {
+		if _, own := result[key]; own {
+			continue
+		}
 		if value, ok := parameters[key]; ok {
 			result[key] = value
 		}

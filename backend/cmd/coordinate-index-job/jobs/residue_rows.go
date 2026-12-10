@@ -99,7 +99,7 @@ func residueValueSetWrite(stored StoredResidueRows) (db.ResidueValueSetWrite, er
 		parameters["rows_kept"] = archiveCopyRowsNote
 	} else if !stored.Rows.ConformerRowsWritten {
 		parameters["members"] = stored.Rows.Members
-		parameters["pooling"] = cif.MemberPooling(stored.Rows.Members)
+		parameters["pooling"] = cif.BIsoPooling(stored.Rows.Members)
 	}
 	var report *db.ResidueValueSetReport
 	if stored.Report != nil {

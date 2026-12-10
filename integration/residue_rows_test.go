@@ -222,7 +222,7 @@ func Test_should_give_a_models_residue_rows_from_its_file_with_their_sources_whe
 	memberCount := indexedMemberCount(t, database, pdbEnsemble)
 	require.NotNil(t, memberCount)
 	assert.InDelta(t, *memberCount, ensembleBIso.Parameters["members"], 0, "the rows pool the file's member count")
-	assert.Equal(t, "pooled over 2 members, equal weights", ensembleBIso.Parameters["pooling"])
+	assert.Equal(t, "pooled over 2 members, no member weights; occupancy-weighted over their atoms", ensembleBIso.Parameters["pooling"])
 	assert.Equal(t, map[string]string{"whole_residue": "weighted_mean"}, ensembleBIso.Definitions)
 	// b_iso is the occupancy-weighted mean over both members' heavy atoms: SER 177 has three atoms
 	// at 1.00, three of letter A at 0.08 and three of letter B at 0.92, so sum(occupancy x B) / 6.
