@@ -69,6 +69,9 @@ type Server struct {
 	// relatedDatasetRelationEnabled accepts relation and link_evidence on related datasets; see
 	// WithRelatedDatasetRelation.
 	relatedDatasetRelationEnabled bool
+	// residueDataSourcesEnabled returns the residue rows derived from model files and
+	// residue_data_sources; see WithResidueDataSources.
+	residueDataSourcesEnabled bool
 }
 
 func NewServer(

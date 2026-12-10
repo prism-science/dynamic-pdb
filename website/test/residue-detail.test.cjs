@@ -51,6 +51,7 @@ const CONTEXT = {
   sequence: "MKIGLV",
   structure: STRUCTURE,
   residueData: [{ label_asym_id: "A", label_seq_id: 3, rscc: 0.97 }],
+  bFactorFromStoredRows: false,
   agreement: null,
 };
 
@@ -92,12 +93,13 @@ test("should list each alternate conformation with what it holds", () => {
   assert.equal(fact(detail, "model", "alt-B").value, "occupancy 0.40");
 });
 
-test("should average the B-factor over every atom of the residue", () => {
-  // when -- 18, 19 and 22 across the two conformations
+test("should weigh the B-factor by occupancy over every atom of the residue", () => {
+  // when -- 18 and 19 at 0.60, 22 at 0.40, across the two conformations:
+  // (10.8 + 11.4 + 8.8) / 1.6 = 19.375
   const detail = residueDetail(CONTEXT, 3);
 
   // then
-  assert.equal(fact(detail, "model", "b_iso").value, "19.7 Å²");
+  assert.equal(fact(detail, "model", "b_iso").value, "19.4 Å²");
 });
 
 test("should place the residue in its secondary structure", () => {
@@ -164,6 +166,46 @@ test("should fall back to the entry's record with no coordinates read", () => {
     group(detail, "model").facts.some((item) => item.key === "secondary"),
     false,
   );
+});
+
+test("should show the stored B-factor before the coordinates' one when the catalogue computed it by the same rule", () => {
+  // given -- residue 3's stored whole-residue B; residue 1 has none stored
+  const residueData = [
+    { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ILE", b_iso: 21.2 },
+  ];
+
+  // when
+  const storedFirst = { ...CONTEXT, residueData, bFactorFromStoredRows: true };
+  const computedFirst = { ...CONTEXT, residueData, bFactorFromStoredRows: false };
+
+  // then -- the stored value, as the board's B-factor row draws it; the
+  // coordinates' value where nothing is stored, and when the stored value
+  // follows another rule
+  assert.equal(fact(residueDetail(storedFirst, 3), "model", "b_iso").value, "21.2 Å²");
+  assert.equal(fact(residueDetail(storedFirst, 1), "model", "b_iso").value, "15.0 Å²");
+  assert.equal(fact(residueDetail(computedFirst, 3), "model", "b_iso").value, "19.4 Å²");
+});
+
+test("should read a split residue's values from its whole-residue row when it also has conformer rows", () => {
+  // given -- conformer rows listed before the whole-residue row, each with its
+  // own B-factor and occupancy
+  const detail = residueDetail(
+    {
+      ...CONTEXT,
+      structure: null,
+      residueData: [
+        { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ILE", label_alt_id: "A", b_iso: 18.5, occupancy: 0.6 },
+        { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ILE", label_alt_id: "B", b_iso: 22, occupancy: 0.4 },
+        { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ILE", b_iso: 19.8, occupancy: 0.5, conformer_count: 2 },
+      ],
+    },
+    3,
+  );
+
+  // then
+  assert.equal(fact(detail, "model", "b_iso").value, "19.8 Å²");
+  assert.equal(fact(detail, "model", "occupancy").value, "0.50");
+  assert.equal(fact(detail, "model", "conformer_count").value, "2");
 });
 
 test("should read the stored validation value for the residue", () => {

@@ -1,6 +1,8 @@
 require("./register.cjs");
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 
 const {
@@ -12,7 +14,7 @@ const {
 } = require("../src/lib/structure-tracks.ts");
 
 // Residues 1, 2 and 4 of entity 1: residue 3 is missing, residue 2 has two
-// conformations, and there is one helix over 1-2.
+// conformations (at 0.75 and 0.25), and there is one helix over 1-2.
 const CIF = `data_TEST
 #
 loop_
@@ -37,13 +39,14 @@ _atom_site.label_asym_id
 _atom_site.label_entity_id
 _atom_site.label_seq_id
 _atom_site.label_alt_id
+_atom_site.occupancy
 _atom_site.B_iso_or_equiv
-ATOM A 1 1 . 10.0
-ATOM A 1 1 . 20.0
-ATOM A 1 2 A 30.0
-ATOM A 1 2 B 50.0
-ATOM A 1 4 . 40.0
-HETATM B 2 . . 99.0
+ATOM A 1 1 . 1.0 10.0
+ATOM A 1 1 . 1.0 20.0
+ATOM A 1 2 A 0.75 30.0
+ATOM A 1 2 B 0.25 50.0
+ATOM A 1 4 . 1.0 40.0
+HETATM B 2 . . 1.0 99.0
 #
 `;
 
@@ -55,14 +58,46 @@ test("should read observed residues, skipping ligands and waters", () => {
   assert.deepEqual([...entity.observed].sort((a, b) => a - b), [1, 2, 4]);
 });
 
-test("should average the B-factor over each residue's atoms", () => {
+test("should weigh the B-factor by occupancy over each residue's atoms", () => {
   // when
   const entity = chainsOfEntity(readStructure(CIF), "1")[0];
 
+  // then: sum(occupancy x B) / sum(occupancy), as the stored residue rows define it
+  assert.equal(entity.bFactor.get(1), 15);
+  assert.equal(entity.bFactor.get(2), (0.75 * 30 + 0.25 * 50) / 1);
+  assert.equal(entity.bFactor.get(4), 40);
+});
+
+test("should leave hydrogens and atoms without an occupancy out of the B-factor", () => {
+  // given: residue 1 has two heavy atoms, a hydrogen (by element, and by name where the
+  // element is not stated), an atom without an occupancy and one with a negative
+  // occupancy; residue 2 has only an atom without an occupancy.
+  const cif = `data_H
+loop_
+_atom_site.group_PDB
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+ATOM A 1 1 C CA 1.0 10.0
+ATOM A 1 1 C CB 1.0 20.0
+ATOM A 1 1 H HA 1.0 90.0
+ATOM A 1 1 ? HB 1.0 90.0
+ATOM A 1 1 C CG ? 90.0
+ATOM A 1 1 C CD -1.0 90.0
+ATOM A 1 2 C CA . 30.0
+#
+`;
+
+  // when
+  const entity = chainsOfEntity(readStructure(cif), "1")[0];
+
   // then
   assert.equal(entity.bFactor.get(1), 15);
-  assert.equal(entity.bFactor.get(2), 40);
-  assert.equal(entity.bFactor.get(4), 40);
+  assert.equal(entity.bFactor.has(2), false);
 });
 
 test("should mark a residue modelled in more than one conformation", () => {
@@ -182,10 +217,11 @@ _atom_site.label_asym_id
 _atom_site.auth_asym_id
 _atom_site.label_entity_id
 _atom_site.label_seq_id
+_atom_site.occupancy
 _atom_site.B_iso_or_equiv
-ATOM A A 1 1 10.0
-ATOM A A 1 2 20.0
-ATOM B B 1 1 30.0
+ATOM A A 1 1 1.0 10.0
+ATOM A A 1 2 1.0 20.0
+ATOM B B 1 1 1.0 30.0
 #
 `;
 
@@ -558,8 +594,8 @@ test("should record which conformers a residue has, not only how many", () => {
   // then
   assert.equal(entity.conformerCount.get(2), 2);
   assert.deepEqual(entity.conformers.get(2), [
-    { id: "A", occupancy: null },
-    { id: "B", occupancy: null },
+    { id: "A", occupancy: 0.75 },
+    { id: "B", occupancy: 0.25 },
   ]);
   // and a residue written once has no conformer list at all
   assert.equal(entity.conformers.has(1), false);
@@ -636,12 +672,13 @@ test("should read occupancy out of a legacy PDB file", () => {
   // when
   const [chain] = readStructure(pdb, "pdb");
 
-  // then -- the two conformers, and the B-factor over both of them
+  // then -- the two conformers, and the B-factor over both of them, weighed
+  // by their occupancies
   assert.deepEqual(chain.conformers.get(9), [
     { id: "A", occupancy: 0.6 },
     { id: "B", occupancy: 0.4 },
   ]);
-  assert.equal(chain.bFactor.get(9), 20);
+  assert.equal(chain.bFactor.get(9), 0.6 * 18 + 0.4 * 22);
 });
 
 test("should leave a conformer under a tenth occupancy or only on hydrogens out of the conformer count", () => {
@@ -675,4 +712,30 @@ ATOM C CB A 1 3 B 0.50
     [2, 1],
     [3, 2],
   ]);
+});
+
+test("should draw the whole-residue B-factor the stored residue rows give for the same file", () => {
+  // given: the qFit PDB file the Go reader's test reads. lib/cif residue_rows_test.go
+  // (qfit6LLXWholeResidueB) pins the stored whole-residue b_iso to these numbers: sum(occupancy x B)
+  // / sum(occupancy) over each residue's heavy atoms.
+  const pdb = fs.readFileSync(
+    path.join(__dirname, "../../lib/cif/testdata/conformers/qfit_6llx.pdb"),
+    "utf8",
+  );
+  const stored = new Map([
+    [175, 6.695],
+    [176, 6.45375],
+    [177, 7.2062],
+    [178, 6.05],
+    [179, 84.07 / 12],
+  ]);
+
+  // when
+  const [chain] = readStructure(pdb, "pdb");
+
+  // then
+  assert.deepEqual([...chain.bFactor.keys()].sort((a, b) => a - b), [...stored.keys()]);
+  for (const [residue, value] of stored) {
+    assert.ok(Math.abs(chain.bFactor.get(residue) - value) < 1e-4, `residue ${residue}: ${chain.bFactor.get(residue)}`);
+  }
 });

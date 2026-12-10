@@ -11,6 +11,7 @@ const {
   sequenceTracks,
 } = require("../src/lib/sequence-tracks.ts");
 const { polymerEntityViews } = require("../src/lib/polymer-entities.ts");
+const { storedBFactorIsWeightedMean } = require("../src/lib/residue-rows.ts");
 const { readStructure } = require("../src/lib/structure-tracks.ts");
 
 // Entity 1 in two chains, entity 2 in one.
@@ -31,12 +32,13 @@ _atom_site.auth_asym_id
 _atom_site.label_entity_id
 _atom_site.label_seq_id
 _atom_site.label_alt_id
+_atom_site.occupancy
 _atom_site.B_iso_or_equiv
-ATOM A A 1 1 . 10.0
-ATOM A A 1 2 . 20.0
-ATOM A A 1 4 . 30.0
-ATOM B B 1 1 . 40.0
-ATOM C C 2 1 . 50.0
+ATOM A A 1 1 . 1.0 10.0
+ATOM A A 1 2 . 1.0 20.0
+ATOM A A 1 4 . 1.0 30.0
+ATOM B B 1 1 . 1.0 40.0
+ATOM C C 2 1 . 1.0 50.0
 #
 `;
 
@@ -287,6 +289,36 @@ test("should draw stored residue metrics on the shared sequence ruler", () => {
   assert.equal(tracks[2].features[0].level, 0.5);
 });
 
+test("should draw only the whole-residue row when a residue is split into conformer rows", () => {
+  // given: residue 2 has a whole-residue row and two conformer rows, each with
+  // its own occupancy; residue 3 has only a conformer row (rows stored before
+  // whole-residue rows existed).
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1ABC_1|Chain A", sequence: "ACDE" }],
+    [
+      { label_asym_id: "A", label_seq_id: 2, label_comp_id: "CYS", occupancy: 0.9, conformer_count: 2 },
+      { label_asym_id: "A", label_seq_id: 2, label_comp_id: "CYS", label_alt_id: "A", occupancy: 0.6 },
+      { label_asym_id: "A", label_seq_id: 2, label_comp_id: "CYS", label_alt_id: "B", occupancy: 0.3 },
+      { label_asym_id: "A", label_seq_id: 3, label_comp_id: "ASP", label_alt_id: "A", occupancy: 0.5 },
+    ],
+  );
+
+  // when
+  const tracks = sequenceTracks(entity, null);
+
+  // then: one feature per residue, from the whole-residue row where there is one.
+  const occupancy = tracks.find((track) => track.key === "occupancy");
+  assert.ok(occupancy);
+  assert.deepEqual(
+    occupancy.features.map((feature) => [feature.key, feature.level]),
+    [
+      ["occupancy2", 0.9],
+      ["occupancy3", 0.5],
+    ],
+  );
+});
+
 test("should prefer calculated B-factor values over stored metrics", () => {
   // given
   const [entity] = polymerEntityViews(
@@ -329,6 +361,123 @@ test("should not show a stored B-factor without coordinates", () => {
   // then
   assert.deepEqual(chains[0].tracks, []);
   assert.deepEqual(chains[1].tracks, []);
+});
+
+// The stored whole-residue B-factor as Dynamic PDB computes it from a model
+// file, and as the archive gives it.
+const COMPUTED_B = {
+  b_iso: { source: "computed", definitions: { whole_residue: "weighted_mean" } },
+};
+const ARCHIVE_B = {
+  b_iso: { source: "rcsb", definitions: { whole_residue: "owab" } },
+};
+
+function storedBEntities(sources) {
+  return polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1ABC_1|Chain A", sequence: "ACDEF" }],
+    [
+      { label_asym_id: "A", label_seq_id: 1, b_iso: 70 },
+      { label_asym_id: "A", label_seq_id: 2, b_iso: 90 },
+    ],
+    [],
+    sources,
+  );
+}
+
+test("should draw the stored B-factor before the calculated one when the catalogue computed it by the same rule", () => {
+  // given -- an ensemble's stored rows, pooled over its members by the
+  // occupancy-weighted rule the browser also computes by
+  const [entity] = storedBEntities(COMPUTED_B);
+
+  // when
+  const tracks = sequenceTracks(entity, readStructure(CIF)[0]);
+  const bFactors = tracks.filter((track) => track.key === "bfactor");
+
+  // then -- one B-factor row, where the metric rows start: the stored values
+  // where there are some, the coordinates' (residue 4's 30) elsewhere
+  assert.equal(bFactors.length, 1);
+  assert.deepEqual(
+    bFactors[0].features.map((feature) => feature.title),
+    [
+      "B-factor: 70.00 Å² | Residue 1 | Chain A",
+      "B-factor: 90.00 Å² | Residue 2 | Chain A",
+      "B-factor: 30.00 Å² | Residue 4 | Chain A",
+    ],
+  );
+  assert.deepEqual(
+    tracks.map((track) => track.key),
+    ["secondary", "unobserved", "bfactor"],
+  );
+});
+
+test("should draw the stored B-factor without coordinates when the catalogue computed it by the same rule", () => {
+  // given
+  const [entity] = storedBEntities(COMPUTED_B);
+
+  // when
+  const tracks = sequenceTracks(entity, null);
+
+  // then
+  assert.deepEqual(
+    tracks.map((track) => track.key),
+    ["bfactor"],
+  );
+});
+
+test("should keep the calculated B-factor when the stored one is the archive's", () => {
+  // given -- RCSB's OWAB is another rule than the board's
+  const [entity] = storedBEntities(ARCHIVE_B);
+
+  // when
+  const tracks = sequenceTracks(entity, readStructure(CIF)[0]);
+  const bFactors = tracks.filter((track) => track.key === "bfactor");
+
+  // then
+  assert.equal(entity.bFactorFromStoredRows, false);
+  assert.equal(bFactors.length, 1);
+  assert.equal(bFactors[0].features[0].title, "B-factor: 10.00 Å² | Residue 1 | Chain A");
+  assert.deepEqual(sequenceTracks(entity, null), []);
+});
+
+test("should take the stored B-factor first only when it is computed as the weighted mean", () => {
+  // given
+  const cases = [
+    { sources: undefined, want: false },
+    { sources: {}, want: false },
+    { sources: COMPUTED_B, want: true },
+    { sources: ARCHIVE_B, want: false },
+    {
+      sources: { b_iso: { source: "computed", definitions: { conformer: "weighted_mean" } } },
+      want: false,
+    },
+    {
+      sources: { b_iso: { source: "depositor", definitions: { whole_residue: "weighted_mean" } } },
+      want: false,
+    },
+  ];
+
+  for (const { sources, want } of cases) {
+    // when
+    const got = storedBFactorIsWeightedMean(sources);
+
+    // then
+    assert.equal(got, want, JSON.stringify(sources));
+  }
+});
+
+test("should carry the stored-first choice onto each chain", () => {
+  // given
+  const entities = storedBEntities(COMPUTED_B);
+
+  // when
+  const chains = sequenceChains(entities, readStructure(CIF));
+
+  // then
+  assert.ok(chains.length > 0);
+  for (const chain of chains) {
+    assert.equal(chain.bFactorFromStoredRows, true);
+  }
 });
 
 // One chain of eight residues, written twice: this model, and another that
@@ -478,4 +627,168 @@ ATOM A A 1 6 12 VAL . 1.00
   // but the coordinates are still read for them, which is what the inspector
   // draws on
   assert.equal(structure.conformerCount.get(3), 2);
+});
+
+// A model file that writes out only the part of the chain it modelled and
+// numbers it from 1, as qFit's output for 4GS3 does: its residues 1 to 8 are
+// the entry's 3 to 10. Rows read from such a file keep the file's numbering.
+const PART_SEQUENCE = "GSACDEFGHI";
+
+function partCif() {
+  const rows = NAMES.map(
+    (name, index) =>
+      `ATOM A A 1 ${index + 1} ${index + 3} ${name} CA . 1.0 ${10 + index}.0 ${SPOTS[index].join(" ")}`,
+  );
+  return `data_PART
+loop_
+_atom_site.group_PDB
+_atom_site.label_asym_id
+_atom_site.auth_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.auth_seq_id
+_atom_site.label_comp_id
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+${rows.join("\n")}
+#
+`;
+}
+
+/** Stored rows for the file's residues 1 to 7 (none for its 8th), numbered
+ *  from `first` in the numbering `residueKey` names (the file's own label
+ *  numbering unless given), with the B-factor computed by the board's own
+ *  rule. */
+function partEntities(first, residueKey = "label") {
+  return polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">4GS3_1|Chain A", sequence: PART_SEQUENCE }],
+    NAMES.slice(0, 7).map((name, index) => ({
+      label_asym_id: "A",
+      label_seq_id: first + index,
+      label_comp_id: name,
+      residue_key: residueKey,
+      b_iso: 70 + index,
+    })),
+    [],
+    COMPUTED_B,
+  );
+}
+
+test("should draw a file's stored B-factors at the entry's residues when the file numbers only the part it modelled", () => {
+  // given -- rows in the file's numbering, 1 to 7
+  const entities = partEntities(1);
+
+  // when
+  const [chain] = sequenceChains(entities, readStructure(partCif()));
+  const bFactors = chain.tracks.filter((track) => track.key === "bfactor");
+
+  // then -- the file's residue 1 is the entry's 3, for the coordinates and the
+  // stored rows alike; the file's 8th residue has no stored row, so the
+  // coordinates' 17 stands at the entry's 10
+  assert.equal(bFactors.length, 1);
+  assert.deepEqual(
+    bFactors[0].features.map((feature) => feature.title),
+    [
+      "B-factor: 70.00 Å² | Residue 3 | Chain A",
+      "B-factor: 71.00 Å² | Residue 4 | Chain A",
+      "B-factor: 72.00 Å² | Residue 5 | Chain A",
+      "B-factor: 73.00 Å² | Residue 6 | Chain A",
+      "B-factor: 74.00 Å² | Residue 7 | Chain A",
+      "B-factor: 75.00 Å² | Residue 8 | Chain A",
+      "B-factor: 76.00 Å² | Residue 9 | Chain A",
+      "B-factor: 17.00 Å² | Residue 10 | Chain A",
+    ],
+  );
+  // and the residue panel reads the same rows at the same residues
+  assert.deepEqual(
+    chain.residueData.map((row) => [row.label_seq_id, row.label_comp_id]),
+    [[3, "ALA"], [4, "CYS"], [5, "ASP"], [6, "GLU"], [7, "PHE"], [8, "GLY"], [9, "HIS"]],
+  );
+});
+
+test("should draw a file's stored B-factors at the entry's residues without coordinates", () => {
+  // given
+  const entities = partEntities(1);
+
+  // when
+  const [chain] = sequenceChains(entities, []);
+  const bFactors = chain.tracks.filter((track) => track.key === "bfactor");
+
+  // then
+  assert.equal(bFactors.length, 1);
+  assert.deepEqual(
+    bFactors[0].features.map((feature) => feature.title),
+    [
+      "B-factor: 70.00 Å² | ALA 3 | Chain A",
+      "B-factor: 71.00 Å² | CYS 4 | Chain A",
+      "B-factor: 72.00 Å² | ASP 5 | Chain A",
+      "B-factor: 73.00 Å² | GLU 6 | Chain A",
+      "B-factor: 74.00 Å² | PHE 7 | Chain A",
+      "B-factor: 75.00 Å² | GLY 8 | Chain A",
+      "B-factor: 76.00 Å² | HIS 9 | Chain A",
+    ],
+  );
+});
+
+test("should leave stored rows in the entry's numbering where they are", () => {
+  // given -- the same rows, already numbered as the entry numbers them
+  const entities = partEntities(3);
+
+  // when
+  const [chain] = sequenceChains(entities, []);
+
+  // then
+  assert.deepEqual(
+    chain.residueData.map((row) => row.label_seq_id),
+    [3, 4, 5, 6, 7, 8, 9],
+  );
+});
+
+test("should leave rows mapped through the deposited mmCIF where they are", () => {
+  // given -- the mapping numbered them as the entry does, whatever their
+  // names would line up with
+  const entities = partEntities(1, "mapped");
+
+  // when
+  const [chain] = sequenceChains(entities, []);
+
+  // then
+  assert.deepEqual(
+    chain.residueData.map((row) => row.label_seq_id),
+    [1, 2, 3, 4, 5, 6, 7],
+  );
+});
+
+test("should leave a revision's own row where it is when its name fits one other residue of the sequence", () => {
+  // given -- one row the revision holds itself (no residue_key): a variant
+  // TRP at 5, where the entry's sequence has ALA, and the sequence's only TRP
+  // at 21. By its name alone, the row would line up at 21, 1 of 1.
+  const [entity] = polymerEntityViews(
+    [{ id: "e1", label_entity_id: "1" }],
+    [{ header: ">1VAR_1|Chain A", sequence: "ACDEAGHIKLMNPQRSTVYAWF" }],
+    [{ label_asym_id: "A", label_seq_id: 5, label_comp_id: "TRP", b_iso: 42 }],
+  );
+
+  // when
+  const [chain] = sequenceChains([entity], []);
+
+  // then
+  assert.deepEqual(
+    chain.residueData.map((row) => [row.label_seq_id, row.label_comp_id]),
+    [[5, "TRP"]],
+  );
+});
+
+test("should refuse a row numbering it does not know", () => {
+  // given
+  const entities = partEntities(1, "sequence");
+
+  // when / then
+  assert.throws(() => sequenceChains(entities, []), /unknown residue_key: sequence/);
 });

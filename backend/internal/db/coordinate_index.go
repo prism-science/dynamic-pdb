@@ -331,6 +331,10 @@ func (r *CoordinateIndexRepository) RequeueForEnsembleTypeChanges(ctx context.Co
 	return queued, nil
 }
 
+// depositedEventMargin is how long before a read's look for the deposited mmCIF an event still
+// queues the file (RequeueForDepositedFiles).
+const depositedEventMargin = time.Minute
+
 // RequeueForDepositedFiles queues done sets again, ahead of the fill, whose last read could not map
 // their residues without label numbering because the entry had no usable deposited mmCIF
 // (residue_mapping no_deposited_model or deposited_unavailable), once that may have changed: since
@@ -344,13 +348,19 @@ func (r *CoordinateIndexRepository) RequeueForEnsembleTypeChanges(ctx context.Co
 // (residue_mapping_checked_at; read_at for the older reads), less depositedEventMargin: the event
 // times come from other processes' clocks, and an extra read is cheaper than a file left unmapped.
 // A read after the event looks again, so it never queues the file twice. A Deposited revision that
-// becomes active by a review decision alone is not seen, as in RequeueForNewEntries. The job calls
-// it only while it stores conformer counts. It returns how many sets it queued.
-// depositedEventMargin is how long before a read's look for the deposited mmCIF an event still
-// queues the file (RequeueForDepositedFiles).
-const depositedEventMargin = time.Minute
-
-func (r *CoordinateIndexRepository) RequeueForDepositedFiles(ctx context.Context, since time.Time, now time.Time) (int64, error) {
+// becomes active by a review decision alone is not seen, as in RequeueForNewEntries. Residue rows
+// (residue_value_sets) record their own outcome, also for files with several model frames whose
+// counts need none, so a file is queued for either. retries names the outcomes to retry: only those
+// of what the job stores, since a read rewrites only those. It returns how many sets it queued.
+func (r *CoordinateIndexRepository) RequeueForDepositedFiles(
+	ctx context.Context,
+	since time.Time,
+	now time.Time,
+	retries models.ResidueMappingRetries,
+) (int64, error) {
+	if !retries.Counts && !retries.ResidueRows {
+		return 0, nil
+	}
 	query := `with events as (
 			    select models.entry_id, recent.created_at as happened_at
 			    from users
@@ -378,18 +388,30 @@ func (r *CoordinateIndexRepository) RequeueForDepositedFiles(ctx context.Context
 			    join models on models.entry_id = entry_events.entry_id
 			    join model_revisions on model_revisions.model_id = models.id
 			    join coordinate_index_sets sets on sets.artifact_id = model_revisions.primary_artifact_id
-			    where sets.status = 'done'
+			    where $4::boolean
+			      and sets.status = 'done'
 			      and (sets.residue_mapping in ('no_deposited_model', 'deposited_unavailable')
 			           or (sets.residue_mapping is null and sets.conformers = 'counted'
 			               and sets.residue_key in ('author', 'mixed')))
 			      and coalesce(sets.residue_mapping_checked_at, sets.read_at) < entry_events.happened_at + $3::interval
+			    union
+			    select rows.artifact_id
+			    from entry_events
+			    join models on models.entry_id = entry_events.entry_id
+			    join model_revisions on model_revisions.model_id = models.id
+			    join residue_value_sets rows on rows.artifact_id = model_revisions.primary_artifact_id
+			    join coordinate_index_sets sets on sets.artifact_id = rows.artifact_id
+			    where $5::boolean
+			      and sets.status = 'done'
+			      and rows.residue_mapping in ('no_deposited_model', 'deposited_unavailable')
+			      and rows.residue_mapping_checked_at < entry_events.happened_at + $3::interval
 			  )
 			  update coordinate_index_sets
 			  set status = 'pending', fill = false, attempts = 0, next_attempt_at = $2, last_error = null
 			  from stale
 			  where coordinate_index_sets.artifact_id = stale.artifact_id`
 	margin := fmt.Sprintf("%d seconds", int(depositedEventMargin/time.Second))
-	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query, since, now, margin)
+	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx, query, since, now, margin, retries.Counts, retries.ResidueRows)
 	if err != nil {
 		return 0, fmt.Errorf("queue coordinate index sets whose deposited mmCIF changed since %s: %w", since.Format(time.RFC3339), err)
 	}
@@ -398,6 +420,36 @@ func (r *CoordinateIndexRepository) RequeueForDepositedFiles(ctx context.Context
 		return 0, fmt.Errorf("count queued coordinate index sets: %w", err)
 	}
 	return queued, nil
+}
+
+// RequeueForResidueRowsAfter takes the next limit sets in artifact order after the given id and
+// sends each done one of a file in our bucket whose residue rows (residue_value_sets, producer
+// coordinate_read) are missing or from another rules version back to pending as a fill row: the
+// file is read again, its chains and counts as before, with residue rows. Attempts start over. A
+// file is in our bucket when the checksum job found it there (copy_status own_storage, whatever its
+// key), or, before the checksum job has checked it, when its URI is in its artifact's own folder
+// (.../artifacts/<id>/...), the rule that gives an uploaded file its set: the fill does not wait
+// for the checksum job. Archive copies are left alone: the job writes no rows for them (their
+// models have RCSB's rows). Pending and failed sets are left as they are, as in
+// RequeueForConformersAfter. One page is one short statement; running it again is harmless.
+func (r *CoordinateIndexRepository) RequeueForResidueRowsAfter(
+	ctx context.Context,
+	after uuid.UUID,
+	limit int,
+	version string,
+	now time.Time,
+) (models.RequeuedSetsPage, error) {
+	return r.requeueFillPage(ctx, fillRequeue{
+		what: "residue rows",
+		join: `join artifacts on artifacts.id = page.artifact_id
+			     left join artifact_checksums checksums on checksums.artifact_id = page.artifact_id`,
+		where: `(checksums.copy_status = 'own_storage'
+			       or strpos(artifacts.uri, '/artifacts/' || cast(artifacts.id as text) || '/') > 0)
+			      and not exists (
+			        select 1 from residue_value_sets rows
+			        where rows.artifact_id = sets.artifact_id and rows.producer = 'coordinate_read' and rows.rules_version = $3
+			      )`,
+	}, after, limit, version, now)
 }
 
 // RequeueForConformersAfter takes the next limit sets in artifact order after the given id and
@@ -413,11 +465,36 @@ func (r *CoordinateIndexRepository) RequeueForConformersAfter(
 	version string,
 	now time.Time,
 ) (models.RequeuedSetsPage, error) {
+	return r.requeueFillPage(ctx, fillRequeue{
+		what:  "conformer counts",
+		where: `sets.residues_version is distinct from $3`,
+	}, after, limit, version, now)
+}
+
+// fillRequeue says which done sets a fill sends back: what names the fill in errors; join (may be
+// empty) and where pick the sets beside their done status, with $3 the version the fill wants.
+// Both are constant SQL.
+type fillRequeue struct {
+	what, join, where string
+}
+
+// requeueFillPage takes the next limit sets in artifact order after the given id and sends the done
+// ones fill picks back to pending as fill rows, attempts starting over. It returns how many sets the
+// page scanned and queued, and the page's last artifact id to continue after (uuid.Nil when the page
+// is empty).
+func (r *CoordinateIndexRepository) requeueFillPage(
+	ctx context.Context,
+	fill fillRequeue,
+	after uuid.UUID,
+	limit int,
+	version string,
+	now time.Time,
+) (models.RequeuedSetsPage, error) {
 	if limit <= 0 {
 		return models.RequeuedSetsPage{}, errors.New("page limit must be positive")
 	}
 	if version == "" {
-		return models.RequeuedSetsPage{}, errors.New("conformer count version must not be empty")
+		return models.RequeuedSetsPage{}, fmt.Errorf("%s version must not be empty", fill.what)
 	}
 	query := `with page as (
 			    select artifact_id from coordinate_index_sets where artifact_id > $1 order by artifact_id limit $2
@@ -425,9 +502,10 @@ func (r *CoordinateIndexRepository) RequeueForConformersAfter(
 			    update coordinate_index_sets sets
 			    set status = 'pending', fill = true, attempts = 0, next_attempt_at = $4, last_error = null
 			    from page
+			    ` + fill.join + `
 			    where sets.artifact_id = page.artifact_id
 			      and sets.status = 'done'
-			      and sets.residues_version is distinct from $3
+			      and ` + fill.where + `
 			    returning sets.artifact_id
 			  )
 			  select (select count(*) from page) as scanned,
@@ -439,7 +517,7 @@ func (r *CoordinateIndexRepository) RequeueForConformersAfter(
 		LastArtifactID uuid.UUID `db:"last_artifact_id"`
 	}
 	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &row, query, after, limit, version, now, uuid.Nil); err != nil {
-		return models.RequeuedSetsPage{}, fmt.Errorf("queue coordinate index sets for conformer counts after %s: %w", after, err)
+		return models.RequeuedSetsPage{}, fmt.Errorf("queue coordinate index sets for %s after %s: %w", fill.what, after, err)
 	}
 	return models.RequeuedSetsPage{Scanned: row.Scanned, Requeued: row.Requeued, LastArtifactID: row.LastArtifactID}, nil
 }
@@ -569,6 +647,30 @@ func (r *CoordinateIndexRepository) DepositedFileOf(ctx context.Context, artifac
 		file.CopyStatus = &copyStatus
 	}
 	return file, nil
+}
+
+type fileModelRow struct {
+	EntryID string `db:"entry_id"`
+	ModelID string `db:"model_id"`
+}
+
+// ModelOfFile returns the model a model file was uploaded for, and its entry: the model of the
+// oldest revision whose file it is. Nil when no model revision uses the file.
+func (r *CoordinateIndexRepository) ModelOfFile(ctx context.Context, artifactID uuid.UUID) (*models.FileModel, error) {
+	query := `select models.entry_id, models.id as model_id
+			  from model_revisions
+			  join models on models.id = model_revisions.model_id
+			  where model_revisions.primary_artifact_id = $1
+			  order by model_revisions.created_at, model_revisions.id
+			  limit 1`
+	var row fileModelRow
+	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &row, query, artifactID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("find the model of model file %s: %w", artifactID, err)
+	}
+	return &models.FileModel{EntryID: row.EntryID, ModelID: row.ModelID}, nil
 }
 
 // RequeueEntry queues the model files of an entry's models again, ahead of the fill, after the API
@@ -1032,12 +1134,17 @@ type SaveCoordinateIndexParams struct {
 	// whether a model using the file is an Ensemble as the save transaction sees it
 	// (ModelFileEnsembleType). When nil, the stored counts stay as they are.
 	Conformers func(ensembleType bool) (models.FileConformers, error)
+	// ResidueRows, when set, also replaces the file's residue rows of its producer
+	// (residue_value_sets) and rewrites their run, or records them under a new run
+	// (ResidueValueSetsRepository.replace). When nil, stored rows stay as they are.
+	ResidueRows *ResidueValueSetWrite
 }
 
 // SaveCoordinateIndex locks the pending set of a model file, reads the entry FASTA records the
 // chains may take lengths from, replaces the file's chains (and, with params.Conformers, its
-// conformer counts) and marks the set done with the entries it read them from. It all commits together or not at all, so a search never sees a file half
-// saved; until a set is saved again, the search keeps reading the chains of its last read. The
+// conformer counts; with params.ResidueRows, its residue rows) and marks the set done with the
+// entries it read them from. It all commits together or not at all, so a search never sees a file
+// half saved; until a set is saved again, the search keeps reading the chains of its last read. The
 // records are read after the lock: a save racing an API change to them either reads the new
 // records or finishes before the change queues the file again (RequeueEntry).
 func (d *DB) SaveCoordinateIndex(ctx context.Context, params SaveCoordinateIndexParams) error {
@@ -1070,6 +1177,11 @@ func (d *DB) SaveCoordinateIndex(ctx context.Context, params SaveCoordinateIndex
 			}
 			if err := d.CoordinateIndex.replaceConformers(ctx, params.ArtifactID, conformers); err != nil {
 				return fmt.Errorf("store conformers: %w", err)
+			}
+		}
+		if params.ResidueRows != nil {
+			if err := d.ResidueValueSets.replace(ctx, d.Runs, d.Artifacts, params.ArtifactID, *params.ResidueRows, params.ReadAt); err != nil {
+				return fmt.Errorf("store residue rows: %w", err)
 			}
 		}
 		if err := d.CoordinateIndex.markDone(ctx, params, resolved.Warnings, fasta.EntryIDs); err != nil {

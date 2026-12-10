@@ -56,6 +56,10 @@ entries:
 artifact_extraction:
   # The deposition forms read an uploaded mmCIF through the server before saving (G5).
   uploads_enabled: true
+residue_data:
+  # Residue rows derived from model files and residue_data_sources on model responses.
+  # Merged dark: off until the switch-on PR, after the residue-rows fill.
+  sources_enabled: false
 revisions:
   # As on production: a second reviewer approves each revision, so the guard can be tested locally.
   self_approval_enabled: false
@@ -78,6 +82,17 @@ coordinate_index:
   # again (S11). See deploy/README.md, "Member counts".
   member_counts: false
   member_count_fill: false
+  # Residue rows are off: on, each read of a file in our bucket also stores its residue rows
+  # (residue_value_sets), and residue_rows_fill sends the files read before (rows missing or from an
+  # older reader) back to pending, so they are read again with rows. The API returns them only with
+  # residue_data.sources_enabled. Each environment is switched on by its own PR. See
+  # deploy/README.md, "Residue rows".
+  residue_rows: false
+  residue_rows_fill: false
+  # Member reports are off: on (with residue_rows), each read of a file with several model frames
+  # also writes its per-member report, a gzip CSV next to its model's files, recorded as a file of
+  # the rows' run. See deploy/README.md, "Residue rows".
+  residue_member_reports: false
 model_search:
   # Search filters on GET /v1/models (S1) are on locally, so the website's search can be built
   # against them before dev and production switch them on.

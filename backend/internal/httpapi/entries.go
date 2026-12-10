@@ -1497,7 +1497,13 @@ func (s *Server) GetModel(w http.ResponseWriter, r *http.Request, entryID, model
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to get model")
 		return
 	}
-	model, err := modelDetailAttributesFromRevision(*revision, metrics, compounds)
+	residueData, err := s.residueDataForRevision(r.Context(), *revision)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "get model residue data failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to get model")
+		return
+	}
+	model, err := modelDetailAttributesFromRevision(*revision, metrics, compounds, residueData)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "build model response failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to get model")
@@ -1536,11 +1542,13 @@ func (s *Server) addModelReviewFlags(
 }
 
 // modelDetailAttributesFromRevision is modelAttributesFromRevision plus what only the model
-// detail endpoint returns: the residue data, the field sources and the compounds the file models.
+// detail endpoint returns: the residue data and their sources, the field sources and the compounds
+// the file models.
 func modelDetailAttributesFromRevision(
 	revision domainmodels.ModelRevision,
 	metrics []domainmodels.Metric,
 	compounds ModeledCompounds,
+	residueData revisionResidueData,
 ) (ModelDetailAttributes, error) {
 	model, err := modelAttributesFromRevision(revision, metrics)
 	if err != nil {
@@ -1551,22 +1559,23 @@ func modelDetailAttributesFromRevision(
 		return ModelDetailAttributes{}, fmt.Errorf("build model field sources: %w", err)
 	}
 	return ModelDetailAttributes{
-		Id:                model.Id,
-		EntryId:           model.EntryId,
-		CreatedBy:         model.CreatedBy,
-		Title:             model.Title,
-		ThumbnailImageUrl: model.ThumbnailImageUrl,
-		IdempotencyKey:    model.IdempotencyKey,
-		Metadata:          model.Metadata,
-		RevisionNumber:    model.RevisionNumber,
-		ResidueData:       ptr(residueDataFromModels(revision.Metadata.ResidueData)),
-		PrimaryArtifactId: model.PrimaryArtifactId,
-		PublishedAt:       model.PublishedAt,
-		CreatedAt:         model.CreatedAt,
-		UpdatedAt:         model.UpdatedAt,
-		Metrics:           model.Metrics,
-		FieldSources:      fieldSources,
-		ModeledCompounds:  compounds,
+		Id:                 model.Id,
+		EntryId:            model.EntryId,
+		CreatedBy:          model.CreatedBy,
+		Title:              model.Title,
+		ThumbnailImageUrl:  model.ThumbnailImageUrl,
+		IdempotencyKey:     model.IdempotencyKey,
+		Metadata:           model.Metadata,
+		RevisionNumber:     model.RevisionNumber,
+		ResidueData:        ptr(residueData.rows),
+		ResidueDataSources: residueData.sources,
+		PrimaryArtifactId:  model.PrimaryArtifactId,
+		PublishedAt:        model.PublishedAt,
+		CreatedAt:          model.CreatedAt,
+		UpdatedAt:          model.UpdatedAt,
+		Metrics:            model.Metrics,
+		FieldSources:       fieldSources,
+		ModeledCompounds:   compounds,
 	}, nil
 }
 

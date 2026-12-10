@@ -53,17 +53,25 @@ const (
 	// maxIndexedResidues bounds the polymer residues ReadCoordinateIndex keeps from a file's
 	// first model (3J3Q, the HIV capsid, has about 313,000), for its chains and again for its
 	// conformer counts. Each kept residue holds fields of at most maxCopyFieldBytes, about 300
-	// bytes for the chains and 150 more for the conformer counts, so the limit keeps them under
-	// about 450 MB. Altloc letters add about 20 bytes each, at most maxAltPositionsPerResidue per
-	// residue: real files have a few percent of residues with 2 to 6.
+	// bytes for the chains and 200 more for the conformer counts and the residue-row sums, so the
+	// limit keeps them under about 500 MB. Altloc letters add about 80 bytes each (highest occupancy
+	// and the conformer row's sums), at most maxAltPositionsPerResidue per residue: real files have
+	// a few percent of residues with 2 to 6.
 	maxIndexedResidues = 1_000_000
+	// maxResidueMembers bounds the per-frame sums ReadCoordinateIndex keeps for the member report,
+	// only when a read asks for one (WithMemberReport): one per residue and model frame with an atom
+	// of it, about 120 bytes each (an ensemble of 70 members of 421 residues keeps about 30,000; a
+	// file with one frame one per residue). Past it the rows are still read whole and the member
+	// report is left out, so such a read keeps under about 240 MB more, twice that at worst while
+	// the per-residue lists grow.
+	maxResidueMembers = 2_000_000
 	// maxSequencePositions bounds the _entity_poly_seq positions ReadCoordinateIndex counts, over
 	// all entities (real files have a few thousand), about 200 bytes each.
 	maxSequencePositions = 200_000
 	// maxPendingAtoms bounds the HETATM records of a PDB-format model that ReadCoordinateIndex
 	// holds until it knows whether they belong to their chain: those after a chain's last ATOM
 	// record in a file without TER records (ligands and modified residues, not water), about
-	// 400 bytes each. With the two limits above, one read keeps under about 550 MB plus its
+	// 400 bytes each. With the two limits above, one read keeps under about 600 MB plus its
 	// altloc letters; the job's pod has 1 GiB.
 	maxPendingAtoms = 200_000
 )

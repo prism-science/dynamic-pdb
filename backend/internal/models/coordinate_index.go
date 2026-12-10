@@ -226,6 +226,15 @@ type FileResidueMapping struct {
 	CheckedAt time.Time
 }
 
+// ResidueMappingRetries says which recorded mapping outcomes RequeueForDepositedFiles retries: the
+// conformer counts' (on the file's set) while the job stores counts, and the residue rows' while it
+// stores rows. A read only rewrites the outcome of what it stores, so a file queued for an outcome
+// the job no longer writes would keep that outcome and be queued again on every run.
+type ResidueMappingRetries struct {
+	Counts      bool
+	ResidueRows bool
+}
+
 // ResidueConformerCount is how many residues of a type have a number of conformers in a model file.
 type ResidueConformerCount struct {
 	ResidueType    string
@@ -273,6 +282,13 @@ type DepositedFile struct {
 	Format     *string
 	CopyStatus *CopyStatus
 	StoredURI  *string
+}
+
+// FileModel is the model a model file was uploaded for, and its entry: the coordinate-index job
+// stores the file's member report next to that model's files.
+type FileModel struct {
+	EntryID string
+	ModelID string
 }
 
 // CoordinateIndexClaim is a pending set the job took, with what it needs to read the file.

@@ -1334,29 +1334,34 @@ func (s *Server) modelRevisionAttributesFromModel(
 	if err != nil {
 		return ModelRevisionAttributes{}, fmt.Errorf("build model revision compounds: %w", err)
 	}
+	residueData, err := s.residueDataForRevision(ctx, revision)
+	if err != nil {
+		return ModelRevisionAttributes{}, fmt.Errorf("build model revision residue data: %w", err)
+	}
 	listItem := modelRevisionSummaryAttributesFromModel(revision)
 	return ModelRevisionAttributes{
-		Id:                listItem.Id,
-		EntryId:           listItem.EntryId,
-		ModelId:           listItem.ModelId,
-		IdempotencyKey:    listItem.IdempotencyKey,
-		ParentRevisionId:  listItem.ParentRevisionId,
-		RevisionNumber:    listItem.RevisionNumber,
-		State:             listItem.State,
-		ModelState:        listItem.ModelState,
-		CreatedBy:         listItem.CreatedBy,
-		Title:             listItem.Title,
-		CreatedAt:         listItem.CreatedAt,
-		UpdatedAt:         listItem.UpdatedAt,
-		ThumbnailImageUrl: revision.ThumbnailImageURL,
-		PrimaryArtifactId: revision.PrimaryArtifactID,
-		Metadata:          metadata,
-		ResidueData:       residueDataFromModels(revision.Metadata.ResidueData),
-		PublishedAt:       listItem.PublishedAt,
-		Metrics:           metricsFromModels(metrics),
-		Artifacts:         artifactAttributes,
-		FieldSources:      fieldSources,
-		ModeledCompounds:  compounds,
+		Id:                 listItem.Id,
+		EntryId:            listItem.EntryId,
+		ModelId:            listItem.ModelId,
+		IdempotencyKey:     listItem.IdempotencyKey,
+		ParentRevisionId:   listItem.ParentRevisionId,
+		RevisionNumber:     listItem.RevisionNumber,
+		State:              listItem.State,
+		ModelState:         listItem.ModelState,
+		CreatedBy:          listItem.CreatedBy,
+		Title:              listItem.Title,
+		CreatedAt:          listItem.CreatedAt,
+		UpdatedAt:          listItem.UpdatedAt,
+		ThumbnailImageUrl:  revision.ThumbnailImageURL,
+		PrimaryArtifactId:  revision.PrimaryArtifactID,
+		Metadata:           metadata,
+		ResidueData:        residueData.rows,
+		ResidueDataSources: residueData.sources,
+		PublishedAt:        listItem.PublishedAt,
+		Metrics:            metricsFromModels(metrics),
+		Artifacts:          artifactAttributes,
+		FieldSources:       fieldSources,
+		ModeledCompounds:   compounds,
 	}, nil
 }
 
