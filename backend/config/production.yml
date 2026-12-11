@@ -149,9 +149,9 @@ model_search:
   # either parameter then gets 400.
   related_dataset_filters_enabled: true
   # The metadata filters (space_group, collection_temperature, growth_ph, altloc_fraction,
-  # refinement_software, author) stay off until their switch-on PR, after dev. Off, any of them
-  # gets 400. Rollback after the switch-on: false here, or
-  # DYNAMIC_PDB_MODEL_SEARCH_METADATA_FILTERS_ENABLED=false.
+  # refinement_software, author): off, so any of them gets 400. Dev has them on. Production's
+  # switch-on is its own PR, after the EXPLAIN ANALYZE timings on production of the three filters
+  # without an index (collection temperature, growth pH, refinement software) are posted (#262).
   metadata_filters_enabled: false
 selections:
   # Frozen selections (/v1/selections, B1) are on. Rollback: false here, or

@@ -111,8 +111,7 @@ model_search:
   # production turn them on in their own switch-on PRs, dev first.
   related_dataset_filters_enabled: true
   # The metadata filters (space_group, collection_temperature, growth_ph, altloc_fraction,
-  # refinement_software, author): on locally, so they can be tested. Dev and production turn them
-  # on in their own switch-on PRs, dev first.
+  # refinement_software, author): on locally, as on dev and production.
   metadata_filters_enabled: true
 selections:
   # Frozen selections (/v1/selections, B1) are on locally, so the website's download panel can be

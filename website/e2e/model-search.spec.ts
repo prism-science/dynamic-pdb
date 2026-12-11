@@ -650,3 +650,82 @@ test("should find models by their residues' conformers with the panel, never an 
     await shared.close();
   }
 });
+
+test("should find models by their entry's crystal with the panel, and restore a shared crystal search as the API runs it", async ({
+  page,
+  browser,
+  request,
+  submitterApi,
+  reviewerApi,
+  runTag,
+}) => {
+  // given two entries of one resolution: one collected cold, one at room temperature
+  const resolution = uniqueResolution();
+  const cryoEntry = await createActiveEntry(submitterApi, reviewerApi, `Crystal cryo ${runTag}`, {
+    resolution: Number(resolution),
+    space_group: "P 21 21 21",
+    crystallography: {
+      crystals: [{ id: "1", growth: { ph: 6.5 }, diffractions: [{ id: "1", temperature_kelvin: 100 }] }],
+    },
+  });
+  const roomTemperatureEntry = await createActiveEntry(submitterApi, reviewerApi, `Crystal room temperature ${runTag}`, {
+    resolution: Number(resolution),
+    space_group: "C 1 2 1",
+    crystallography: {
+      crystals: [{ id: "1", growth: { ph: 8 }, diffractions: [{ id: "1", temperature_kelvin: 293 }] }],
+    },
+  });
+  const cryoModel = await createActiveModel(submitterApi, reviewerApi, cryoEntry, {
+    title: `Crystal cryo model ${runTag}`,
+    modelType: "Multiconformer",
+    rFree: 0.2,
+  });
+  const roomTemperatureModel = await createActiveModel(submitterApi, reviewerApi, roomTemperatureEntry, {
+    title: `Crystal room temperature model ${runTag}`,
+    modelType: "Multiconformer",
+    rFree: 0.2,
+  });
+  const resolutionQuery = `resolution_min=${resolution}&resolution_max=${resolution}`;
+  await page.goto("/browse");
+  const panel = page.getByRole("search", { name: "Filter models" });
+
+  // when the space group is typed without its spaces and applied without Add
+  await panel.getByLabel("Resolution minimum").fill(resolution);
+  await panel.getByLabel("Resolution maximum").fill(resolution);
+  await panel.getByLabel("Space group", { exact: true }).fill("p212121");
+  await panel.getByRole("button", { name: "Apply filters" }).click();
+
+  // then the URL holds the value as typed, and the API reads it ignoring case and spaces
+  await expect(page).toHaveURL(`/browse?${resolutionQuery}&space_group=p212121`);
+  await expect(page.getByText("1 model matches these filters", { exact: true })).toBeVisible();
+  expect(await resultModelIds(page)).toEqual([cryoModel]);
+  const bySpaceGroup = await apiSearch(request, searchQuery(page));
+  expect(bySpaceGroup.ids).toEqual([cryoModel]);
+
+  // when the search is narrowed to a collection temperature and a growth pH instead
+  await panel.getByRole("button", { name: "Remove p212121 from Space group" }).click();
+  await panel.getByLabel("Collection temperature minimum").fill("270");
+  await panel.getByLabel("Collection temperature maximum").fill("310");
+  await panel.getByLabel("Growth pH minimum").fill("7");
+  await panel.getByRole("button", { name: "Apply filters" }).click();
+
+  // then only the room temperature entry's model matches
+  const crystalQuery = `${resolutionQuery}&collection_temperature_min=270&collection_temperature_max=310&growth_ph_min=7`;
+  await expect(page).toHaveURL(`/browse?${crystalQuery}`);
+  await expect(page.getByText("1 model matches these filters", { exact: true })).toBeVisible();
+  expect(await resultModelIds(page)).toEqual([roomTemperatureModel]);
+  expect((await apiSearch(request, crystalQuery)).ids).toEqual([roomTemperatureModel]);
+
+  // and a new visitor with the same URL sees the same search in the panel
+  const shared = await browser.newPage();
+  try {
+    await shared.goto(`/browse?${crystalQuery}`);
+    const sharedPanel = shared.getByRole("search", { name: "Filter models" });
+    await expect(sharedPanel.getByLabel("Collection temperature minimum")).toHaveValue("270");
+    await expect(sharedPanel.getByLabel("Collection temperature maximum")).toHaveValue("310");
+    await expect(sharedPanel.getByLabel("Growth pH minimum")).toHaveValue("7");
+    expect(await resultModelIds(shared)).toEqual([roomTemperatureModel]);
+  } finally {
+    await shared.close();
+  }
+});

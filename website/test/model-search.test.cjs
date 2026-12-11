@@ -601,3 +601,117 @@ test("should keep include_obsolete out of the filters and put it last in every s
     "https://dynamicpdb.com/api/v1/models?model_type=Ensemble&include_obsolete=true",
   );
 });
+
+// ---------------------------------------------------------------------------
+// The metadata filters: the Crystal block of the Entry group (space group,
+// collection temperature, growth pH), and author, refinement software and
+// altloc fraction in the Model group.
+// ---------------------------------------------------------------------------
+
+const CRYSTAL_FILTERS = ["space_group", "collection_temperature", "growth_ph"];
+const METADATA_PARAMETERS = [
+  "space_group",
+  "collection_temperature_min",
+  "collection_temperature_max",
+  "growth_ph_min",
+  "growth_ph_max",
+  "author",
+  "refinement_software",
+  "altloc_fraction_min",
+  "altloc_fraction_max",
+];
+
+test("should offer the metadata filters, the crystal ones in the Entry group's crystal block", () => {
+  for (const parameter of METADATA_PARAMETERS) {
+    assert.ok(MODEL_SEARCH_PARAMETERS.includes(parameter), parameter);
+    assert.ok(!MODEL_SEARCH_PARAMETERS_NOT_OFFERED.includes(parameter), parameter);
+  }
+  const crystalFilters = MODEL_SEARCH_FILTERS.filter((filter) => filter.block === "crystal");
+  assert.deepEqual(crystalFilters.map((filter) => filter.id), CRYSTAL_FILTERS);
+  assert.ok(crystalFilters.every((filter) => filter.group === "entry"));
+  assert.equal(FILTER_BLOCKS.crystal.label, "Crystal");
+  for (const id of ["author", "refinement_software", "altloc_fraction"]) {
+    assert.equal(MODEL_SEARCH_FILTERS.find((filter) => filter.id === id).group, "model", id);
+  }
+});
+
+test("should restore a shared metadata search from its URL, as the API runs it", () => {
+  const query =
+    "space_group=P+21+21+21&space_group=C+1+2+1&collection_temperature_min=270&collection_temperature_max=310" +
+    "&growth_ph_max=6.5&author=Fraser%2C+J.S.&refinement_software=PHENIX&altloc_fraction_min=0.1";
+
+  const criteria = readModelSearch(new URLSearchParams(query));
+  const again = criteriaFromPanel(panelValuesFromCriteria(criteria));
+
+  assert.deepEqual(criteria, [
+    ["space_group", "P 21 21 21"],
+    ["space_group", "C 1 2 1"],
+    ["collection_temperature_min", "270"],
+    ["collection_temperature_max", "310"],
+    ["growth_ph_max", "6.5"],
+    ["author", "Fraser, J.S."],
+    ["refinement_software", "PHENIX"],
+    ["altloc_fraction_min", "0.1"],
+  ]);
+  assert.deepEqual(again, criteria);
+  assert.equal(modelSearchQuery(again), query);
+  assert.equal(activeFilterCount(criteria, "entry"), 3);
+  assert.equal(activeFilterCount(criteria, "model"), 3);
+});
+
+test("should keep a name with a comma as one value, and add a name still being typed", () => {
+  const typed = withDraftValues({ author: ["Fraser, J.S."] }, { author: " van den Bedem, H. " });
+
+  assert.deepEqual(criteriaFromPanel(typed), [
+    ["author", "Fraser, J.S."],
+    ["author", "van den Bedem, H."],
+  ]);
+});
+
+test("should catch at the field what the API refuses for the metadata ranges", () => {
+  const problems = (values) => panelProblems(values).map((problem) => [problem.parameter, problem.message]);
+
+  assert.deepEqual(problems({ collection_temperature_min: ["cold"] }), [["collection_temperature_min", "Enter a number."]]);
+  assert.deepEqual(problems({ growth_ph_min: ["8"], growth_ph_max: ["6.5"] }), [
+    ["growth_ph_min", "The minimum is above the maximum."],
+  ]);
+  assert.deepEqual(problems({ altloc_fraction_max: ["Infinity"] }), [["altloc_fraction_max", "Enter a number."]]);
+  assert.deepEqual(problems({ collection_temperature_min: ["100"], collection_temperature_max: ["100"], altloc_fraction_min: ["0"] }), []);
+});
+
+test("should name a whole search with metadata filters in the download panel", () => {
+  const label = wholeSearchLabel(
+    readModelSearch(
+      new URLSearchParams(
+        "space_group=P+21+21+21&collection_temperature_min=270&collection_temperature_max=310&growth_ph_max=6.5" +
+          "&author=Fraser%2C+J.S.&refinement_software=PHENIX&altloc_fraction_min=0.1",
+      ),
+    ),
+  );
+  assert.equal(
+    label,
+    "Space group: P 21 21 21 · Collection temperature 270–310 K · Growth pH ≤ 6.5 · " +
+      "Author: Fraser, J.S. · Refinement software: PHENIX · Altloc fraction ≥ 0.1",
+  );
+});
+
+test("should show the crystal block with its three filters, and a shared search's values in them", () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const FilterPanel = require("../src/app/components/model-search/FilterPanel.tsx").default;
+  const render = (query) =>
+    renderToStaticMarkup(React.createElement(FilterPanel, { criteria: readModelSearch(new URLSearchParams(query)) }));
+
+  const empty = render("");
+  assert.match(empty, /data-filter-block="crystal"/);
+  assert.match(empty, /<legend[^>]*>Crystal<\/legend>/);
+  assert.match(empty, /<legend[^>]*>Collection temperature \(K\)<\/legend>/);
+  assert.match(empty, /<legend[^>]*>Growth pH<\/legend>/);
+  assert.match(empty, /<option value="P 21 21 21"/);
+  assert.match(empty, /<option value="SHELXL-97"/);
+
+  const shared = render("space_group=C+1+2+1&collection_temperature_max=120&altloc_fraction_min=0.1");
+  assert.match(shared, /aria-label="Space group values"[^>]*>.*<span>C 1 2 1<\/span>/);
+  assert.match(shared, /aria-label="Collection temperature maximum"[^>]*value="120"/);
+  assert.match(shared, /aria-label="Altloc fraction minimum"[^>]*value="0.1"/);
+});
