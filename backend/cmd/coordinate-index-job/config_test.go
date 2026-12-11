@@ -154,12 +154,12 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.ResidueMemberReports)
 }
 
-func Test_should_store_residue_rows_in_dev_only_when_the_repository_configs_are_read(t *testing.T) {
+func Test_should_store_residue_rows_in_dev_and_production_when_the_repository_configs_are_read(t *testing.T) {
 	type switches struct{ rows, fill, memberReports, archiveCopies bool }
 	for env, want := range map[string]switches{
 		"local":      {},
 		"dev":        {rows: true, fill: true, archiveCopies: true},
-		"production": {},
+		"production": {rows: true, fill: true, archiveCopies: true},
 	} {
 		t.Run(env, func(t *testing.T) {
 			// given
@@ -168,8 +168,8 @@ func Test_should_store_residue_rows_in_dev_only_when_the_repository_configs_are_
 			// when
 			cfg, err := readConfig(env)
 
-			// then: dev since its switch-on PR (S12), production with its own; member reports are their
-			// own PR, after the fill. The rows need conformer counts, on in every environment (see
+			// then: dev since its switch-on PR (S12), production since its own (S13); member reports are
+			// their own PR, after the fill. The rows need conformer counts, on in every environment (see
 			// Test_should_count_conformers_in_every_environment_when_the_repository_configs_are_read).
 			require.NoError(t, err)
 			assert.Equal(t, want.rows, cfg.CoordinateIndex.ResidueRows)

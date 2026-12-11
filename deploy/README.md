@@ -1130,10 +1130,11 @@ each field was obtained.
 - `uniprot_position` is not stored: the API joins it from the entry's oldest active Deposited
   model's rows by author numbering when the revision is returned.
 
-They are on for dev only, since its switch-on PR (S12): `coordinate_index.residue_rows`,
+They are on for dev since its switch-on PR (S12): `coordinate_index.residue_rows`,
 `residue_rows_fill` and `residue_rows_archive_copies` are `true` in `backend/config/dev.yml`, and
-so is `residue_data.sources_enabled` for the API; `residue_member_reports` stays `false`. All five
-are `false` in `backend/config/production.yml` and `local.yml`. All five are in
+so is `residue_data.sources_enabled` for the API. Production has the same three `true` since its
+switch-on PR (S13), its API flag still `false` until the fill is done. `residue_member_reports` is
+`false` everywhere, and all five are `false` in `local.yml`. All five are in
 `backend/config/<env>.yml`, so each environment is switched on and off by its own PR (the Helm
 values are the same for dev and prod). Off, a read stores no rows and keeps any an earlier read
 stored; the API returns a revision's own rows only, without `residue_data_sources`. The job
@@ -1143,7 +1144,8 @@ the search's counts. Member reports are their own switch-on PR, after the rows' 
 download them through the API.
 
 Rollout, dev first, each step its own PR. Dev took steps 2 and 4 in one PR (S12), with archive
-copies, as it has few files; production keeps the steps apart. To roll dev back:
+copies, as it has few files; production keeps the steps apart (S13 is step 2 with archive copies:
+about 222,000 files, 16 to 20 hours at 11,500 to 13,700 files an hour). To roll dev back:
 `residue_data.sources_enabled: false` stops the API returning the stored rows; `residue_rows`,
 `residue_rows_fill` and `residue_rows_archive_copies` all `false` stop the writes (suspend the
 CronJob to stop at once). Stored sets, runs and rows stay; a later switch-on keeps them, and the
