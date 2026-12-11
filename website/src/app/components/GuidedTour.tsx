@@ -47,7 +47,7 @@ const STEPS: TourStep[] = [
     tab: OVERVIEW_TAB,
     title: "Model evaluation",
     subtitle: "Metrics for comparing model quality and fit",
-    body: "Evaluation metrics show how the selected model compares with other models of the same dataset. These values provide quantitative evidence about model quality and agreement with the experimental data. Most metrics come from the model's source; where the source gave none, Dynamic PDB may compute an RSCC, clashscore or MolProbity score with cctbx, and the model's runs say so.",
+    body: "Evaluation metrics show how the selected model compares with other models of the same dataset. These values provide quantitative evidence about model quality and agreement with the experimental data. Most metrics are stored as the model's source reported them. Where the source gave none, an RSCC, clashscore or MolProbity score may be computed with cctbx; the model's runs record the program and version.",
   },
   {
     target: '[data-tour="structure"]',
