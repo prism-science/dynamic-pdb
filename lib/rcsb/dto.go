@@ -25,6 +25,7 @@ type EntryDetails struct {
 	AccessionInfo      EntryAccessionInfo        `json:"rcsb_accession_info"`
 	RevisionHistory    []EntryRevisionHistory    `json:"pdbx_audit_revision_history"`
 	RevisionGroups     []EntryRevisionGroup      `json:"pdbx_audit_revision_group"`
+	RevisionCategories []EntryRevisionCategory   `json:"pdbx_audit_revision_category"`
 	ObsoleteRecords    []EntryObsoleteRecord     `json:"pdbx_database_PDB_obs_spr"`
 	RelatedEntries     []EntryRelatedEntry       `json:"pdbx_database_related"`
 }
@@ -60,14 +61,24 @@ type EntryAccessionInfo struct {
 // EntryRevisionHistory is one pdbx_audit_revision_history row: one released version of the
 // entry. Ordinal numbers the versions in order; RevisionDate is the RFC 3339 string RCSB returns.
 type EntryRevisionHistory struct {
-	Ordinal       int    `json:"ordinal"`
-	MajorRevision int    `json:"major_revision"`
-	MinorRevision int    `json:"minor_revision"`
-	RevisionDate  string `json:"revision_date"`
+	Ordinal         int    `json:"ordinal"`
+	DataContentType string `json:"data_content_type"`
+	MajorRevision   int    `json:"major_revision"`
+	MinorRevision   int    `json:"minor_revision"`
+	RevisionDate    string `json:"revision_date"`
 }
 
 type EntryRevisionGroup struct {
 	Group           string `json:"group"`
+	DataContentType string `json:"data_content_type"`
+	RevisionOrdinal int    `json:"revision_ordinal"`
+}
+
+// EntryRevisionCategory is one pdbx_audit_revision_category row: an mmCIF category (atom_site,
+// for example) that the version numbered RevisionOrdinal changed.
+type EntryRevisionCategory struct {
+	Category        string `json:"category"`
+	DataContentType string `json:"data_content_type"`
 	RevisionOrdinal int    `json:"revision_ordinal"`
 }
 

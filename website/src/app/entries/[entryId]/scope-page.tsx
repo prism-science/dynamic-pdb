@@ -15,6 +15,7 @@ import {
   type ModeledCompounds,
   type ProgramPayload,
   type ResidueData,
+  type ResidueDataSources,
   type SimilarEntry,
 } from "@/lib/api/entries";
 import { getAuthSession } from "@/lib/auth/session";
@@ -157,7 +158,7 @@ export default async function ScopePage({
     data.entry.thumbnail_image_url,
   );
 
-  const { residueData, modeledCompounds, missingInfo, detailMetrics, review } = await loadModelDetail(
+  const { residueData, residueDataSources, modeledCompounds, missingInfo, detailMetrics, review } = await loadModelDetail(
     session?.token,
     entryId,
     model,
@@ -174,6 +175,7 @@ export default async function ScopePage({
     data.entry.protein_sequences ?? [],
     residueData,
     data.entry.depositor_polymer_entities ?? [],
+    residueDataSources,
   );
   const crystallography = crystallographyView(data.entry.crystallography);
   const artifacts = new Map(data.entities.map((entity) => [entity.id, entity]));
@@ -528,6 +530,9 @@ async function loadEntry(
 
 type ModelDetailBlocks = {
   residueData: ResidueData[];
+  /** How residueData were obtained; decides whether the stored B-factor is
+   *  drawn before the browser's. */
+  residueDataSources: ResidueDataSources | undefined;
   modeledCompounds: ModeledCompounds | undefined;
   missingInfo: MissingInfo[] | undefined;
   /** The metrics the missing info names, from the same response. */
@@ -539,6 +544,7 @@ type ModelDetailBlocks = {
 
 const NO_MODEL_DETAIL: ModelDetailBlocks = {
   residueData: [],
+  residueDataSources: undefined,
   modeledCompounds: undefined,
   missingInfo: undefined,
   detailMetrics: [],
@@ -561,6 +567,7 @@ async function loadModelDetail(
     const detail = await getModel(token, entryId, model.id);
     return {
       residueData: detail.residue_data ?? [],
+      residueDataSources: detail.residue_data_sources,
       modeledCompounds: detail.modeled_compounds,
       missingInfo: detail.missing_info,
       detailMetrics: detail.metrics ?? [],

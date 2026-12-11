@@ -7,5 +7,3 @@ v0.3.0 as it stood last is at the git tag `schema-v0.3.0`:
 ```zsh
 git show schema-v0.3.0:docs/schema/dynamic-pdb-schema-v0.3.0.md
 ```
-
-The rules here are not maintained. Read the current version.

@@ -52,12 +52,16 @@ func hasAtomicModelChange(applied models.ArchiveVersion, latest models.ArchiveVe
 }
 
 // planCoordinateChange returns the coordinate change a sync revision of the model makes for
-// latest, or the reason it must wait.
+// latest, or the reason it must wait. It returns neither when the model's coordinate file already
+// stands for a version after RCSB's last coordinate change (the coordinate file refresh linked it):
+// the sync then applies latest without replacing the file.
 func (s *modelSyncStrategy) planCoordinateChange(
 	ctx context.Context,
 	revision models.ModelRevision,
 	pdbID string,
 	latest models.ArchiveVersion,
+	history []rcsb.EntryRevisionHistory,
+	groups []archive.RevisionGroup,
 ) (*coordinateChange, string, error) {
 	coordinateFile, err := s.rcsbClient.GetFile(ctx, pdbID, rcsb.CoordinateFile(pdbID))
 	if err != nil {
@@ -72,6 +76,16 @@ func (s *modelSyncStrategy) planCoordinateChange(
 		if err != nil {
 			return nil, "", fmt.Errorf("list model files: %w", err)
 		}
+	}
+	if fileVersion, covered := linkedFileCoversCoordinateChanges(linked, coordinateFile.URI, history, latest, groups); covered {
+		s.logger.Info("data sync found the coordinate file already at a version after RCSB's last coordinate change",
+			"entry_id", revision.EntryID,
+			"model_id", revision.ModelID,
+			"pdb_id", pdbID,
+			"file_version", fileVersion,
+			"archive_version", latest.Version,
+		)
+		return nil, "", nil
 	}
 	previous, reason, err := coordinateChangeBlock(s.coordinateRevisions, linked, coordinateFile.URI)
 	if err != nil || reason != "" {
@@ -115,6 +129,40 @@ func coordinateChangeBlock(
 	default:
 		return models.Artifact{}, "", fmt.Errorf("unknown checksum status: %s", previous.Checksum.Status)
 	}
+}
+
+// linkedFileCoversCoordinateChanges reports whether the model's RCSB coordinate file names, in its
+// archive_version, a structure model version after which RCSB changed no coordinates up to latest,
+// and returns that version. Only such a file needs no replacing: a file without a version, or one
+// RCSB's history does not list, is replaced as before.
+func linkedFileCoversCoordinateChanges(
+	linked []models.Artifact,
+	coordinateURI string,
+	history []rcsb.EntryRevisionHistory,
+	latest models.ArchiveVersion,
+	groups []archive.RevisionGroup,
+) (string, bool) {
+	file, reason := previousCoordinateArtifact(linked, coordinateURI)
+	if reason != "" {
+		return "", false
+	}
+	metadata, ok := file.Metadata.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	version, ok := metadata[archiveVersionMetadataKey].(string)
+	if !ok || version == "" {
+		return "", false
+	}
+	for _, revision := range history {
+		if !isStructureModel(revision.DataContentType) ||
+			fmt.Sprintf("%d.%d", revision.MajorRevision, revision.MinorRevision) != version {
+			continue
+		}
+		fileVersion := models.ArchiveVersion{Ordinal: revision.Ordinal, Version: version}
+		return version, !hasAtomicModelChange(fileVersion, latest, groups)
+	}
+	return "", false
 }
 
 // previousCoordinateArtifact returns the one linked artifact that is RCSB's coordinate file, or

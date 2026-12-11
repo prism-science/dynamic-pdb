@@ -37,6 +37,8 @@ type Config struct {
 	// Downloads holds the switch and limits of bulk-download archives (/v1/downloads). The archive
 	// worker reads the same section.
 	Downloads DownloadsConfig `mapstructure:"downloads"`
+	// ResidueData holds the switch for the residue rows derived from model files.
+	ResidueData ResidueDataConfig `mapstructure:"residue_data"`
 }
 
 type ServerConfig struct {
@@ -64,6 +66,15 @@ type ArtifactExtractionConfig struct {
 	// values of an uploaded mmCIF before the entry or model is saved. Off, the forms keep their
 	// own browser preview of the file.
 	UploadsEnabled bool `mapstructure:"uploads_enabled"`
+}
+
+// ResidueDataConfig holds the switches for a model revision's residue data.
+type ResidueDataConfig struct {
+	// SourcesEnabled returns, on the model detail and model revision endpoints, the residue rows the
+	// coordinate-index job derives from a model file when the revision has none of its own, and
+	// residue_data_sources beside residue_data. Merged dark: off everywhere until the switch-on PR.
+	// Off, residue_data is the revision's own rows, as before.
+	SourcesEnabled bool `mapstructure:"sources_enabled"`
 }
 
 // RevisionsConfig holds the switches for reviewing revisions.
@@ -267,6 +278,7 @@ func ReadFromFile(filename string) (Config, error) {
 	v.SetDefault("entries::related_dataset_relation_enabled", false)
 	v.SetDefault("revisions::self_approval_enabled", false)
 	v.SetDefault("artifact_extraction::uploads_enabled", false)
+	v.SetDefault("residue_data::sources_enabled", false)
 	v.SetDefault("model_search::filters_enabled", false)
 	v.SetDefault("model_search::chain_filters_enabled", false)
 	v.SetDefault("model_search::residue_filters_enabled", false)

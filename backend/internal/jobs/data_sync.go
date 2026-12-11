@@ -46,9 +46,9 @@ type DataSyncConfig struct {
 	// coordinate file when RCSB changes an entry's atomic model. It stays off until the checksum
 	// job has copied the current coordinate files, because RCSB's URL serves only the newest file.
 	CoordinateRevisions bool `mapstructure:"coordinate_revisions"`
-	// FillMissingResidueData lets the model sync add residue data to an archive model that has
-	// none on a run that applies no newer RCSB version, the first run included
-	// (fillMissingResidueData).
+	// FillMissingResidueData lets the model sync add residue data (b_iso and occupancy; never
+	// wwPDB's per-residue RSCC, #241) to an archive model that has none on a run that applies no
+	// newer RCSB version, the first run included (fillMissingResidueData).
 	FillMissingResidueData bool `mapstructure:"fill_missing_residue_data"`
 }
 

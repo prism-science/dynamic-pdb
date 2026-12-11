@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// The lists below are the controlled vocabularies of Dynamic PDB Schema v0.4.0
-// (docs/schema/dynamic-pdb-schema-v0.4.0.md), in the schema's order. Each Validate
+// The lists below are the controlled vocabularies of Dynamic PDB Schema v0.5.0
+// (docs/schema/dynamic-pdb-schema-v0.5.0.md), in the schema's order. Each Validate
 // method accepts exactly the values in its list.
 
 // StructureMethods are the methods a depositor may give an entry. Entries the

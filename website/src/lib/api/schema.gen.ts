@@ -1383,6 +1383,7 @@ export interface components {
         /** @description A model as the model detail endpoint returns it: the list attributes plus where the values of its archive-synced fields came from, the compounds its file models, and the information it lacks. */
         ModelDetailAttributes: components["schemas"]["ModelAttributes"] & {
             field_sources: components["schemas"]["FieldSources"];
+            residue_data_sources?: components["schemas"]["ResidueDataSources"];
             /** @description true when the model, its current revision, its entry or the entry's polymer entities have an open review flag. The record stays public; show a generic "flagged for review" badge. Omitted when it could not be worked out. */
             flagged_for_review?: boolean;
             /** @description The open review flags flagged_for_review counts. Present (possibly empty) only for callers with the reviewer or admin role. */
@@ -2060,6 +2061,7 @@ export interface components {
             accession: string;
             name?: string;
         };
+        /** @description One residue row. A row without label_alt_id is the residue's whole-residue row: it describes the residue with all its conformers, and every member of an ensemble. A row with label_alt_id is a conformer row, for the atoms with that alternate location. Each residue has one whole-residue row, placed first; split residues add one conformer row per alternate location letter found on their heavy atoms. A value appears once, on the row it describes: conformer_count, rscc and rmsf on the whole-residue row, b_iso and occupancy on each row for that row's atoms. On rows Dynamic PDB derives from a model file, a split residue's occupancy is on its conformer rows only, a residue without alternate locations has it on its whole-residue row, and an Ensemble's rows are whole-residue rows only, without occupancy. Never sum rows or count them to get a residue's value. residue_data_sources says how each field's values were obtained, and its definitions how they were computed. */
         ResidueData: {
             label_asym_id: string;
             label_seq_id: number;
@@ -2068,6 +2070,11 @@ export interface components {
             auth_seq_id?: number;
             pdbx_pdb_ins_code?: string;
             label_alt_id?: string;
+            /**
+             * @description Where the row's label numbering came from, on rows Dynamic PDB derives from the model file. label: the file's own label numbering. mapped: the file's author numbering mapped through the entry's deposited mmCIF (_pdbx_poly_seq_scheme). author: author numbering only (not written today: a residue the mapping cannot number is left out). Omitted on rows the revision holds itself. Read-only.
+             * @enum {string}
+             */
+            readonly residue_key?: "label" | "mapped" | "author";
             uniprot_position?: string;
             /** Format: double */
             rscc?: number;
@@ -2075,10 +2082,72 @@ export interface components {
             b_iso?: number;
             /** Format: double */
             occupancy?: number;
+            /** @description The residue's conformers: alternate location letters whose highest heavy-atom occupancy in the residue is 0.1 or more, minimum 1. On the whole-residue row only. Once the API returns residue_data_sources, always computed from the revision's model file by the same read whose counts the residue search uses, on rows the revision holds itself too (archive rows), so the two agree; a value sent in a request is stored but not returned then, even in a response that omits residue_data_sources because none of its fields has a value. Omitted for ensembles, for a residue the read does not cover, and until the file is read. Before the API returns residue_data_sources, the value stored with the revision is returned as sent. A residue's number of conformer rows can differ from it. */
             conformer_count?: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Whole-residue row only. The residue's positional spread across the members of an ensemble, in Å: per heavy atom, the root-mean-square deviation from its mean position over the members holding it, with no superposition; then the unweighted mean over the residue's atoms. Rows Dynamic PDB derives from a model file carry it only for Ensembles (model_type Ensemble, or member_count set) of X-ray crystallography entries; residue_data_sources.rmsf names the members and the rule.
+             */
             rmsf?: number;
         };
+        /** @description How the values of each residue_data field were obtained, keyed by field. One source per field for the whole revision: a field never mixes sources. A field without a key has no stated source. Returned beside residue_data by the model detail and model revision endpoints, never inside metadata. Read-only. Omitted, and residue_data limited to the revision's own rows, until the environment turns residue data sources on (residue_data.sources_enabled). */
+        ResidueDataSources: {
+            rscc?: components["schemas"]["ResidueValueSource"];
+            b_iso?: components["schemas"]["ResidueValueSource"];
+            occupancy?: components["schemas"]["ResidueValueSource"];
+            conformer_count?: components["schemas"]["ResidueValueSource"];
+            rmsf?: components["schemas"]["ResidueValueSource"];
+            uniprot_position?: components["schemas"]["ResidueValueSource"];
+        };
+        ResidueValueSource: {
+            /**
+             * @description rcsb: copied from RCSB by the archive sync; feature names the RCSB feature. depositor: a user sent the rows. file: a user sent the rows as read from a file they uploaded, named by artifact_id and sha256. computed: Dynamic PDB computed the values from the model file named by artifact_id; software_name, software_version, run_id and parameters say how. Readers must accept values added in a later version.
+             * @enum {string}
+             */
+            source: "rcsb" | "depositor" | "file" | "computed";
+            /** @description The program that computed the values, for computed values. */
+            software_name?: string;
+            /** @description The version of the rule that computed the values, for computed values. */
+            software_version?: string;
+            /**
+             * Format: uuid
+             * @description The run that computed the values, for computed values.
+             */
+            run_id?: string;
+            /** @description The rule the values follow, copied from the run's parameters, for computed values: which atoms, how they are averaged, and how the file's residues were numbered (file_residue_key, the numbering of the file as a whole; residue_mapping and residue_mapping_file, the deposited mmCIF that mapped them). Each row gives its own numbering in residue_key. */
+            parameters?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Format: uuid
+             * @description The model file the values belong to, for computed and file values.
+             */
+            artifact_id?: string;
+            /** @description The SHA-256 of that file as its artifact records it. */
+            sha256?: string;
+            /** @description The PDB ID the values were read from, for archive values. */
+            accession?: string;
+            /** @description The archive version the values were read from, such as 4.3, for archive values. */
+            release?: string;
+            /**
+             * Format: date-time
+             * @description When the values were read from the archive.
+             */
+            retrieved_at?: string;
+            /** @description For archive values, what RCSB reports them as: RSCC, OWAB (b_iso, weighted by occupancy), AVERAGE_OCCUPANCY, or UniProt alignment (uniprot_position). */
+            feature?: string;
+            definitions?: components["schemas"]["ResidueValueDefinitions"];
+        };
+        /** @description How the field's values were computed, by row kind: whole_residue for rows without label_alt_id, conformer for rows with one. A row kind without a key has no stated definition (or no values). Stated for computed values, and for archive b_iso and occupancy. */
+        ResidueValueDefinitions: {
+            whole_residue?: components["schemas"]["ResidueValueDefinition"];
+            conformer?: components["schemas"]["ResidueValueDefinition"];
+        };
+        /**
+         * @description weighted_mean: sum(occupancy x B) / sum(occupancy) over the row's heavy atoms; no value when their occupancies sum to 0. owab: wwPDB's OWAB, sum(occupancy x B) / the number of atoms. average_occupancy: the mean occupancy over the row's atoms (its heavy atoms, on rows Dynamic PDB computes). Readers must accept values added in a later version.
+         * @enum {string}
+         */
+        ResidueValueDefinition: "weighted_mean" | "owab" | "average_occupancy";
         PolymerEntityOrganism: {
             scientific_name: string;
             ncbi_taxonomy_id?: number;
@@ -2146,7 +2215,7 @@ export interface components {
             title: string | null;
             thumbnail_image_url?: string | null;
             metadata: components["schemas"]["ModelMetadata"];
-            /** @description Per-residue data. Returned only by the model detail endpoint (GET /v1/entries/{entry_id}/models/{model_id}); omitted from model lists. */
+            /** @description Per-residue data. Returned only by the model detail endpoint (GET /v1/entries/{entry_id}/models/{model_id}); omitted from model lists. When the revision holds no rows of its own, the rows Dynamic PDB derived from its model file, if any; residue_data_sources says which. */
             residue_data?: components["schemas"]["ResidueData"][];
             idempotency_key?: string | null;
             /** @description Number of the model revision these values come from; it grows by one with each published change. Null only for a revision that was never published. */
@@ -2577,7 +2646,9 @@ export interface components {
             /** Format: uuid */
             primary_artifact_id?: string | null;
             metadata: components["schemas"]["ModelMetadata"];
+            /** @description The revision's residue rows; when it holds none of its own, the rows Dynamic PDB derived from its model file, if any. residue_data_sources says which. */
             residue_data: components["schemas"]["ResidueData"][];
+            residue_data_sources?: components["schemas"]["ResidueDataSources"];
             metrics: components["schemas"]["Metric"][];
             artifacts: components["schemas"]["ArtifactAttributes"][];
             field_sources?: components["schemas"]["FieldSources"];
@@ -5721,6 +5792,9 @@ export const archivePolymerEntityProposalMutations_statusValues: ReadonlyArray<F
 export const entryDataTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryData"]["type"]> = ["entries"];
 export const entryArchiveStatusStateValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryArchiveStatus"]["state"]> = ["obsolete", "withdrawn", "removed", "transferred"];
 export const polymerEntityMutations_statusValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PolymerEntity"]["mutations_status"]> = ["parsed", "needs_review", "none"];
+export const residueDataResidue_keyValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ResidueData"]["residue_key"]> = ["label", "mapped", "author"];
+export const residueValueSourceSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ResidueValueSource"]["source"]> = ["rcsb", "depositor", "file", "computed"];
+export const residueValueDefinitionValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["ResidueValueDefinition"]> = ["weighted_mean", "owab", "average_occupancy"];
 export const polymerEntityUniProtMappingSourceValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["PolymerEntityUniProtMapping"]["source"]> = ["sifts", "struct_ref", "alignment"];
 export const entryCreatedByIdentifierTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryCreatedByIdentifier"]["type"]> = ["users"];
 export const entryProteinSequenceIdentifierTypeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["EntryProteinSequenceIdentifier"]["type"]> = ["protein_sequences"];

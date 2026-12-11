@@ -290,6 +290,66 @@ kubectl -n dynamicpdb patch cronjob dynamic-pdb-altloc-recompute-job -p '{"spec"
 
 The lasting stop is a PR that removes the environment from the list; the CronJob is then pruned.
 
+## Coordinate file refresh
+
+`/app/coordinate-refresh`, from the backend image, gives each Deposited model whose RCSB coordinate
+file failed its checksum the file RCSB serves now. Those files were described at the archive load
+(sha256 and size of the bytes then), RCSB reissued them before the checksum job copied them, and
+the checksum job keeps no copy of a mismatch, so these models have no stored file: no coordinate
+index set, no conformer counts, no `altloc_fraction`, no model RSCC. It is a one-off, run by hand
+as a Kubernetes Job with the backend's database secret, like the altloc recompute's hand runs. It
+reads RCSB (`data.rcsb.org` for the entry, `files.rcsb.org` for the file) and writes only the
+database.
+
+What a run does:
+
+- **What it lists.** Active Deposited models of active entries whose primary file is a model file
+  with checksum `mismatch`, in model ID order. A refreshed model links a new file, which is not a
+  mismatch, so a rerun no longer lists it.
+- **What it reads.** Per model: the RCSB entry (its revision history, groups and categories) and
+  the whole coordinate file, streamed once for its sha256 and size; its head gives the file's own
+  latest version (`_pdbx_audit_revision_history`).
+- **What it writes.** One new revision per model, made and activated in one transaction as the
+  archive sync makes one, created by the system user: the active revision copied with a new
+  artifact in the old file's place (same name, URL, format and metadata, plus `archive_version`,
+  and the sha256 and size of the bytes the run read) as its primary file, and its other links, run
+  and metric links, values and field sources kept. `altloc_fraction` is dropped, as after a sync
+  file swap. The change summary starts `Coordinate file refreshed from RCSB version …` and names
+  the revision groups since the copy and the old sha256. The previous revision keeps the old
+  artifact and its mismatch. Under the entry's lock it checks again that the listed revision is
+  still active and that no revision waits for review.
+- **What follows.** The checksum job verifies and copies the new file (within about an hour);
+  the coordinate index reads the copy; the daily altloc recompute gives the model its value; the
+  model RSCC queue takes it again (another coordinate file). The archive sync recognizes the refreshed
+  file: when RCSB's last "Atomic model" change is at or before the file's `archive_version`, it
+  applies the version's values without replacing the file again.
+- **What it leaves.** A model whose file and entry name other latest versions
+  (`version_disagrees`: RCSB is mid-update), whose file matches its declared sha256 again
+  (`matches_again`), that RCSB no longer serves (`rcsb_not_found`), whose file is not RCSB's
+  coordinate file (`not_rcsb_file`), that has a revision waiting for review (`in_review`), or
+  that changed while the run read RCSB (`changed_meanwhile`). A model whose coordinates RCSB changed
+  since the copy (an "Atomic model" group or an `atom_site` category, of the structure model, on
+  or after the day of the copy) is held (`atom_site_changed`) unless `--include-atom-site-changed`.
+  RCSB errors other than 404 are `failed`, logged with the error; the run goes on.
+- **Flags.** Without `--apply` it writes nothing and reports what it would do. `--limit N`
+  refreshes at most N models (`0`: no cap), `--rate` examines at most that many models a second
+  (2; each costs two RCSB requests), `--page-size` models per listing (200), `--pdb-ids` limits the
+  run to a comma-separated list (a pilot). Only one run works at a time.
+- **Logs.** `coordinate refresh started`, one `coordinate refresh model` per model (`outcome`,
+  `pdb_id`, `declared_sha256`, `file_sha256`, `rcsb_version`, `versions_since_copy`,
+  `groups_since_copy`, `categories_since_copy`, `atom_site_changed`, `sync_version_behind`),
+  one `coordinate refresh split` per combination of revision groups since the copy (models,
+  `atom_site_changed`, `would_refresh` or `refreshed`), and `coordinate refresh finished` with the
+  count of each outcome. `sync_version_behind` counts the models whose data-sync job applied an
+  older version: the sync catches them up on its next visit.
+- **Size and time.** Measured on a clone of the prod copy: a refresh adds about 12 kB to the
+  database and writes up to about 230 kB of WAL (56 refreshes right after a checkpoint, so mostly
+  full-page images). A dry run over 3,280 models took 41 minutes, reading about 2.2 GB from RCSB
+  (median file 0.5 MB); RCSB's speed, not `--rate`, set the pace.
+- **Stop and rollback.** Delete the Job; each model is its own transaction. There is no restore:
+  the previous file is one RCSB no longer serves and we never copied, so it stays in the history
+  on the previous revision.
+
 ## Archive import job
 
 The archive import job adds PDB entries released after the initial load. Each run lists the
@@ -908,7 +968,9 @@ file's totals on its set (`residues`, `multi_conformer_residues`).
 
 They are on in every environment: `coordinate_index.residue_counts: true` in
 `backend/config/<env>.yml`. Their fill is done, and `coordinateIndexJob.residueFill` is off again.
-Off, a read stores chains only and keeps any counts an earlier read stored.
+Off, a read stores chains only and keeps any counts an earlier read stored. Residue rows need
+them: turn `residue_rows` off first, with every switch that needs it, or the job refuses its
+config (see "Residue rows").
 
 Rollout, once the job runs (`coordinateIndexJob.enabled`) and its own fill is done:
 
@@ -968,9 +1030,11 @@ larger, so only this job, which reads every file whole, can give it (issue #237)
 - **What it leaves.** Revisions of models with a revision waiting for review, of deleted entries,
   and of models whose file has no count (not read since 1.2.0, pending, failed, or one frame
   without shared letters) are not listed.
-- **The fill.** `coordinateIndexJob.memberCountFill` sends back to pending, as fill rows, the done
-  sets read before 1.2.0 without a count whose file is the primary file of such a revision; only
-  Ensemble files are read again. It waits while fill rows are pending, as the other fills do.
+- **The fill.** With `coordinate_index.member_count_fill: true`, each run sends back to pending,
+  as fill rows, the done sets read before 1.2.0 without a count whose file is the primary file of
+  such a revision; only Ensemble files are read again. It waits while fill rows are pending, as
+  the other fills do. Both switches are in `backend/config/<env>.yml`, so each environment is
+  switched on and off by its own PR (the Helm values are the same for dev and prod).
 - **Logs.** `member_count_fill_sets_requeued` and `member_count_fill_waiting_for_pending` on the
   `coordinate index job started` line; `member counts written` with `listed`, `written`,
   `in_review`, `entry_not_active`, `model_deleted`, `changed_meanwhile`, `per_run` and `duration`;
@@ -981,8 +1045,9 @@ larger, so only this job, which reads every file whole, can give it (issue #237)
   queue none of the new revisions' files (same file, entries and type). The archive sync keeps
   `member_count`.
 
-Both are off in every environment (merged dark). Rollout, dev first, each step its own PR,
-daytime, with watch-deploy:
+`member_counts` is on for dev (S9) and production (S10); both fills ended and `member_count_fill`
+is off again there (S11). Both are off locally. Rollout, dev first, each step its own PR, daytime,
+with watch-deploy:
 
 1. Before: read the baseline (RDS `FreeStorageSpace`, `TransactionLogsDiskUsage`) and the counts:
 
@@ -996,18 +1061,24 @@ daytime, with watch-deploy:
    group by 1, 2, 3, 4 order by 1, 2, 3, 4;
    ```
 
-2. Switch-on PR: `member_counts: true` in `backend/config/<env>.yml` and
-   `coordinateIndexJob.memberCountFill: true`. The first run queues the Ensemble files (about
-   36,000 on prod, about 1.4 TB from S3); each run then writes up to 500 revisions for the files
-   read so far. About 2.5 kB of disk and 42 kB of WAL per revision (about 90 MB and 1.5 GB for
-   all of prod): a revision copies the active one's metadata, and Ensembles carry no
-   `residue_data` (the archive sync's residue-data fill gives it to archive models only).
+2. Switch-on PR: `member_counts: true` and `member_count_fill: true` in
+   `backend/config/<env>.yml`. The first run queues the Ensemble files (43,310 on prod, 1.66 TB
+   from S3, 94% of all model bytes); each run then writes up to 500 revisions for the files read
+   so far. Reads and writes share each run's 4 claim minutes: an Ensemble file takes about 0.5
+   to 0.9 s to read (the chain fill read prod's 222,236 files at 0.22 s each on average) and its
+   revision 0.2 s, so the fill takes about 11 to 18 hours (2,400 to 4,000 files an hour; `files`
+   on the first hour's `finished` lines tells). About 2.5 kB of disk and 42 kB of WAL per
+   revision (about 110 MB and 1.8 GB for all of prod, 100 to 160 MB of WAL an hour): a revision
+   copies the active one's metadata, and Ensembles carry no `residue_data` (the archive sync's
+   residue-data fill gives it to archive models only).
 3. Stop rule: `TransactionLogsDiskUsage` over 1.5 GB, `FreeStorageSpace` under 5.5 GB, CPU over
    80 % for 5 minutes, API p95 or 5xx up, or an ERROR line: suspend the CronJob at once (as in
-   "Coordinate index job"), then `member_counts: false` and `memberCountFill: false`. Written
+   "Coordinate index job"), then `member_counts: false` and `member_count_fill: false`. Written
    revisions stay; a set already queued stays pending until it is read.
-4. Fill-off PR: `memberCountFill: false` once a run logs `member_count_fill_sets_requeued=0` and
-   none are pending. `member_counts` stays on, so new uploads get their count.
+4. Fill-off PR: `member_count_fill: false` once a run logs `member_count_fill_sets_requeued=0` and
+   none are pending. `member_counts` stays on, so new uploads get their count. Do it soon after:
+   from then on, until it deploys, each run walks every set again (pages of `fill_batch_size`,
+   each followed by an equal pause) and queues none.
 5. Done check: the counts above show no active Ensemble without `member_count` whose set has one.
    The rest, by reason (a failed set with its error; a read without a count with the set warning
    that explains it):
@@ -1049,6 +1120,108 @@ daytime, with watch-deploy:
 
 A rollback goes forward: published revisions cannot be made active again. Switching off stops new
 writes; a wrong count is corrected by a curator's revision.
+### Residue rows
+
+Each read of a file in our bucket can also store the file's residue rows (`ReadCoordinateIndex`,
+`ResidueRows`; schema v0.4.0, "Residue rows"): per residue a whole-residue row, and for a split
+residue one row per alternate location letter on its heavy atoms, with `b_iso`, `occupancy` and,
+on whole-residue rows, `conformer_count` and `rmsf`. They are what `GET` of a model revision returns as
+`residue_data` when the revision has no rows of its own, with `residue_data_sources` saying how
+each field was obtained.
+
+- One set per file in `residue_value_sets` (producer `coordinate_read`), its rows in one compact
+  `bytea` (`backend/internal/residuevalues`), with a run in `runs` naming the reader, its rule
+  version (`cif.ResidueRowsVersion`), its rules per field and each field's `definitions` per row
+  kind. A later read of the file rewrites both, except that a read writing a member report, or a
+  read after one, gets a new run: a run's file links cannot change.
+- Files in our bucket (uploads) get every row. The checksum job's copies of archive files get rows
+  only with `coordinate_index.residue_rows_archive_copies` (#236): their models have RCSB's rows,
+  so the set holds whole-residue rows with `conformer_count` and no other value, and its run
+  records no `members`, `pooling` or member report. A copy with several model frames stores an
+  empty set.
+- Residues are numbered as for the conformer counts (label numbering, or author numbering mapped
+  through the entry's deposited mmCIF). A residue no mapping numbers gets no row; the set counts
+  them (`unnumbered_residues`) and the read's warnings say so. A set with no rows is still stored,
+  so the fill does not queue the file again.
+- `b_iso` is the occupancy-weighted mean B over heavy atoms; `occupancy` is their mean occupancy, on the
+  whole-residue row of a residue without alternate locations and on the conformer rows of a split one.
+- A file with several model frames (an ensemble) gets one whole-residue row per residue of its first
+  member, pooled over every member, no conformer rows, no `occupancy` and no `conformer_count`; the
+  run records `members` (the file's member count, the number `member_count` stores) and `pooling`.
+  The API also leaves out conformer rows, `occupancy` and `conformer_count` for a model typed
+  Ensemble or with `member_count`, and `conformer_count` wherever the file's last read stored no
+  conformer counts (`coordinate_index_sets.conformers` is not `counted`), as the residue search
+  does.
+- `conformer_count` in a response is always the file's: rows a revision holds itself (RCSB's or a
+  person's) get it from the file's set, matched on label chain, number and type, and on author
+  numbering where both state it. A count stored on those rows is not returned. The set must come
+  from the read whose counts the search has (its `read_at` equals `coordinate_index_sets.read_at`),
+  else the response has none: a file read again while residue rows were off keeps rows from the
+  earlier read.
+- A file with two or more ensemble members (model frames, or the altloc letters on every polymer
+  residue) gets `rmsf` on its whole-residue rows (`docs/cif-extraction.md`, "Residue RMSF"), the
+  rule and the members in the run's `fields.rmsf`. The API returns it only for an Ensemble (typed
+  Ensemble or with `member_count`) of an entry whose method is X-ray crystallography. A file whose
+  first member has more than 400,000 heavy atoms gets none, with a warning.
+- Member reports (`coordinate_index.residue_member_reports`, needs `residue_rows`): each read of a
+  file with several model frames also writes each member's `OWAB` and `average_occupancy` per
+  residue, computed as wwPDB's validation report computes them, as a gzip CSV (`docs/cif-extraction.md`, "Member report") at
+  `<entry>/models/<model>/artifacts/<id>/residue-member-report.csv.gz`, an L3 artifact linked to
+  the run as output, with the model file as input. The upload comes first: if it fails the file is
+  read again later; if the save then fails, the uploaded object stays unreferenced. A file whose
+  model is not found gets no report, with a warning; past 2,000,000 residue and frame pairs the
+  report is left out, with a warning. Size: about 6 bytes per row gzipped (a 20-member,
+  150-residue file is about 18 KB); one artifact row and two run links per report. Runs and
+  their reports are kept: each later read of the file (a rule version bump, a manual re-read)
+  adds one more run, report artifact and object, so plan re-reads of ensembles with that in mind.
+- `uniprot_position` is not stored: the API joins it from the entry's oldest active Deposited
+  model's rows by author numbering when the revision is returned.
+
+They are on for dev only, since its switch-on PR (S12): `coordinate_index.residue_rows`,
+`residue_rows_fill` and `residue_rows_archive_copies` are `true` in `backend/config/dev.yml`, and
+so is `residue_data.sources_enabled` for the API; `residue_member_reports` stays `false`. All five
+are `false` in `backend/config/production.yml` and `local.yml`. All five are in
+`backend/config/<env>.yml`, so each environment is switched on and off by its own PR (the Helm
+values are the same for dev and prod). Off, a read stores no rows and keeps any an earlier read
+stored; the API returns a revision's own rows only, without `residue_data_sources`. The job
+refuses to start with the fill, member reports or archive copies on and the rows off, and with the
+rows on and `residue_counts` off: a row's `conformer_count` must come from the read that stored
+the search's counts. Member reports are their own switch-on PR, after the rows' fill and a way to
+download them through the API.
+
+Rollout, dev first, each step its own PR. Dev took steps 2 and 4 in one PR (S12), with archive
+copies, as it has few files; production keeps the steps apart. To roll dev back:
+`residue_data.sources_enabled: false` stops the API returning the stored rows; `residue_rows`,
+`residue_rows_fill` and `residue_rows_archive_copies` all `false` stop the writes (suspend the
+CronJob to stop at once). Stored sets, runs and rows stay; a later switch-on keeps them, and the
+fill reads again only files whose rows are missing or out of date.
+
+1. Before the fill: check RDS free storage. The rows of the ~152,000 Multiconformer and Ensemble
+   files on prod are estimated at about 1 GB, and their runs at about 40 MB; stop the fill if free
+   storage falls under 5 GB or the EBS balances under half.
+2. Switch-on PR: `residue_rows: true` and `residue_rows_fill: true` in
+   `backend/config/<env>.yml`. Each run sends done sets of files in our bucket (found there by
+   the checksum job, `own_storage`, or not checked yet with the URI in the artifact's own folder,
+   `.../artifacts/<id>/...`) whose rows are missing, from another rule version, or older than the
+   file's last read (kept while residue rows were off) back to pending as fill rows, pages of
+   `fill_batch_size`, and logs `residue_rows_fill_sets_requeued`. It waits while fill rows are pending. Not in the same window
+   as another fill. To stop at once, suspend the CronJob (as in "Coordinate index job").
+   For conformer counts on Deposited models, `residue_rows_archive_copies: true` in the same PR or
+   a later one (with `residue_rows_fill` on again): the fill then also sends done sets of archive
+   copies (`copy_status = 'copied'`) whose last read counted conformers (`conformers = 'counted'`;
+   not ensembles) back to pending. Their sets hold conformer counts only; check free storage again
+   first.
+3. Fill-off PR: `residue_rows_fill: false` once a run logs `residue_rows_fill_sets_requeued=0`
+   and none are pending. `residue_rows` stays on, so new uploads get their rows:
+
+   ```sql
+   select rules_version, count(*), sum(residues), sum(conformer_rows), sum(unnumbered_residues)
+   from residue_value_sets group by 1 order by 1;
+   ```
+
+4. API PR: `residue_data.sources_enabled: true`. Model responses then carry the stored rows and
+   `residue_data_sources`; the website already draws whole-residue rows only, and its B-factor
+   track and residue panel draw a stored `computed` `weighted_mean` B before the one they compute.
 
 ### Failures and reading again
 

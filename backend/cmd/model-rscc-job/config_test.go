@@ -89,36 +89,63 @@ func Test_should_pin_the_cctbx_version_the_image_installs_when_the_config_is_rea
 	assert.Equal(t, pinnedCCTBXVersion, string(pin[1]))
 }
 
-func Test_should_keep_dev_and_production_in_dry_runs_when_the_job_is_switched_on_before_its_rollout(t *testing.T) {
-	for _, env := range []string{"dev", "production"} {
-		t.Run(env, func(t *testing.T) {
+func Test_should_let_dev_write_and_keep_production_in_dry_runs_until_its_own_rollout(t *testing.T) {
+	for _, tc := range []struct {
+		env    string
+		dryRun bool
+	}{
+		{env: "dev", dryRun: false},
+		{env: "production", dryRun: true},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
 			// given
 			t.Chdir(filepath.Join("..", ".."))
 
 			// when
-			cfg, err := readConfig(env)
+			cfg, err := readConfig(tc.env)
 
 			// then
 			require.NoError(t, err)
-			assert.True(t, cfg.ModelRSCC.DryRun)
+			assert.Equal(t, tc.dryRun, cfg.ModelRSCC.DryRun)
+		})
+	}
+}
+
+func Test_should_switch_molprobity_on_for_dev_and_keep_it_off_for_production_until_its_own_rollout(t *testing.T) {
+	for _, tc := range []struct {
+		env     string
+		enabled bool
+	}{
+		{env: "dev", enabled: true},
+		{env: "production", enabled: false},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			// given
+			t.Chdir(filepath.Join("..", ".."))
+
+			// when
+			cfg, err := readConfig(tc.env)
+
+			// then
+			require.NoError(t, err)
+			assert.Equal(t, tc.enabled, cfg.MolProbity.Enabled)
 		})
 	}
 }
 
 func Test_should_leave_molprobity_off_when_no_config_or_environment_switches_it_on(t *testing.T) {
-	for _, env := range []string{"dev", "production"} {
-		t.Run(env, func(t *testing.T) {
-			// given
-			t.Chdir(filepath.Join("..", ".."))
+	// given
+	writeTestConfig(t, `
+db:
+  host: localhost
+`)
 
-			// when
-			cfg, err := readConfig(env)
+	// when
+	cfg, err := readConfig("test")
 
-			// then
-			require.NoError(t, err)
-			assert.False(t, cfg.MolProbity.Enabled)
-		})
-	}
+	// then
+	require.NoError(t, err)
+	assert.False(t, cfg.MolProbity.Enabled)
 }
 
 func Test_should_switch_molprobity_on_when_the_environment_says_so(t *testing.T) {

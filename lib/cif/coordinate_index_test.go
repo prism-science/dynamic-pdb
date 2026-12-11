@@ -17,6 +17,14 @@ func readIndex(t *testing.T, text string, format StructureFormat) CoordinateInde
 	return index
 }
 
+// readIndexWithMemberReport is readIndex for a read that writes a member report.
+func readIndexWithMemberReport(t *testing.T, text string, format StructureFormat) CoordinateIndex {
+	t.Helper()
+	index, err := ReadCoordinateIndex(context.Background(), strings.NewReader(text), format, WithMemberReport())
+	require.NoError(t, err)
+	return index
+}
+
 // chainSummaries writes each chain as "chain entity length/source residues protein", in order.
 func chainSummaries(index CoordinateIndex) []string {
 	summaries := make([]string, 0, len(index.Chains))

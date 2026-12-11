@@ -415,7 +415,7 @@ export const MODEL_SEARCH_FILTERS: readonly ModelSearchFilter[] = [
     parameter: "author",
     group: "model",
     label: "Author",
-    help: "The whole name as the model lists it, ignoring case. Models that list no authors never match.",
+    help: "The whole name as the model lists it, ignoring case. Models that list no authors never match: today only Deposited models list authors, so this finds Deposited models only.",
     placeholder: "Fraser, J.S.",
   },
   {

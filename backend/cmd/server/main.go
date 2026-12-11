@@ -118,8 +118,10 @@ func run() int {
 		sifts.NewClient(),
 	)).WithEntryDeletion(cfg.Entries.DeleteEnabled).WithSelfApproval(cfg.Revisions.SelfApprovalEnabled).
 		WithUploadExtraction(cfg.ArtifactExtraction.UploadsEnabled).
-		WithRelatedDatasetRelation(cfg.Entries.RelatedDatasetRelationEnabled)
+		WithRelatedDatasetRelation(cfg.Entries.RelatedDatasetRelationEnabled).
+		WithResidueDataSources(cfg.ResidueData.SourcesEnabled)
 	slog.Info("entry deletion configured", "enabled", cfg.Entries.DeleteEnabled)
+	slog.Info("residue data sources configured", "enabled", cfg.ResidueData.SourcesEnabled)
 	slog.Info("related dataset relation configured", "enabled", cfg.Entries.RelatedDatasetRelationEnabled)
 	slog.Info("upload extraction configured", "enabled", cfg.ArtifactExtraction.UploadsEnabled)
 	slog.Info("self-approval configured", "enabled", cfg.Revisions.SelfApprovalEnabled)

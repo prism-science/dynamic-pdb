@@ -112,6 +112,8 @@ export default function SequencePanel({
               sequence: active.sequence,
               structure: active.structure,
               residueData: active.residueData,
+              bFactorFromStoredRows: active.bFactorFromStoredRows,
+              residueDataSources: active.residueDataSources,
               agreement: active.agreement,
             },
             selection.start,
