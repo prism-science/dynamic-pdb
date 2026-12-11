@@ -116,21 +116,26 @@ coordinate_index:
   # "Member counts".
   member_counts: true
   member_count_fill: false
-  # Residue rows are off: on, each read of a file in our bucket also stores its residue rows
+  # Residue rows are on (S13): each read of a file in our bucket also stores its residue rows
   # (residue_value_sets), and residue_rows_fill sends the files read before (rows missing or from an
-  # older reader) back to pending, so they are read again with rows. The API returns them only with
-  # residue_data.sources_enabled. Each environment is switched on by its own PR. See
-  # deploy/README.md, "Residue rows".
-  residue_rows: false
-  residue_rows_fill: false
-  # Member reports are off: on (with residue_rows), each read of a file with several model frames
+  # older reader) back to pending, so they are read again with rows: about 222,000 files, 16 to 20
+  # hours. The API returns them only with residue_data.sources_enabled, still off here (its own PR,
+  # after the fill). To stop the writes: suspend the CronJob at once, then residue_rows false
+  # together with residue_rows_fill and residue_rows_archive_copies (the job refuses them without
+  # the rows). Stored rows stay. See deploy/README.md, "Residue rows".
+  residue_rows: true
+  # Off again in its own PR once a run logs residue_rows_fill_sets_requeued=0 and none are pending:
+  # left on with nothing to queue, each run pages through every set for nothing.
+  residue_rows_fill: true
+  # Member reports stay off: on (with residue_rows), each read of a file with several model frames
   # also writes its per-member report, a gzip CSV next to its model's files, recorded as a file of
-  # the rows' run. See deploy/README.md, "Residue rows".
+  # the rows' run. Their own switch-on PR comes after the rows' fill and a way to download them
+  # through the API. See deploy/README.md, "Residue rows".
   residue_member_reports: false
-  # Archive copies (#236) are off: on, with residue_rows, each read of an archive copy (a Deposited
+  # Archive copies (#236) are on, with residue_rows: each read of an archive copy (a Deposited
   # model's file, the checksum job's copy) also stores its conformer counts, and residue_rows_fill
   # reads those files again too. See deploy/README.md, "Residue rows".
-  residue_rows_archive_copies: false
+  residue_rows_archive_copies: true
 model_search:
   # Search filters, the capped total and the entry and review warnings on GET /v1/models (S1) are
   # on. Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_FILTERS_ENABLED=false. count_cap and
