@@ -370,6 +370,116 @@ accession, nonstandard residue, no entity) are never guessed: they are listed as
 `unmapped` and the entity is flagged **needs review**, as is an entity whose
 mutation text has no matching rows.
 
+## Residue rows
+
+`cif.ReadCoordinateIndex` also keeps what `CoordinateIndex.ResidueRows` needs: the
+coordinate-index job stores the rows for files in our bucket, and only the
+`conformer_count` of whole-residue rows for archive copies with
+`residue_rows_archive_copies` (`deploy/README.md`, "Residue rows"), and the API
+returns them as a model revision's `residue_data`
+(schema v0.4.0, "Residue rows"). The residues are the ones the conformer counts
+count, with the same keys, mapping and merges, so a residue's `conformer_count` is
+the one the residue filter counts.
+
+| Rule | |
+| --- | --- |
+| Rows | Per residue of the first model, a whole-residue row (no `label_alt_id`), then, for a split residue, one conformer row per alternate location letter on its heavy atoms, in letter order. Letters only on hydrogens get no row. |
+| Heavy atoms | Element not H or D; by atom name (starting with H or D) when the file gives no element. Hydrogens never add to a row's value (they do to the member report's, below). |
+| `b_iso` | Occupancy-weighted mean `B_iso_or_equiv` (PDB columns 61–66), Σ(occupancy × B) / Σ occupancy, over the row's heavy atoms (definition `weighted_mean`): every conformer, and with several model frames every member, for the whole-residue row; the atoms with the row's letter in the first model for a conformer row. None when those atoms' occupancies sum to 0. |
+| `occupancy` | Mean occupancy over the row's heavy atoms (definition `average_occupancy`): on the whole-residue row of a residue without letters, over all its heavy atoms; on a conformer row, over the atoms with the row's letter in the first model. A split residue's whole-residue row has none (its occupancy is on its conformer rows), and so has every row of a file with several model frames. |
+| Atom values | An atom whose occupancy is missing or below 0 adds nothing to `b_iso`; an atom with an occupancy but no B adds to the occupancy mean only. |
+| `conformer_count` | Whole-residue row only: the residue's conformer count (see `altloc_fraction`). None for a file with several model frames. |
+| `rmsf` | Whole-residue row only, for a file with two or more ensemble members: see "Residue RMSF" below. |
+| Several model frames | One whole-residue row per residue of the first frame, pooled over every member by the weighted rule (with equal member occupancies, the equal-weight mean); no conformer rows and no `occupancy`. A residue only later frames have gets no row. The run's parameters add `members` and `pooling` ("pooled over N members, no member weights; occupancy-weighted over their atoms"; rmsf keeps "pooled over N members, equal weights" in its own rule), N being the file's member count (`CoordinateIndex.Members`, the model's `member_count`) from the same read. |
+| Numbering | Label chain and label residue number, as the file writes them or as the entry's deposited mmCIF maps author numbering (`CoordinateIndex.Mapped`). A residue without an integer label number gets no row; `Unnumbered` counts them, with a warning. |
+| Missing values | A value no heavy atom of the row states (`?`, `.`, not a number, infinite, or past float32's range) is left out of that row, not written as 0. |
+
+Conformer rows are provisional, a Dynamic PDB extension: wwPDB's per-letter
+values repeat the residue's, so there is no per-conformer reference
+(`wholeResidueValues`, `conformerRowValues`). The run's parameters say so per field
+(`ResidueRowMethods`), with each field's `definitions` by row kind
+(`whole_residue`, `conformer`), which the API returns on the field's source. The
+parameters also say how the file was numbered: `file_residue_key` is the key of
+the file as a whole (`label`, `mapped`, `mixed` or `author`), while each row
+carries its own (`label` or `mapped`); `residue_mapping` is how the mapping went
+and `residue_mapping_file` the deposited mmCIF it used.
+
+### Member report
+
+For a file with several model frames, `ResidueRows.MemberRows` gives each
+member's values per residue, in frame order and then row order: one row per
+member and residue, or one per letter for a residue split in that member. The
+coordinate-index job writes them, when `residue_member_reports` is on, as a gzip
+CSV next to the model's files (`deploy/README.md`, "Residue rows"):
+
+| Column | |
+| --- | --- |
+| `PDB_model_num` | The member's model number: mmCIF `pdbx_PDB_model_num`, or the PDB `MODEL` serial (columns 11–14); frame order counted from 1 when the file gives none. |
+| `label_asym_id`, `label_seq_id`, `label_comp_id`, `label_alt_id` | The row's keys, as wwPDB keys its validation rows; `label_alt_id` empty for an unsplit residue. |
+| `OWAB` | wwPDB's OWAB, Σ(occupancy × B) / the number of atoms, over every atom of the residue in that member, hydrogens and deuteriums included, that states both an occupancy of 0 or more and a B; every letter and the shared atoms pooled, the same on each letter's row (`memberRowValues`). |
+| `average_occupancy` | wwPDB's average occupancy: the mean occupancy over the same atoms but hydrogens (deuteriums kept) that state one of 0 or more (an atom without a B still counts here). |
+
+The two columns are named and computed as wwPDB's validation report names and
+computes them (`_pdbx_vrpt_model_instance_geometry`): on three archive entries
+with hydrogens or deuteriums, these atom sets reproduce its values on every
+residue, and the heavy-atom set does not. A member gives a residue rows only when
+it has a heavy atom of it.
+
+Limits and memory: the rows share the conformer counts' caps. A file with more
+than 1,000,000 polymer residues in its first model is refused
+(`ErrCoordinateIndexLimit`), so it gets no rows; a residue keeps at most 16
+letters, and atoms of further letters still count in its whole-residue row. Per
+residue the read keeps the sums of its whole-residue row and of each letter, a few
+dozen bytes each, never the atoms. Only when the read writes a member report
+(`WithMemberReport`, which the job passes only with
+`coordinate_index.residue_member_reports` on), each residue of a file with several
+model frames also keeps one sum per member (about 120 bytes), up to
+`maxResidueMembers` (2,000,000 residue and frame pairs, about 240 MB); past that
+the report is left out with a warning, and the whole-residue rows are still
+written. Without it the rows are the same and no per-member sums are kept.
+
+### Residue RMSF
+
+`rmsf` is a residue's positional spread across the members of an ensemble, in Å
+(`lib/cif/rmsf.go`, rule version `ResidueRMSFVersion`). It follows the rule of the
+website's `structure-tracks.ts` and of hetstar's live "Ensemble RMSF"; where the three
+can differ on the same file is listed below.
+
+| Rule | |
+| --- | --- |
+| Members | The file's members as `member_count` counts them (`fileMembers`): its model frames when it has several, else the alternate location letters every polymer residue carries. A file with fewer than two members gets no `rmsf`. |
+| Atoms | Heavy atoms of the first member's polymer residues: the residues the rows describe. An atom without three numeric coordinates is left out. |
+| Same atom | An atom of another member is the same atom when its residue, name and alternate location letter match. With letters as members, member k is the atoms with letter k plus every atom with no member letter. A shared atom has one position in every member, so it adds 0, and it stands in for a member whose letter lacks an atom of that name. A row repeated within a member counts once (the first). |
+| Per atom | Root-mean-square deviation from the atom's mean position, over the members holding it (at least two): the population form, no superposition, no weights. |
+| Residue | Unweighted mean over its atoms. None when no atom is held by two members. A residue read in two parts (rows with and without `label_seq_id`) is one residue, as `member_count` joins them, when exactly one label-numbered residue gives the same author numbering and type: its atoms are matched across both parts before the spread is taken (an atom both parts hold counts once: the copy first in the file, followed through the later frames), and every row that reads either part gets the residue's value. A residue the mapping merges from two parts pools the atoms of both. |
+| Limit | At most 400,000 heavy atoms in the first member (`maxRMSFAtoms`, about 40 MB). A larger file's rows carry no `rmsf`, with a warning; never a partial one. |
+
+The read computes `rmsf` for every file with two or more members, whatever the
+model's type, and records the rule with its members in the run's parameters
+(`fields.rmsf`, `ResidueRMSFMethod`). The API returns it only for an Ensemble
+(`model_type` Ensemble, or a `member_count`, as for the rest of an Ensemble's rows) of
+an entry whose method, as its active revision states it, is X-ray
+crystallography (an edit pending, under review or rejected never decides): the rule
+superposes nothing, which holds for ensemble refinement against crystal data, where
+every member is in the crystal's frame. A Multiconformer model's conformers never
+give an `rmsf`, even when every residue carries the same letters.
+
+Checked against an independent script (`lib/cif/testdata/rmsf/rmsf_reference.py`,
+standard library only, golden values in `rmsf-golden.json`) and the website's own
+computation (`website/test/rmsf-parity.test.cjs`). Where the website's value can
+differ:
+- a polymer residue written as HETATM inside a chain (such as MSE): the read counts
+  it, the website skips HETATM rows;
+- insertion codes: the website groups a chain's residues by residue number only,
+  so 52 and 52A share one position, where its own value pools both; the stored
+  value shown there is the first row's that has one (52's, else 52A's);
+- two residue types at one position: the read keeps two residues, the website one;
+- numbering: the read numbers residues as the rows do (label, or mapped through the
+  deposited mmCIF); the website by author number;
+- an ensemble written as alternate location letters: the sequence panel reads the
+  file as one model and shows no RMSF of its own; the frames the viewer builds from
+  the letters give the stored values.
+
 ## Reference lists
 
 Five versioned files in `lib/cif`, each with `version`, `approved` and

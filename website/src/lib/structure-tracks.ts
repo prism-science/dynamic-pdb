@@ -50,7 +50,8 @@ export type StructureResidues = {
   /** What each residue is called, for lining this chain up against the
    *  sequence the entry records. */
   names: Map<number, string>;
-  /** Mean B-factor per residue, over the atoms that carry one. */
+  /** Occupancy-weighted mean B-factor per residue, over its heavy atoms that
+   *  carry a B-factor and an occupancy, in every conformer and member. */
   bFactor: Map<number, number>;
   /** Number of distinct alternate-conformer letters, or one when unsplit. */
   conformerCount: Map<number, number>;
@@ -178,7 +179,7 @@ function readStructureLoops(loops: Map<string, CifLoop>): StructureResidues[] {
     return [];
   }
 
-  const sums = new Map<string, Map<number, { total: number; count: number }>>();
+  const sums = new Map<string, Map<number, { weightedB: number; weight: number }>>();
   const conformers = new Map<string, Map<number, Map<string, ConformerOccupancy>>>();
   const firstMemberResidues = new Map<string, Set<number>>();
   const firstMemberAtoms = new Map<string, Map<number, Set<string>>>();
@@ -339,13 +340,18 @@ function readStructureLoops(loops: Map<string, CifLoop>): StructureResidues[] {
       }
     }
 
-    if (bAt !== -1) {
+    // B as the stored residue rows define it (lib/cif valueSums): the
+    // occupancy-weighted mean, sum(occupancy x B) / sum(occupancy), over the
+    // residue's heavy atoms in every conformer and every ensemble member. An
+    // atom without an occupancy of 0 or more weighs nothing.
+    if (bAt !== -1 && occupancyAt !== -1 && isHeavyAtom) {
       const b = cifNumber(row[bAt]);
-      if (b !== null) {
+      const occupancy = cifNumber(row[occupancyAt]);
+      if (b !== null && occupancy !== null && occupancy >= 0) {
         const perEntity = sums.get(key) ?? new Map();
-        const cell = perEntity.get(seq) ?? { total: 0, count: 0 };
-        cell.total += b;
-        cell.count += 1;
+        const cell = perEntity.get(seq) ?? { weightedB: 0, weight: 0 };
+        cell.weightedB += occupancy * b;
+        cell.weight += occupancy;
         perEntity.set(seq, cell);
         sums.set(key, perEntity);
       }
@@ -358,7 +364,9 @@ function readStructureLoops(loops: Map<string, CifLoop>): StructureResidues[] {
       continue;
     }
     for (const [seq, cell] of perResidue) {
-      entity.bFactor.set(seq, cell.total / cell.count);
+      if (cell.weight > 0) {
+        entity.bFactor.set(seq, cell.weightedB / cell.weight);
+      }
     }
   }
 
@@ -870,7 +878,7 @@ function addSpans(
  * arbitrary.
  */
 export function sequenceShift(
-  residues: StructureResidues,
+  residues: Pick<StructureResidues, "names">,
   sequence: string | null,
 ): number {
   if (!sequence || residues.names.size === 0) {

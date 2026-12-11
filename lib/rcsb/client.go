@@ -428,6 +428,21 @@ func retryGet(ctx context.Context, getOnce func() ([]byte, error)) ([]byte, erro
 }
 
 func (c *RemoteClient) getOnce(ctx context.Context, url string) ([]byte, error) {
+	body, err := c.openOnce(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	contents, err := io.ReadAll(body)
+	closeErr := body.Close()
+	if err := errors.Join(err, closeErr); err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	return contents, nil
+}
+
+// openOnce sends one GET and returns the body of a 200 answer, which the caller closes. Any other
+// answer is an error: ErrNotFound for 404, a statusError otherwise.
+func (c *RemoteClient) openOnce(ctx context.Context, url string) (io.ReadCloser, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -449,12 +464,7 @@ func (c *RemoteClient) getOnce(ctx context.Context, url string) ([]byte, error) 
 		}
 		return nil, statusError{status: response.StatusCode}
 	}
-	contents, err := io.ReadAll(response.Body)
-	closeErr := response.Body.Close()
-	if err := errors.Join(err, closeErr); err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	return contents, nil
+	return response.Body, nil
 }
 
 func shouldRetryGet(ctx context.Context, err error, attempt int) bool {

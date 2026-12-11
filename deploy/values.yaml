@@ -185,13 +185,14 @@ modelCompoundsJob:
 
 # Computes the whole-model RSCC (CC_mask) of every X-ray model with its entry's deposited
 # structure factors, with the pinned cctbx (backend/mmtbx), and stores each value in a new
-# revision of the model with the run that computed it. Off: dev and production switch it on in
-# their own PRs, and backend/config/<env>.yml keeps a switched-on job in dry runs (counts only)
-# until model_rscc.dry_run is false there. With molprobity.enabled there, the same pods also
-# compute MolProbity scores and clashscores, within these limits. See the README, "Model RSCC
-# job" and "MolProbity calculator".
+# revision of the model with the run that computed it. On in dev and production. Dev writes
+# values; production runs dry: each run logs how many models it would score and writes nothing
+# until model_rscc.dry_run is false in backend/config/production.yml, in its own PR. With
+# molprobity.enabled in backend/config/<env>.yml (on for dev, off for production until its own
+# PR), the same pods also compute MolProbity scores and clashscores, within these limits. See the
+# README, "Model RSCC job" and "MolProbity calculator". To stop: false here.
 modelRsccJob:
-  enabled: false
+  enabled: true
   schedule: "0 * * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
@@ -274,12 +275,6 @@ coordinateIndexJob:
   # its fill of every set (222,236 on prod, 8 on dev) is done. Left on with nothing to queue, each
   # run would page through every set for nothing.
   residueFill: false
-  # Sends every done file read before the reader that counts ensemble members (1.2.0), whose file
-  # is the primary file of an active Ensemble revision without member_count, back to pending as a
-  # fill row, so it is read again with its member count (#237). Waits while fill rows are pending.
-  # Off again once a run logs member_count_fill_sets_requeued=0 and none are pending. See the
-  # README, "Member counts".
-  memberCountFill: false
   # The largest statement stores the chains of one file (2,000 per insert).
   statementTimeout: 30s
   # The largest file (538 MB, 100 members) streamed with a 40 MB peak in the S3 spike; the limit

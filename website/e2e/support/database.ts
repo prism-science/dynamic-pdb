@@ -213,3 +213,84 @@ export function markEntryObsolete(entryId: string, obsoletedOn: string, successo
     where entry_id = '${entryId}' and state = 'active';
   `);
 }
+
+/** A polymer entity and its stored sequence, as a test gives an entry one. */
+export type TestPolymerEntity = {
+  entityId: string;
+  /** The entity's one chain, named in the sequence's FASTA header. */
+  chain: string;
+  /** One-letter residue codes. */
+  sequence: string;
+  description: string;
+};
+
+/** An entry or model id as the API gives it (dpdb_…), safe to put in SQL. */
+const PUBLIC_ID = /^[a-z0-9_]{1,64}$/;
+const ENTITY_ID = /^[0-9]{1,4}$/;
+const CHAIN_ID = /^[A-Za-z0-9]{1,4}$/;
+const ONE_LETTER_SEQUENCE = /^[A-Z]{1,5000}$/;
+
+/**
+ * Gives an entry's active revision a polymer entity with its stored sequence,
+ * as the protein sequence step leaves them after reading a depositor's FASTA:
+ * the entry page's sequence board draws a chain only for an entity with a
+ * sequence. The FASTA artifact is a record only: a published revision takes no
+ * new file links, so it is not linked to the revision. Call this after the last
+ * approval on the entry, since an approval keeps only the sequences read from
+ * the entry's linked FASTA files and would drop this one.
+ */
+export function giveEntryPolymerEntity(entryId: string, entity: TestPolymerEntity): void {
+  if (
+    !PUBLIC_ID.test(entryId) ||
+    !ENTITY_ID.test(entity.entityId) ||
+    !CHAIN_ID.test(entity.chain) ||
+    !ONE_LETTER_SEQUENCE.test(entity.sequence)
+  ) {
+    throw new Error(`not a polymer entity this helper gives: ${entryId} ${JSON.stringify(entity)}`);
+  }
+  const header = `>TEST_${entity.entityId}|Chain ${entity.chain}|${entity.description}|synthetic construct`;
+  const metadata = JSON.stringify({ label_entity_id: entity.entityId, description: entity.description });
+  runSql(`
+    begin;
+    with revision as (
+      select id, created_by from entry_revisions where entry_id = '${entryId}' and state = 'active'
+    ), artifact as (
+      insert into artifacts (id, name, level, format, created_by)
+      select '${randomUUID()}', 'sequence.fasta', 'entry', 'fasta', created_by from revision
+      returning id
+    ), sequence as (
+      insert into protein_sequences (id, entry_revision_id, source_artifact_id, record_index, header, sequence)
+      select '${randomUUID()}', revision.id, artifact.id, 0, ${sqlText(header)}, '${entity.sequence}'
+      from revision, artifact
+      returning id
+    ), polymer_entity as (
+      insert into polymer_entities (id, protein_sequence_id, metadata)
+      select '${randomUUID()}', sequence.id, ${sqlText(metadata)}::jsonb from sequence
+      returning id
+    )
+    insert into entry_revision_polymer_entities (entry_revision_id, polymer_entity_id)
+    select revision.id, polymer_entity.id from revision, polymer_entity;
+    commit;
+  `);
+}
+
+/**
+ * Sets the residue rows a model's active revision holds itself, as the archive
+ * sync or a depositor writes them: the model detail returns them as
+ * residue_data.
+ */
+export function setModelResidueData(modelId: string, rows: readonly Record<string, string | number>[]): void {
+  if (!PUBLIC_ID.test(modelId)) {
+    throw new Error(`not a model id: ${modelId}`);
+  }
+  runSql(`
+    update model_revisions
+    set metadata = metadata || jsonb_build_object('residue_data', ${sqlText(JSON.stringify(rows))}::jsonb)
+    where model_id = '${modelId}' and state = 'active';
+  `);
+}
+
+/** A SQL string literal of text a test wrote. */
+function sqlText(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}
