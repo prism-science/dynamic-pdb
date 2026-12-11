@@ -1023,18 +1023,20 @@ func Test_should_turn_residue_data_sources_on_only_when_the_config_or_env_var_se
 	assert.True(t, withEnv.ResidueData.SourcesEnabled)
 }
 
-func Test_should_leave_residue_data_sources_off_when_reading_each_environment_config(t *testing.T) {
+func Test_should_turn_residue_data_sources_on_in_dev_only_when_reading_each_environment_config(t *testing.T) {
 	// given
 	t.Chdir(filepath.Join("..", ".."))
 	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
 	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
+	expected := map[string]bool{"local": false, "dev": true, "production": false}
 
-	for _, name := range []string{"local", "dev", "production"} {
+	for name, enabled := range expected {
 		// when
 		cfg, err := config.ReadFromFile(name)
 
-		// then: merged dark until the switch-on PR.
+		// then: on for dev since its switch-on PR (S12), with the residue-rows fill; production with
+		// its own PR.
 		require.NoError(t, err, name)
-		assert.False(t, cfg.ResidueData.SourcesEnabled, name)
+		assert.Equal(t, enabled, cfg.ResidueData.SourcesEnabled, name)
 	}
 }
