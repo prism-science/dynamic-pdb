@@ -153,6 +153,53 @@ archiveRederiveJob:
   maxEntriesPerRun: 1000
 ```
 
+## Archive annotations job
+
+The archive annotations job gives archive entries the annotations the entry sync writes only when
+it applies a new archive version, so entries synced before those fields existed have none. From
+the RCSB data API it reads, for each active archive revision whose metadata has no
+`archive_annotations`: the entry (release date, classification, molecular weight, polymer
+composition), its first assembly (oligomeric state) and each of its polymer entities (expression
+hosts, taxonomy lineage, Pfam domains, enzyme classes). Each entry gets them as a new active
+revision, written as the entry sync writes one: a copy of the revision before with the annotations
+added, made by the system user, with a change summary that starts with `archive annotations from
+RCSB` and names the values added. Annotated polymer entities are new rows of the new revision; the
+revision before keeps its own. The entry's `updated_at` moves and its search index rows are
+written again. It runs `/app/archive-annotations-job` from the backend image and uses only the
+backend's database secret.
+
+It keeps no log table: an entry is done when its active revision has `archive_annotations`, so a
+run goes on where the last one stopped. An entry RCSB has no record of gets a revision with empty
+annotations and is not asked for again. An entry RCSB could not be read for is left and tried
+again on the next run. An entry whose active revision was replaced or changed while RCSB was read
+gets no revision in that run and is picked up by the next. A revision activated from a draft made
+before the job ran has no annotations and is picked up by the next run. The job's revisions stay
+in the revision history; to list them:
+
+```sql
+select entry_id, id, created_at from entry_revisions
+where change_summary like 'archive annotations from RCSB%';
+```
+
+Each run takes pages of 200 revisions, reads 4 entries at a time, and writes each entry in its own
+transaction, pausing after each page as long as its writes took. An entry takes two requests plus
+one per polymer entity, so all 73,074 archive revisions take about 300,000 requests to RCSB and
+make 73,074 new entry revisions. Runs stop taking pages after 50 minutes and are stopped after 55.
+
+It is on only for a planned run. Start with a dry run, which reads RCSB, logs the counts and
+writes nothing:
+
+```yaml
+archiveAnnotationsJob:
+  enabled: true
+  dryRun: true
+  maxEntriesPerRun: 1000
+```
+
+Once every archive revision has annotations, the archive annotation filters of `GET /v1/models`
+can be switched on (`model_search.archive_annotation_filters_enabled` in the backend config), dev
+first.
+
 ## altloc_fraction recompute
 
 `/app/altloc-recompute`, from the backend image, gives the active models of one type

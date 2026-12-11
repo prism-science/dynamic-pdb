@@ -153,6 +153,11 @@ model_search:
   # switch-on is its own PR, after the EXPLAIN ANALYZE timings on production of the three filters
   # without an index (collection temperature, growth pH, refinement software) are posted (#262).
   metadata_filters_enabled: false
+  # The archive annotation filters (release_date, classification, polymer_entity_types,
+  # oligomeric_state, molecular_weight, host_organism, taxon_id, pfam, enzyme_class): off until the
+  # archive-annotations job has annotated every entry here, since they miss the entries it has
+  # not reached. Any of them gets 400 meanwhile.
+  archive_annotation_filters_enabled: false
 selections:
   # Frozen selections (/v1/selections, B1) are on. Rollback: false here, or
   # DYNAMIC_PDB_SELECTIONS_ENABLED=false (downloads off first). The limits keep their defaults.

@@ -402,6 +402,73 @@ func (s *ModelSearchSuite) Test_should_answer_400_naming_the_parameter_when_a_me
 	}
 }
 
+func (s *ModelSearchSuite) Test_should_find_models_by_the_archive_annotations_of_their_entry() {
+	// given: two entries sharing a ligand no other test uses, annotated as the archive sync does
+	token := issueEntryTokenForGitHubIDForTest(s.T(), "model-search-annotations-owner", 8814)
+	ligand := randomCompoundIDForTest()
+	modelIDs := make(map[string]string)
+	for name, annotations := range map[string]models.EntryArchiveAnnotations{
+		"hydrolase": {
+			ReleaseDate: new("2020-02-05"), Classification: new("HYDROLASE"), MolecularWeightKDa: new(33.8),
+			PolymerEntityTypes: new("Protein (only)"), OligomericState: new("Homo 2-mer"),
+		},
+		"transport": {
+			ReleaseDate: new("1984-07-17"), Classification: new("OXYGEN TRANSPORT"), MolecularWeightKDa: new(64.74),
+			PolymerEntityTypes: new("Protein (only)"), OligomericState: new("Hetero 4-mer"),
+		},
+	} {
+		entry := createAndActivateEntryForTest(s.T(), token, map[string]any{"entry": map[string]any{
+			"title": name + " entry", "ligands": []string{ligand},
+		}})
+		setArchiveAnnotationsForTest(s.T(), entry.RevisionId, annotations)
+		model := createAndActivateModelForTest(s.T(), token, entry.EntryId, map[string]any{
+			"model": map[string]any{"title": "search model", "metadata": map[string]any{"model_type": "Deposited"}},
+		})
+		modelIDs[name] = model.ModelId
+	}
+	base := "/v1/models?ligand_or_cofactor=" + ligand
+
+	// when
+	found := func(query string) []string {
+		return keysForTest(modelSearchResultsByIDForTest(walkModelSearchForTest(s.T(), base+query)))
+	}
+	byReleaseDate := found("&release_date_min=2000-01-01&release_date_max=2020-02-05")
+	byClassification := found("&classification=" + url.QueryEscape("oxygen transport"))
+	byOligomericState := found("&oligomeric_state=" + url.QueryEscape("Homo 2-mer"))
+	byWeight := found("&molecular_weight_min=50")
+	byPolymerTypes := found("&polymer_entity_types=" + url.QueryEscape("Protein (only)"))
+	byTaxon := found("&taxon_id=9606")
+
+	// then
+	s.ElementsMatch([]string{modelIDs["hydrolase"]}, byReleaseDate)
+	s.ElementsMatch([]string{modelIDs["transport"]}, byClassification)
+	s.ElementsMatch([]string{modelIDs["hydrolase"]}, byOligomericState)
+	s.ElementsMatch([]string{modelIDs["transport"]}, byWeight)
+	s.ElementsMatch([]string{modelIDs["hydrolase"], modelIDs["transport"]}, byPolymerTypes)
+	s.Empty(byTaxon)
+}
+
+func (s *ModelSearchSuite) Test_should_answer_400_naming_the_parameter_when_an_archive_annotation_filter_is_wrong() {
+	for parameter, path := range map[string]string{
+		"release_date_min":     "/v1/models?release_date_min=yesterday",
+		"release_date_max":     "/v1/models?release_date_max=2021-02-30",
+		"molecular_weight_min": "/v1/models?molecular_weight_min=90&molecular_weight_max=10",
+		"taxon_id":             "/v1/models?taxon_id=human",
+		"enzyme_class":         "/v1/models?enzyme_class=hydrolase",
+		"pfam":                 "/v1/models?pfam=",
+	} {
+		// when
+		//nolint:bodyclose // decodeJSONResponse closes the response body.
+		response := jsonRequestToServerWithToken(s.T(), modelSearchServer.URL, http.MethodGet, path, nil, "")
+		refused := decodeJSONResponse[httpapi.Error](s.T(), response, http.StatusBadRequest)
+
+		// then
+		s.Require().NotEmpty(refused.Errors, path)
+		s.Require().NotNil(refused.Errors[0].Detail, path)
+		s.Contains(*refused.Errors[0].Detail, parameter, path)
+	}
+}
+
 func keysForTest(results map[string]httpapi.ModelSearchAttributes) []string {
 	keys := make([]string, 0, len(results))
 	for key := range results {

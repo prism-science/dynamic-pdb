@@ -445,3 +445,32 @@ func writeText(t *testing.T, w http.ResponseWriter, text string) {
 	_, err := fmt.Fprint(w, text)
 	require.NoError(t, err)
 }
+
+func Test_should_get_assembly_symmetries_and_report_a_missing_assembly(t *testing.T) {
+	// given
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/v1/core/assembly/1HHO/1":
+			writeText(t, w, `{"rcsb_struct_symmetry": [
+				{"kind": "Global Symmetry", "oligomeric_state": "Hetero 4-mer", "symbol": "C2"},
+				{"kind": "Pseudo Symmetry", "oligomeric_state": "Homo 4-mer", "symbol": "D2"}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(WithBaseURLs(server.URL, server.URL, server.URL, server.URL))
+
+	// when
+	assembly, err := client.GetAssemblyDetails(context.Background(), "1hho", "1")
+	_, missingErr := client.GetAssemblyDetails(context.Background(), "1hho", "2")
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, []AssemblySymmetry{
+		{Kind: "Global Symmetry", OligomericState: "Hetero 4-mer"},
+		{Kind: "Pseudo Symmetry", OligomericState: "Homo 4-mer"},
+	}, assembly.Symmetries)
+	assert.ErrorIs(t, missingErr, ErrNotFound)
+}

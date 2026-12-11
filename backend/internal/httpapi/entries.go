@@ -1300,8 +1300,9 @@ func (s *Server) GetEntry(w http.ResponseWriter, r *http.Request, entryID string
 				DepositorPolymerEntities: depositorPolymerEntitiesFromModels(
 					revision.Metadata.DepositorPolymerEntities,
 				),
-				FieldSources:  fieldSources,
-				ArchiveStatus: archiveStatus,
+				FieldSources:       fieldSources,
+				ArchiveStatus:      archiveStatus,
+				ArchiveAnnotations: entryArchiveAnnotationsFromModel(revision.Metadata.ArchiveAnnotations),
 			},
 			Relationships: EntryRelationships{
 				CreatedBy: EntryCreatedByRelationship{
@@ -1942,7 +1943,8 @@ func entryInfoAttributesFromRevision(
 		SpaceGroup: properties.SpaceGroup, Crystallography: properties.Crystallography,
 		Ligands: properties.Ligands, Cofactors: properties.Cofactors, RelatedDatasets: properties.RelatedDatasets,
 		ArchiveStatus: archiveStatus,
-		PublishedAt:   revision.PublishedAt, CreatedAt: revision.CreatedAt, UpdatedAt: revision.UpdatedAt}, nil
+		PublishedAt:   revision.PublishedAt, CreatedAt: revision.CreatedAt, UpdatedAt: revision.UpdatedAt,
+		ArchiveAnnotations: entryArchiveAnnotationsFromModel(revision.Metadata.ArchiveAnnotations)}, nil
 }
 
 func modelAttributesFromRevision(revision domainmodels.ModelRevision, metrics []domainmodels.Metric) (ModelAttributes, error) {
@@ -2126,7 +2128,7 @@ func polymerEntitiesFromModels(entities []domainmodels.PolymerEntity) []PolymerE
 			mutations = []string{}
 		}
 
-		items = append(items, PolymerEntity{
+		item := PolymerEntity{
 			Id:              entity.ID,
 			LabelEntityId:   entity.Metadata.LabelEntityID,
 			Description:     entity.Metadata.Description,
@@ -2137,9 +2139,50 @@ func polymerEntitiesFromModels(entities []domainmodels.PolymerEntity) []PolymerE
 			MutationsStatus: mutationsStatusFromModel(entity.Metadata.MutationsStatus),
 			UniprotMappings: uniProtMappings,
 			CreatedAt:       entity.CreatedAt,
-		})
+		}
+		if len(entity.Metadata.HostOrganisms) > 0 {
+			hostOrganisms := make([]PolymerEntityOrganism, 0, len(entity.Metadata.HostOrganisms))
+			for _, organism := range entity.Metadata.HostOrganisms {
+				hostOrganisms = append(hostOrganisms, PolymerEntityOrganism{
+					ScientificName: organism.ScientificName,
+					NcbiTaxonomyId: organism.NCBITaxonomyID,
+				})
+			}
+			item.HostOrganisms = &hostOrganisms
+		}
+		if len(entity.Metadata.TaxonomyLineageIDs) > 0 {
+			item.TaxonomyLineageIds = new(slices.Clone(entity.Metadata.TaxonomyLineageIDs))
+		}
+		if len(entity.Metadata.PfamDomains) > 0 {
+			pfamDomains := make([]PolymerEntityPfamDomain, 0, len(entity.Metadata.PfamDomains))
+			for _, domain := range entity.Metadata.PfamDomains {
+				pfamDomains = append(pfamDomains, PolymerEntityPfamDomain{
+					Accession: domain.Accession,
+					Name:      optionalText(domain.Name),
+				})
+			}
+			item.PfamDomains = &pfamDomains
+		}
+		if len(entity.Metadata.EnzymeClasses) > 0 {
+			item.EnzymeClasses = new(slices.Clone(entity.Metadata.EnzymeClasses))
+		}
+		items = append(items, item)
 	}
 	return items
+}
+
+// entryArchiveAnnotationsFromModel converts an entry's archive annotations for a response.
+func entryArchiveAnnotationsFromModel(annotations *domainmodels.EntryArchiveAnnotations) *EntryArchiveAnnotations {
+	if annotations == nil {
+		return nil
+	}
+	return &EntryArchiveAnnotations{
+		ReleaseDate:        annotations.ReleaseDate,
+		Classification:     annotations.Classification,
+		MolecularWeightKda: annotations.MolecularWeightKDa,
+		PolymerEntityTypes: annotations.PolymerEntityTypes,
+		OligomericState:    annotations.OligomericState,
+	}
 }
 
 // depositorPolymerEntitiesFromModels returns the typed values as the request sent them, so an

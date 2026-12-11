@@ -89,6 +89,29 @@ type EntryMetadata struct {
 
 	// ArchiveStatus is set only by the archive sync, when the archive stops serving the entry.
 	ArchiveStatus *EntryArchiveStatus `json:"archive_status,omitempty"`
+
+	// ArchiveAnnotations is set only from the archive: by the archive sync, the archive import
+	// and the annotation fill job. Nil means the archive was never read for them; a value with
+	// no field set means it was read and gave none.
+	ArchiveAnnotations *EntryArchiveAnnotations `json:"archive_annotations,omitempty"`
+}
+
+// EntryArchiveAnnotations is what the archive records about the entry as a whole, beyond the
+// experiment. People cannot set it.
+type EntryArchiveAnnotations struct {
+	// ReleaseDate is the day the archive first released the entry, as YYYY-MM-DD.
+	ReleaseDate *string `json:"release_date,omitempty"`
+	// Classification is the entry's header classification, for example "LYASE".
+	Classification *string `json:"classification,omitempty"`
+	// MolecularWeightKDa is the mass of the deposited polymer and non-polymer entities, without
+	// solvent, in kilodaltons.
+	MolecularWeightKDa *float64 `json:"molecular_weight_kda,omitempty"`
+	// PolymerEntityTypes is the archive's summary of the polymer kinds in the entry, for example
+	// "Protein (only)" or "Protein/NA".
+	PolymerEntityTypes *string `json:"polymer_entity_types,omitempty"`
+	// OligomericState is the oligomeric state of the global symmetry of the archive's first
+	// assembly of the entry, for example "Monomer" or "Hetero 4-mer".
+	OligomericState *string `json:"oligomeric_state,omitempty"`
 }
 
 // EntryArchiveStatus records that the archive no longer serves the entry's PDB entry. It is
@@ -152,6 +175,7 @@ func (revision EntryRevision) HasSameData(other EntryRevision) bool {
 		reflect.DeepEqual(revision.Metadata.RelatedDatasets, other.Metadata.RelatedDatasets) &&
 		reflect.DeepEqual(revision.Metadata.DepositorPolymerEntities, other.Metadata.DepositorPolymerEntities) &&
 		reflect.DeepEqual(revision.Metadata.ArchiveStatus, other.Metadata.ArchiveStatus) &&
+		reflect.DeepEqual(revision.Metadata.ArchiveAnnotations, other.Metadata.ArchiveAnnotations) &&
 		reflect.DeepEqual(revision.CompoundSources, other.CompoundSources) &&
 		reflect.DeepEqual(revision.GlycanDescriptors, other.GlycanDescriptors)
 }

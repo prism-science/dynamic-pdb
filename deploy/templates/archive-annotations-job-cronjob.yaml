@@ -1,0 +1,73 @@
+{{- if .Values.archiveAnnotationsJob.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "dynamic-pdb.archiveAnnotationsJobName" . }}
+  labels:
+    {{- include "dynamic-pdb.labels" . | nindent 4 }}
+    {{- include "dynamic-pdb.archiveAnnotationsJob.selectorLabels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.archiveAnnotationsJob.schedule | quote }}
+  {{- if .Values.archiveAnnotationsJob.timeZone }}
+  timeZone: {{ .Values.archiveAnnotationsJob.timeZone | quote }}
+  {{- end }}
+  concurrencyPolicy: {{ .Values.archiveAnnotationsJob.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ .Values.archiveAnnotationsJob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.archiveAnnotationsJob.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: {{ .Values.archiveAnnotationsJob.backoffLimit }}
+      activeDeadlineSeconds: {{ .Values.archiveAnnotationsJob.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "dynamic-pdb.labels" . | nindent 12 }}
+            {{- include "dynamic-pdb.archiveAnnotationsJob.selectorLabels" . | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: archive-annotations-job
+              image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
+              imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+              command: ["/app/archive-annotations-job"]
+              env:
+                - name: DYNAMIC_PDB_ENV
+                  value: {{ .Values.backend.configProfile | quote }}
+                - name: DYNAMIC_PDB_DB_HOST
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: host
+                - name: DYNAMIC_PDB_DB_PORT
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: port
+                - name: DYNAMIC_PDB_DB_NAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: database
+                - name: DYNAMIC_PDB_DB_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: username
+                - name: DYNAMIC_PDB_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "dynamic-pdb.dbSecretName" . }}
+                      key: password
+                - name: DYNAMIC_PDB_DB_STATEMENT_TIMEOUT
+                  value: {{ .Values.archiveAnnotationsJob.statementTimeout | quote }}
+                - name: DYNAMIC_PDB_ARCHIVE_ANNOTATIONS_MAX_ENTRIES_PER_RUN
+                  value: {{ .Values.archiveAnnotationsJob.maxEntriesPerRun | quote }}
+                - name: DYNAMIC_PDB_ARCHIVE_ANNOTATIONS_PAGE_SIZE
+                  value: {{ .Values.archiveAnnotationsJob.pageSize | quote }}
+                - name: DYNAMIC_PDB_ARCHIVE_ANNOTATIONS_DOWNLOAD_CONCURRENCY
+                  value: {{ .Values.archiveAnnotationsJob.downloadConcurrency | quote }}
+                - name: DYNAMIC_PDB_ARCHIVE_ANNOTATIONS_DRY_RUN
+                  value: {{ .Values.archiveAnnotationsJob.dryRun | quote }}
+              resources:
+                {{- toYaml .Values.archiveAnnotationsJob.resources | nindent 16 }}
+{{- end }}

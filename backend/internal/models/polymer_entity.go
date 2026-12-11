@@ -27,6 +27,25 @@ type PolymerEntityMetadata struct {
 	MutationsRaw    *string                         `json:"mutations_raw,omitempty"`
 	MutationsStatus *MutationsStatus                `json:"mutations_status,omitempty"`
 	UniProtMappings []PolymerEntityUniProtReference `json:"uniprot_mappings,omitempty"`
+
+	// The four fields below are set only from the archive: by the archive sync, the archive
+	// import and the annotation fill job.
+
+	// HostOrganisms are the organisms the entity was expressed in.
+	HostOrganisms []PolymerEntityOrganism `json:"host_organisms,omitempty"`
+	// TaxonomyLineageIDs are the NCBI taxonomy IDs of the source organisms and of every taxon
+	// above them, in ascending order.
+	TaxonomyLineageIDs []int                     `json:"taxonomy_lineage_ids,omitempty"`
+	PfamDomains        []PolymerEntityPfamDomain `json:"pfam_domains,omitempty"`
+	// EnzymeClasses are the entity's EC numbers and every enzyme class above them, for example
+	// 4, 4.2, 4.2.1 and 4.2.1.1.
+	EnzymeClasses []string `json:"enzyme_classes,omitempty"`
+}
+
+// PolymerEntityPfamDomain is a Pfam family the archive annotates the entity with.
+type PolymerEntityPfamDomain struct {
+	Accession string `json:"accession"`
+	Name      string `json:"name,omitempty"`
 }
 
 // MutationsStatus tells how much of MutationsRaw was read into Mutations.

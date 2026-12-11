@@ -28,6 +28,12 @@ type SourceOrganism struct {
 	NCBITaxonomyID *int
 }
 
+// PfamDomain is a Pfam family RCSB annotates a polymer entity with.
+type PfamDomain struct {
+	Accession string
+	Name      string
+}
+
 type UniProtMapping struct {
 	Accession      string
 	Source         UniProtSource
@@ -48,6 +54,16 @@ type PolymerEntityMapping struct {
 	UniProtMappings   []UniProtMapping
 	AlignmentMappings []UniProtMapping
 	CanonicalSequence string
+
+	// HostOrganisms are the organisms the entity was expressed in.
+	HostOrganisms []SourceOrganism
+	// TaxonomyLineageIDs are the NCBI taxonomy IDs of the source organisms and of every taxon
+	// above them, in ascending order.
+	TaxonomyLineageIDs []int
+	PfamDomains        []PfamDomain
+	// EnzymeClasses are the entity's EC numbers and every enzyme class above them, for example
+	// 4, 4.2, 4.2.1 and 4.2.1.1.
+	EnzymeClasses []string
 }
 
 type ResidueData struct {
@@ -146,28 +162,92 @@ func MapPolymerEntity(
 	mapping.CanonicalSequence = details.Polymer.CanonicalSequence
 	mapping.from("canonical_sequence", "entity_poly.pdbx_seq_one_letter_code_can")
 
-	for _, sourceOrganism := range details.SourceOrganisms {
+	mapping.SourceOrganisms = organismsFromRCSB(details.SourceOrganisms)
+	mapping.from("source_organisms", "rcsb_entity_source_organism")
+	mapping.HostOrganisms = organismsFromRCSB(details.HostOrganisms)
+	mapping.from("host_organisms", "rcsb_entity_host_organism")
+	mapping.mapTaxonomyLineage(details.SourceOrganisms)
+	mapping.mapPfamDomains(details.Annotations)
+	mapping.mapEnzymeClasses(details.Entity.ECLineage)
+
+	mapping.mapReferenceIdentifiers(details, uniProtRelease)
+	mapping.mapAlignments(details, uniProtRelease)
+	return mapping
+}
+
+// organismsFromRCSB keeps the organisms RCSB names or numbers, ordered by name and then ID.
+func organismsFromRCSB(source []rcsb.SourceOrganism) []SourceOrganism {
+	var organisms []SourceOrganism
+	for _, sourceOrganism := range source {
 		name := strings.TrimSpace(sourceOrganism.ScientificName)
 		if name == "" && sourceOrganism.NCBITaxonomyID == nil {
 			continue
 		}
-		mapping.SourceOrganisms = append(mapping.SourceOrganisms, SourceOrganism{
-			ScientificName: name,
-			NCBITaxonomyID: sourceOrganism.NCBITaxonomyID,
-		})
+		organisms = append(organisms, SourceOrganism{ScientificName: name, NCBITaxonomyID: sourceOrganism.NCBITaxonomyID})
 	}
-	sort.Slice(mapping.SourceOrganisms, func(first int, second int) bool {
-		organisms := mapping.SourceOrganisms
+	sort.Slice(organisms, func(first int, second int) bool {
 		if organisms[first].ScientificName != organisms[second].ScientificName {
 			return organisms[first].ScientificName < organisms[second].ScientificName
 		}
 		return intValue(organisms[first].NCBITaxonomyID) < intValue(organisms[second].NCBITaxonomyID)
 	})
-	mapping.from("source_organisms", "rcsb_entity_source_organism")
+	return organisms
+}
 
-	mapping.mapReferenceIdentifiers(details, uniProtRelease)
-	mapping.mapAlignments(details, uniProtRelease)
-	return mapping
+// mapTaxonomyLineage collects the taxonomy IDs of the source organisms and of the taxa RCSB lists
+// above them. RCSB repeats a taxon once per name, and its lineage ends at the organism itself.
+func (mapping *PolymerEntityMapping) mapTaxonomyLineage(source []rcsb.SourceOrganism) {
+	mapping.from("taxonomy_lineage_ids", "rcsb_entity_source_organism.taxonomy_lineage")
+	seen := make(map[int]bool)
+	for _, organism := range source {
+		if organism.NCBITaxonomyID != nil && *organism.NCBITaxonomyID > 0 {
+			seen[*organism.NCBITaxonomyID] = true
+		}
+		for _, node := range organism.TaxonomyLineage {
+			taxonomyID, err := strconv.Atoi(strings.TrimSpace(node.ID))
+			if err != nil || taxonomyID <= 0 {
+				mapping.warn("taxonomy_lineage_ids", "taxonomy lineage ID %q is not a positive integer", node.ID)
+				continue
+			}
+			seen[taxonomyID] = true
+		}
+	}
+	for taxonomyID := range seen {
+		mapping.TaxonomyLineageIDs = append(mapping.TaxonomyLineageIDs, taxonomyID)
+	}
+	sort.Ints(mapping.TaxonomyLineageIDs)
+}
+
+const rcsbAnnotationPfam = "Pfam"
+
+func (mapping *PolymerEntityMapping) mapPfamDomains(annotations []rcsb.PolymerEntityAnnotation) {
+	mapping.from("pfam_domains", "rcsb_polymer_entity_annotation")
+	seen := make(map[string]bool)
+	for _, annotation := range annotations {
+		if !strings.EqualFold(strings.TrimSpace(annotation.Type), rcsbAnnotationPfam) {
+			continue
+		}
+		accession := strings.ToUpper(strings.TrimSpace(annotation.AnnotationID))
+		if accession == "" || seen[accession] {
+			continue
+		}
+		seen[accession] = true
+		mapping.PfamDomains = append(mapping.PfamDomains, PfamDomain{
+			Accession: accession,
+			Name:      strings.TrimSpace(annotation.Name),
+		})
+	}
+	sort.Slice(mapping.PfamDomains, func(first int, second int) bool {
+		return mapping.PfamDomains[first].Accession < mapping.PfamDomains[second].Accession
+	})
+}
+
+func (mapping *PolymerEntityMapping) mapEnzymeClasses(lineage []rcsb.LineageNode) {
+	mapping.from("enzyme_classes", "rcsb_polymer_entity.rcsb_ec_lineage")
+	for _, node := range lineage {
+		mapping.EnzymeClasses = appendUnique(mapping.EnzymeClasses, strings.TrimSpace(node.ID))
+	}
+	sort.Strings(mapping.EnzymeClasses)
 }
 
 func (mapping *PolymerEntityMapping) mapReferenceIdentifiers(

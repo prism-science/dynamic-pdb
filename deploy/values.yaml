@@ -344,6 +344,42 @@ archiveRederiveJob:
       cpu: "1"
       memory: 512Mi
 
+# The archive annotations job: gives archive entries that have none the archive annotations the
+# entry sync writes with a new archive version (release date, classification, molecular weight,
+# polymer composition, oligomeric state; per polymer entity the expression hosts, taxonomy
+# lineage, Pfam domains and enzyme classes), read from the RCSB data API, as a new revision of
+# each entry. On for a planned run only; see the README. The archive annotation filters
+# (model_search.archive_annotation_filters_enabled) wait for it.
+archiveAnnotationsJob:
+  enabled: false
+  # Hourly at :30, as the archive re-derivation job was; the two are never on together.
+  schedule: "30 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  backoffLimit: 0
+  # The job stops taking pages after 50 minutes; this ends a run before the next one starts.
+  activeDeadlineSeconds: 3300
+  # Caps the revisions one run looks at; 0 means no cap. A run that does not finish stops taking
+  # pages at 50 minutes and the next run goes on from there.
+  maxEntriesPerRun: 0
+  # Revisions one page reads before writing them, and entries read from RCSB at once. One entry
+  # takes a request for the entry, one for its first assembly and one per polymer entity.
+  pageSize: 200
+  downloadConcurrency: 4
+  # true reads RCSB and logs the counts of what the job would write, and writes nothing.
+  dryRun: false
+  # Replaces the backend's 10s statement_timeout for the job only.
+  statementTimeout: 30s
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
 altlocRecomputeJob:
   # The CronJob exists only where enabled is true and the environment (backend.configProfile:
   # dev or production) is listed in environments. Dev and production share this file, so the

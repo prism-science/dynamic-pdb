@@ -211,6 +211,23 @@ func (c *RemoteClient) GetPolymerEntityInstanceDetails(
 	return details, nil
 }
 
+// GetAssemblyDetails reads one assembly of an entry. ErrNotFound means RCSB has no assembly with
+// that ID for the entry.
+func (c *RemoteClient) GetAssemblyDetails(ctx context.Context, pdbID string, assemblyID string) (AssemblyDetails, error) {
+	url := c.dataBaseURL + "/rest/v1/core/assembly/" +
+		strings.ToUpper(strings.TrimSpace(pdbID)) + "/" + strings.TrimSpace(assemblyID)
+	contents, err := c.get(ctx, url)
+	if err != nil {
+		return AssemblyDetails{}, fmt.Errorf("get RCSB assembly %s-%s: %w", pdbID, assemblyID, err)
+	}
+
+	var details AssemblyDetails
+	if err := c.decodeJSON(url, contents, &details); err != nil {
+		return AssemblyDetails{}, fmt.Errorf("decode RCSB assembly %s-%s: %w", pdbID, assemblyID, err)
+	}
+	return details, nil
+}
+
 func (c *RemoteClient) entryURL(pdbID string) string {
 	return c.dataBaseURL + "/rest/v1/core/entry/" + strings.ToUpper(strings.TrimSpace(pdbID))
 }

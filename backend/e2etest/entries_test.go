@@ -252,6 +252,84 @@ func (s *EntriesSuite) Test_should_embed_polymer_entities_in_entry_response() {
 	s.NotContains(fields, "protein_sequence_id")
 }
 
+func (s *EntriesSuite) Test_should_return_archive_annotations_of_the_entry_and_its_polymer_entities() {
+	// given: an entry annotated as the archive sync annotates one
+	ctx := context.Background()
+	ownerToken := issueEntryTokenForGitHubIDForTest(s.T(), "archive-annotations-owner", 8115)
+	entry := createAndActivateEntryForTest(s.T(), ownerToken, map[string]any{
+		"entry": map[string]any{
+			"title": "annotated entry",
+			"artifacts": []map[string]any{
+				artifactRequest(uuid.New(), "entry FASTA", "L0", "fasta", "s3://entry/annotated.fasta", map[string]any{
+					"records": []map[string]any{{"header": "polymer", "sequence": "MACDEFGHIK"}},
+				}),
+			},
+		},
+	})
+	setArchiveAnnotationsForTest(s.T(), entry.RevisionId, models.EntryArchiveAnnotations{
+		ReleaseDate:        new("2009-06-30"),
+		Classification:     new("LYASE"),
+		MolecularWeightKDa: new(29.6),
+		PolymerEntityTypes: new("Protein (only)"),
+		OligomericState:    new("Monomer"),
+	})
+	sequences, err := testDatabase.ProteinSequences.List(ctx, db.ProteinSequenceFilters{EntryRevisionID: &entry.RevisionId})
+	s.Require().NoError(err)
+	s.Require().Len(sequences, 1)
+	polymerEntityID := uuid.New()
+	hostTaxonomyID := 562
+	_, err = testDatabase.PolymerEntities.Create(ctx, models.PolymerEntity{
+		ID:                polymerEntityID,
+		ProteinSequenceID: sequences[0].ID,
+		Metadata: models.PolymerEntityMetadata{
+			LabelEntityID:      new("1"),
+			HostOrganisms:      []models.PolymerEntityOrganism{{ScientificName: "Escherichia coli", NCBITaxonomyID: &hostTaxonomyID}},
+			TaxonomyLineageIDs: []int{9606, 40674},
+			PfamDomains:        []models.PolymerEntityPfamDomain{{Accession: "PF00194", Name: "Carb_anhydrase"}},
+			EnzymeClasses:      []string{"4", "4.2", "4.2.1", "4.2.1.1"},
+		},
+		CreatedAt: time.Now().UTC(),
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(testDatabase.PolymerEntities.AttachToEntryRevision(ctx, entry.RevisionId, polymerEntityID))
+
+	// when
+	//nolint:bodyclose // decodeJSONResponse closes the response body.
+	response := getWithToken(s.T(), "/v1/entries/"+entry.EntryId, "")
+	document := decodeJSONResponse[httpapi.EntryDocument](s.T(), response, http.StatusOK)
+
+	// then
+	s.Equal(&httpapi.EntryArchiveAnnotations{
+		ReleaseDate:        new("2009-06-30"),
+		Classification:     new("LYASE"),
+		MolecularWeightKda: new(29.6),
+		PolymerEntityTypes: new("Protein (only)"),
+		OligomericState:    new("Monomer"),
+	}, document.Data.Attributes.ArchiveAnnotations)
+	s.Require().Len(document.Data.Attributes.PolymerEntities, 1)
+	entity := document.Data.Attributes.PolymerEntities[0]
+	s.Equal(&[]httpapi.PolymerEntityOrganism{{ScientificName: "Escherichia coli", NcbiTaxonomyId: &hostTaxonomyID}}, entity.HostOrganisms)
+	s.Equal(&[]int{9606, 40674}, entity.TaxonomyLineageIds)
+	s.Equal(&[]httpapi.PolymerEntityPfamDomain{{Accession: "PF00194", Name: new("Carb_anhydrase")}}, entity.PfamDomains)
+	s.Equal(&[]string{"4", "4.2", "4.2.1", "4.2.1.1"}, entity.EnzymeClasses)
+}
+
+func (s *EntriesSuite) Test_should_leave_archive_annotations_out_when_the_entry_has_none() {
+	// given
+	ownerToken := issueEntryTokenForGitHubIDForTest(s.T(), "no-archive-annotations-owner", 8116)
+	entry := createAndActivateEntryForTest(s.T(), ownerToken, map[string]any{
+		"entry": map[string]any{"title": "entry the archive was never read for"},
+	})
+
+	// when
+	//nolint:bodyclose // decodeJSONResponse closes the response body.
+	response := getWithToken(s.T(), "/v1/entries/"+entry.EntryId, "")
+	document := decodeJSONResponse[httpapi.EntryDocument](s.T(), response, http.StatusOK)
+
+	// then
+	s.Nil(document.Data.Attributes.ArchiveAnnotations)
+}
+
 func (s *EntriesSuite) Test_should_redirect_public_files_from_the_backend() {
 	// given
 	ownerToken := issueEntryTokenForGitHubIDForTest(s.T(), "files-owner", 8113)
@@ -1076,4 +1154,22 @@ func (s *EntriesSuite) Test_should_create_model_revision_when_active_revision_ha
 	s.NotEqual(model.RevisionId, renamed.RevisionId)
 	s.Equal("renamed model", stringValue(published.Title))
 	s.Len(published.Metrics, 2, "both quarantined metrics are copied, none dropped")
+}
+
+// setArchiveAnnotationsForTest gives the entry revision the archive annotations the archive sync
+// and the annotation fill write. No API sets them.
+func setArchiveAnnotationsForTest(t *testing.T, revisionID uuid.UUID, annotations models.EntryArchiveAnnotations) {
+	t.Helper()
+	encoded, err := json.Marshal(annotations)
+	require.NoError(t, err)
+	rawDatabase, err := sqlx.Connect("postgres", rawTestDatabaseDSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rawDatabase.Close()) })
+	result, err := rawDatabase.Exec(`update entry_revisions
+		set metadata = jsonb_set(metadata, '{archive_annotations}', cast($2 as jsonb))
+		where id = $1`, revisionID, string(encoded))
+	require.NoError(t, err)
+	updated, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), updated)
 }

@@ -30,6 +30,10 @@
 {{- printf "%s-archive-rederive-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{- define "dynamic-pdb.archiveAnnotationsJobName" -}}
+{{- printf "%s-archive-annotations-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
 {{- define "dynamic-pdb.altlocRecomputeJobName" -}}
 {{- printf "%s-altloc-recompute-job" (include "dynamic-pdb.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -112,6 +116,11 @@ app.kubernetes.io/component: checksum-job
 {{- define "dynamic-pdb.archiveRederiveJob.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "dynamic-pdb.archiveRederiveJobName" . }}
 app.kubernetes.io/component: archive-rederive-job
+{{- end -}}
+
+{{- define "dynamic-pdb.archiveAnnotationsJob.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "dynamic-pdb.archiveAnnotationsJobName" . }}
+app.kubernetes.io/component: archive-annotations-job
 {{- end -}}
 
 {{- define "dynamic-pdb.altlocRecomputeJob.selectorLabels" -}}
