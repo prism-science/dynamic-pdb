@@ -2045,7 +2045,10 @@ export interface components {
              */
             readonly residue_key?: "label" | "mapped" | "author";
             uniprot_position?: string;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description The residue's real-space correlation coefficient, on its whole-residue row only. residue_data_sources.rscc says where it comes from: copied from the wwPDB validation report (rcsb), or computed by Dynamic PDB with mmtbx from the entry's deposited structure factors (computed), whose parameters name the map, model density, mask radius and data array. A revision never mixes the two.
+             */
             rscc?: number;
             /** Format: double */
             b_iso?: number;
@@ -2083,7 +2086,7 @@ export interface components {
              * @description The run that computed the values, for computed values.
              */
             run_id?: string;
-            /** @description The rule the values follow, copied from the run's parameters, for computed values: which atoms, how they are averaged, and how the file's residues were numbered (file_residue_key, the numbering of the file as a whole; residue_mapping and residue_mapping_file, the deposited mmCIF that mapped them). Each row gives its own numbering in residue_key. */
+            /** @description The rule the values follow, copied from the run's parameters, for computed values: which atoms, how they are averaged, and how the file's residues were numbered (file_residue_key, the numbering of the file as a whole; residue_mapping and residue_mapping_file, the deposited mmCIF that mapped them). Each row gives its own numbering in residue_key. For rscc: the per-residue rule (map, model_density, residue, mask with its radius_angstrom, pooling of an Ensemble's members, matched_to), with the data array (data), resolution and script it ran on. */
             parameters?: {
                 [key: string]: unknown;
             };

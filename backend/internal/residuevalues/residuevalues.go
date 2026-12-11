@@ -20,12 +20,15 @@ const (
 	// ProducerCoordinateRead: the coordinate-index job's read of the model file
 	// (cif.ReadCoordinateIndex), with b_iso, occupancy, conformer_count and rmsf.
 	ProducerCoordinateRead Producer = "coordinate_read"
+	// ProducerRSCC: the model RSCC job's per-residue RSCC (backend/mmtbx/scripts/model_rscc.py), on
+	// the whole-residue rows of the file's coordinate read, with rscc.
+	ProducerRSCC Producer = "rscc"
 )
 
 // Validate fails for a producer this package does not define.
 func (producer Producer) Validate() error {
 	switch producer {
-	case ProducerCoordinateRead:
+	case ProducerCoordinateRead, ProducerRSCC:
 		return nil
 	default:
 		return fmt.Errorf("unknown residue value producer %q", producer)
@@ -73,6 +76,7 @@ type Row struct {
 	Occupancy      *float64
 	ConformerCount *int
 	RMSF           *float64
+	RSCC           *float64
 }
 
 // IsWholeResidue reports whether the row is a residue's whole-residue row.
@@ -128,6 +132,7 @@ const (
 	columnOccupancy      = "occupancy"
 	columnConformerCount = "conformer_count"
 	columnRMSF           = "rmsf"
+	columnRSCC           = "rscc"
 )
 
 // columnType is how a column's values are stored.

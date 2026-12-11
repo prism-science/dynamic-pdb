@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Layout of an encoded set (all integers varints, encoding/binary):
@@ -109,6 +110,15 @@ func Encode(rows []Row) ([]byte, error) {
 		return nil, fmt.Errorf("encode column %s: %w", columnRMSF, err)
 	}
 	columns := []encodedColumn{bIso, occupancy, counts, rmsf}
+	// rscc, added after the first four, is written only on a set with its values, so a set without
+	// them keeps the bytes it had before the column existed.
+	if slices.ContainsFunc(rows, func(row Row) bool { return row.RSCC != nil }) {
+		rscc, err := floatColumn(columnRSCC, rows, func(row Row) *float64 { return row.RSCC })
+		if err != nil {
+			return nil, fmt.Errorf("encode column %s: %w", columnRSCC, err)
+		}
+		columns = append(columns, rscc)
+	}
 	out = binary.AppendUvarint(out, uint64(len(columns)))
 	for _, column := range columns {
 		out = binary.AppendUvarint(out, uint64(len(column.name)))
@@ -402,7 +412,9 @@ func (r *byteReader) readColumn(rows []Row) (string, error) {
 
 // knownColumns are the columns this package reads. Decode skips any other: a newer producer added
 // it, and this reader does not return it.
-var knownColumns = map[string]bool{columnBIso: true, columnOccupancy: true, columnConformerCount: true, columnRMSF: true}
+var knownColumns = map[string]bool{
+	columnBIso: true, columnOccupancy: true, columnConformerCount: true, columnRMSF: true, columnRSCC: true,
+}
 
 // setColumnValue stores one value of a known column (knownColumns) on its row.
 func setColumnValue(row *Row, name string, kind columnType, value []byte) error {
@@ -431,6 +443,12 @@ func setColumnValue(row *Row, name string, kind columnType, value []byte) error 
 		}
 		count := int(value[0])
 		row.ConformerCount = &count
+	case columnRSCC:
+		decoded, err := float32Value(name, kind, value)
+		if err != nil {
+			return err
+		}
+		row.RSCC = &decoded
 	default:
 		return fmt.Errorf("residue value set: unknown column %q", name)
 	}

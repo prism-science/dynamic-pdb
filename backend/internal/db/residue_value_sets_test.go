@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -324,10 +325,10 @@ func Test_should_refuse_a_producer_it_does_not_define_when_residue_rows_are_read
 	fixture := newModelSearchTestDB(t)
 
 	// when
-	_, err := fixture.database.ResidueValueSets.Get(context.Background(), uuid.New(), residuevalues.Producer("rscc"))
+	_, err := fixture.database.ResidueValueSets.Get(context.Background(), uuid.New(), residuevalues.Producer("rmsf"))
 
 	// then
-	require.ErrorContains(t, err, `unknown residue value producer "rscc"`)
+	require.ErrorContains(t, err, `unknown residue value producer "rmsf"`)
 }
 
 func Test_should_queue_own_files_page_by_page_when_their_residue_rows_are_missing_or_from_another_version(t *testing.T) {
@@ -578,4 +579,186 @@ func Test_should_return_no_rows_and_no_source_when_the_deposited_model_has_none(
 	require.NotNil(t, deposited)
 	assert.Empty(t, deposited.Rows)
 	assert.Nil(t, deposited.Source)
+}
+
+// rsccRun creates a model RSCC run as the computed revision writer does.
+func (f *modelSearchTestDB) rsccRun(t *testing.T, version string) uuid.UUID {
+	t.Helper()
+	now := time.Now().UTC()
+	run, err := f.database.Runs.Create(context.Background(), models.Run{
+		ID: uuid.New(), Name: models.ModelRSCCRunName, SoftwareName: ptr("cctbx"), SoftwareVersion: ptr(version),
+		Parameters: map[string]any{"per_residue": map[string]any{"method": "rscc"}}, Metadata: map[string]any{},
+		StartedAt: &now, FinishedAt: &now, CreatedBy: uuid.MustParse(models.SystemUserID), CreatedAt: now, UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	return run.ID
+}
+
+// matchedRead is the read_at of the coordinate read rsccSet's rows were matched to.
+var matchedRead = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+// rsccSet is a per-residue RSCC set of the two whole residues of residueRowsWrite, one of three
+// residues of the script left unmatched, matched to the coordinate read of matchedRead.
+func rsccSet(first float64) db.RunResidueValueSet {
+	authSeq1, authSeq2 := 10, 11
+	second := 0.5
+	return db.RunResidueValueSet{
+		Producer:     residuevalues.ProducerRSCC,
+		RulesVersion: "3",
+		Rows: []residuevalues.Row{
+			{LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "SER", AuthAsymID: "A", AuthSeqID: &authSeq1, Key: residuevalues.KeyLabel, RSCC: &first},
+			{LabelAsymID: "A", LabelSeqID: 2, LabelCompID: "GLY", AuthAsymID: "A", AuthSeqID: &authSeq2, Key: residuevalues.KeyLabel, RSCC: &second},
+		},
+		UnmatchedResidues: 1,
+		MatchedReadAt:     matchedRead,
+	}
+}
+
+func (f *modelSearchTestDB) storeForRun(t *testing.T, artifactID uuid.UUID, set db.RunResidueValueSet, runID uuid.UUID) error {
+	t.Helper()
+	return f.database.Do(context.Background(), func(ctx context.Context) error {
+		return f.database.ResidueValueSets.StoreForRun(ctx, artifactID, set, runID)
+	})
+}
+
+func Test_should_store_the_rows_under_the_given_run_and_move_them_to_the_next_when_a_run_stores_per_residue_rscc(t *testing.T) {
+	// given: a model file and two model RSCC runs, one after the other.
+	fixture := newModelSearchTestDB(t)
+	artifactID := fixture.storedModelArtifact(t, time.Now().UTC())
+	firstRun, secondRun := fixture.rsccRun(t, "2026.10"), fixture.rsccRun(t, "2026.10")
+	runsBefore := fixture.countRuns(t)
+	next := rsccSet(0.7)
+	next.MatchedReadAt = matchedRead.Add(time.Hour)
+
+	// when
+	require.NoError(t, fixture.storeForRun(t, artifactID, rsccSet(0.8), firstRun))
+	stored, err := fixture.database.ResidueValueSets.Get(context.Background(), artifactID, residuevalues.ProducerRSCC)
+	require.NoError(t, err)
+	require.NoError(t, fixture.storeForRun(t, artifactID, next, secondRun))
+	moved, err := fixture.database.ResidueValueSets.Get(context.Background(), artifactID, residuevalues.ProducerRSCC)
+	require.NoError(t, err)
+
+	// then: the rows with the run that computed them, its software and parameters, and the read
+	// they were matched to; no run of its own; the next run's rows replace them.
+	assert.Equal(t, rsccSet(0.8).Rows, stored.Rows)
+	assert.Equal(t, firstRun, stored.RunID)
+	assert.Equal(t, "3", stored.RulesVersion)
+	assert.True(t, matchedRead.Equal(stored.ReadAt), "the coordinate read's read_at, not when it was stored")
+	assert.Equal(t, 2, stored.Residues)
+	assert.Zero(t, stored.ConformerRows)
+	assert.Equal(t, 1, stored.UnnumberedResidues)
+	assert.Nil(t, stored.Mapping)
+	assert.Equal(t, ptr("cctbx"), stored.SoftwareName)
+	assert.Equal(t, map[string]any{"per_residue": map[string]any{"method": "rscc"}}, stored.Parameters)
+	assert.Equal(t, rsccSet(0.7).Rows, moved.Rows)
+	assert.Equal(t, secondRun, moved.RunID)
+	assert.True(t, next.MatchedReadAt.Equal(moved.ReadAt))
+	assert.Equal(t, runsBefore, fixture.countRuns(t))
+	_, err = fixture.database.ResidueValueSets.Get(context.Background(), artifactID, residuevalues.ProducerCoordinateRead)
+	assert.ErrorIs(t, err, db.ErrResidueValueSetNotFound)
+}
+
+func Test_should_store_an_empty_set_when_no_residue_of_the_script_matched_a_row(t *testing.T) {
+	// given: a run whose residues all lacked a row of the file's coordinate read.
+	fixture := newModelSearchTestDB(t)
+	artifactID := fixture.storedModelArtifact(t, time.Now().UTC())
+	runID := fixture.rsccRun(t, "2026.10")
+	set := db.RunResidueValueSet{Producer: residuevalues.ProducerRSCC, RulesVersion: "3", UnmatchedResidues: 4, MatchedReadAt: matchedRead}
+
+	// when
+	require.NoError(t, fixture.storeForRun(t, artifactID, set, runID))
+
+	// then: the set says the run was stored, so the file is not scored again for its residues.
+	stored, err := fixture.database.ResidueValueSets.Get(context.Background(), artifactID, residuevalues.ProducerRSCC)
+	require.NoError(t, err)
+	assert.Empty(t, stored.Rows)
+	assert.Zero(t, stored.Residues)
+	assert.Equal(t, 4, stored.UnnumberedResidues)
+}
+
+func Test_should_refuse_rows_a_run_does_not_store_when_a_run_stores_a_set(t *testing.T) {
+	// given
+	fixture := newModelSearchTestDB(t)
+	artifactID := fixture.storedModelArtifact(t, time.Now().UTC())
+	runID := fixture.rsccRun(t, "2026.10")
+	coordinateRead := rsccSet(0.8)
+	coordinateRead.Producer = residuevalues.ProducerCoordinateRead
+	conformer := rsccSet(0.8)
+	conformer.Rows[0].AltID = "A"
+	withoutValue := rsccSet(0.8)
+	withoutValue.Rows[1].RSCC = nil
+	noVersion := rsccSet(0.8)
+	noVersion.RulesVersion = ""
+	noRead := rsccSet(0.8)
+	noRead.MatchedReadAt = time.Time{}
+	cases := map[string]db.RunResidueValueSet{
+		"the coordinate read's producer": coordinateRead,
+		"a conformer row":                conformer,
+		"a row without an rscc":          withoutValue,
+		"no rules version":               noVersion,
+		"no read it was matched to":      noRead,
+	}
+
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			// when
+			err := fixture.storeForRun(t, artifactID, set, runID)
+
+			// then
+			require.Error(t, err)
+			_, err = fixture.database.ResidueValueSets.Get(context.Background(), artifactID, residuevalues.ProducerRSCC)
+			assert.ErrorIs(t, err, db.ErrResidueValueSetNotFound)
+		})
+	}
+}
+
+// revisionLinking makes an active model of entry whose active revision has primary as its primary
+// file and links files, and returns that revision's ID. Files are linked before the revision is
+// published, as in the app.
+func (f *modelSearchTestDB) revisionLinking(t *testing.T, entry searchEntry, primary uuid.UUID, files ...uuid.UUID) uuid.UUID {
+	t.Helper()
+	f.models++
+	modelID := fmt.Sprintf("%s_m_%03d", entry.id, f.models)
+	revisionID := uuid.New()
+	createdAt := f.tick()
+	f.exec(t, `insert into models (id, entry_id, created_by, created_at, state) values ($1, $2, $3, $4, 'active')`,
+		modelID, entry.id, f.userID, createdAt)
+	f.exec(t, `insert into model_revisions (id, model_id, primary_artifact_id, revision_number, state, model_state,
+	                                         title, metadata, created_by, created_at, updated_at, published_at)
+	           values ($1, $2, $3, 1, 'pending', 'active', 'rscc test model', '{}', $4, $5, $5, $5)`,
+		revisionID, modelID, primary, f.userID, createdAt)
+	f.linkModelFiles(t, revisionID, append([]uuid.UUID{primary}, files...))
+	f.exec(t, `update model_revisions set state = 'active' where id = $1`, revisionID)
+	return revisionID
+}
+
+func Test_should_return_a_per_residue_set_only_to_a_revision_that_links_the_data_its_run_read(t *testing.T) {
+	// given: one coordinate file in two models with other structure factors, and a per-residue set
+	// whose run read the file and the first model's data.
+	fixture := newModelSearchTestDB(t)
+	entry := fixture.entry(t, map[string]any{})
+	file := fixture.artifact(t, models.ArtifactLevelL0, models.ArtifactTypeModel)
+	data := fixture.artifact(t, models.ArtifactLevelL0, models.ArtifactTypeStructureFactors)
+	otherData := fixture.artifact(t, models.ArtifactLevelL0, models.ArtifactTypeStructureFactors)
+	withData := fixture.revisionLinking(t, entry, file, data)
+	withOtherData := fixture.revisionLinking(t, entry, file, otherData)
+	withoutData := fixture.revisionLinking(t, entry, file)
+	runID := fixture.rsccRun(t, "2026.10")
+	for _, input := range []uuid.UUID{file, data} {
+		require.NoError(t, fixture.database.Runs.AttachArtifact(context.Background(), runID, input, models.RunArtifactDirectionInput))
+	}
+	require.NoError(t, fixture.storeForRun(t, file, rsccSet(0.8), runID))
+	ctx := context.Background()
+
+	// when
+	linked, linkedErr := fixture.database.ResidueValueSets.GetForRevision(ctx, withData, file, residuevalues.ProducerRSCC)
+	_, otherErr := fixture.database.ResidueValueSets.GetForRevision(ctx, withOtherData, file, residuevalues.ProducerRSCC)
+	_, withoutErr := fixture.database.ResidueValueSets.GetForRevision(ctx, withoutData, file, residuevalues.ProducerRSCC)
+
+	// then: only the model whose revision links the run's data gets the values
+	require.NoError(t, linkedErr)
+	assert.Equal(t, runID, linked.RunID)
+	assert.Equal(t, rsccSet(0.8).Rows, linked.Rows)
+	assert.ErrorIs(t, otherErr, db.ErrResidueValueSetNotFound)
+	assert.ErrorIs(t, withoutErr, db.ErrResidueValueSetNotFound)
 }

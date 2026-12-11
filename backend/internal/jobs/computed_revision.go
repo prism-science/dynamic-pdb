@@ -20,7 +20,9 @@ import (
 )
 
 // ComputedRevisionWriter turns values a job computed for a model into a new active revision of
-// that model: one Write is one model, one transaction and one new revision. It decides nothing
+// that model: one Write is one model, one transaction and one new revision. A change whose only
+// new values are residue sets (ComputedChange.ResidueSets) makes no revision: its runs and sets are
+// stored under the same checks, linked to no revision. It decides nothing
 // about which models to change; the caller does, and Write checks the caller's view again under
 // the entry lock before it writes.
 //
@@ -99,10 +101,29 @@ type ComputedChange struct {
 	// per key, none with a key of Metrics: a value the caller computed earlier from files the base
 	// revision no longer has, which its new run could not replace.
 	RemovedMetrics []RemovedMetric
+	// ResidueSets are residue rows of a model file that a run of Runs computed, at most one per file
+	// and producer, each stored with that run (db.ResidueValueSets.StoreForRun). A change with no
+	// metadata, metric or removal writes them without a new revision (residuesOnly).
+	ResidueSets []ComputedResidueSet
 	// Recheck, when set, runs in the write's transaction under the entry lock, after the other
 	// checks, with the base revision as the transaction reads it. It lets the caller check again
 	// that what it computed from still holds. False writes nothing (ComputedPreconditionFailed).
 	Recheck func(ctx context.Context, base models.ModelRevision) (bool, error)
+}
+
+// ComputedResidueSet is residue rows of a model file (ArtifactID, one of the run's inputs) that the
+// change's run RunRef computed.
+type ComputedResidueSet struct {
+	RunRef     string
+	ArtifactID uuid.UUID
+	Set        db.RunResidueValueSet
+}
+
+// residuesOnly reports whether the change's only new values are residue sets: it then needs no new
+// revision, since a revision holds no residue set (they belong to the model file).
+func (change ComputedChange) residuesOnly() bool {
+	return len(change.Metadata) == 0 && len(change.Metrics) == 0 && len(change.RemovedMetrics) == 0 &&
+		len(change.ResidueSets) > 0
 }
 
 // ComputedMetadataField is a model metadata field a computed revision may set. The set is closed:
@@ -232,7 +253,14 @@ func (w *ComputedRevisionWriter) Write(ctx context.Context, change ComputedChang
 	if err != nil {
 		return ComputedOutcome{}, fmt.Errorf("write computed revision of model %s: %w", change.ModelID, err)
 	}
-	if outcome.Status == ComputedWritten {
+	if outcome.Status == ComputedWritten && change.residuesOnly() {
+		w.logger.InfoContext(ctx, "computed residue values stored without a new revision",
+			"entry_id", change.EntryID,
+			"model_id", change.ModelID,
+			"revision_id", outcome.RevisionID,
+			"run_ids", outcome.RunIDs,
+		)
+	} else if outcome.Status == ComputedWritten {
 		w.logger.InfoContext(ctx, "computed model revision activated",
 			"entry_id", change.EntryID,
 			"model_id", change.ModelID,
@@ -280,6 +308,16 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 			return ComputedOutcome{Status: ComputedPreconditionFailed}, nil
 		}
 	}
+	if change.residuesOnly() {
+		runs, runIDs, err := w.addRuns(ctx, nil, change)
+		if err != nil {
+			return ComputedOutcome{}, fmt.Errorf("add runs: %w", err)
+		}
+		if err := w.storeResidueSets(ctx, change, runs); err != nil {
+			return ComputedOutcome{}, err
+		}
+		return ComputedOutcome{Status: ComputedWritten, RevisionID: base.ID, RunIDs: runIDs}, nil
+	}
 
 	revision, err := w.newRevision(*base, change)
 	if err != nil {
@@ -300,9 +338,16 @@ func (w *ComputedRevisionWriter) write(ctx context.Context, change ComputedChang
 		return ComputedOutcome{}, fmt.Errorf("copy metric links: %w", err)
 	}
 	// Links go on before activation: a published revision refuses new run links and run files.
-	runIDs, metricIDs, err := w.addRunsAndMetrics(ctx, created.ID, change)
+	runs, runIDs, err := w.addRuns(ctx, &created.ID, change)
 	if err != nil {
-		return ComputedOutcome{}, fmt.Errorf("add runs and metrics: %w", err)
+		return ComputedOutcome{}, fmt.Errorf("add runs: %w", err)
+	}
+	metricIDs, err := w.addMetrics(ctx, created.ID, change, runs)
+	if err != nil {
+		return ComputedOutcome{}, fmt.Errorf("add metrics: %w", err)
+	}
+	if err := w.storeResidueSets(ctx, change, runs); err != nil {
+		return ComputedOutcome{}, err
 	}
 	activated, err := w.database.Models.ActivateRevision(ctx, created.ID)
 	if err != nil {
@@ -373,24 +418,28 @@ func (w *ComputedRevisionWriter) checkRunsAndMetrics(
 	return "", nil
 }
 
-// addRunsAndMetrics creates the change's output files, runs and metrics and links them to the new
-// revision. It returns the new run and metric IDs in the change's order.
-func (w *ComputedRevisionWriter) addRunsAndMetrics(
+// addRuns creates the change's output files and runs, with the runs' file links, and links the
+// runs and their output files to the new revision revisionID; to none when it is nil (a
+// residues-only change). It returns the runs by Ref, and their IDs in the change's order.
+func (w *ComputedRevisionWriter) addRuns(
 	ctx context.Context,
-	revisionID uuid.UUID,
+	revisionID *uuid.UUID,
 	change ComputedChange,
-) ([]uuid.UUID, []uuid.UUID, error) {
+) (map[string]models.Run, []uuid.UUID, error) {
 	now := w.now()
 	systemUserID := uuid.MustParse(models.SystemUserID)
 	runs := make(map[string]models.Run, len(change.Runs))
-	// Nil, not empty, when the change has no runs or metrics: the outcome then says nothing new.
+	// Nil, not empty, when the change has no runs: the outcome then says nothing new.
 	var runIDs []uuid.UUID
 	for _, computed := range change.Runs {
 		for _, output := range computed.Outputs {
 			if _, err := w.database.Artifacts.Create(ctx, output.artifact(systemUserID, now)); err != nil {
 				return nil, nil, fmt.Errorf("create output file %s of run %s: %w", output.ID, computed.Ref, err)
 			}
-			if err := w.database.Artifacts.AttachToModelRevision(ctx, revisionID, output.ID); err != nil {
+			if revisionID == nil {
+				continue
+			}
+			if err := w.database.Artifacts.AttachToModelRevision(ctx, *revisionID, output.ID); err != nil {
 				return nil, nil, fmt.Errorf("link output file %s: %w", output.ID, err)
 			}
 		}
@@ -402,8 +451,10 @@ func (w *ComputedRevisionWriter) addRunsAndMetrics(
 		if err != nil {
 			return nil, nil, fmt.Errorf("create run %s: %w", computed.Ref, err)
 		}
-		if err := w.database.Runs.AttachToModelRevision(ctx, revisionID, created.ID); err != nil {
-			return nil, nil, fmt.Errorf("link run %s: %w", computed.Ref, err)
+		if revisionID != nil {
+			if err := w.database.Runs.AttachToModelRevision(ctx, *revisionID, created.ID); err != nil {
+				return nil, nil, fmt.Errorf("link run %s: %w", computed.Ref, err)
+			}
 		}
 		for _, input := range computed.Inputs {
 			if err := w.database.Runs.AttachArtifact(ctx, created.ID, input, models.RunArtifactDirectionInput); err != nil {
@@ -418,13 +469,41 @@ func (w *ComputedRevisionWriter) addRunsAndMetrics(
 		runs[computed.Ref] = *created
 		runIDs = append(runIDs, created.ID)
 	}
+	return runs, runIDs, nil
+}
 
+// storeResidueSets stores each of the change's residue sets with the run that made it (runs, by
+// Ref, from addRuns).
+func (w *ComputedRevisionWriter) storeResidueSets(ctx context.Context, change ComputedChange, runs map[string]models.Run) error {
+	for _, computed := range change.ResidueSets {
+		run, ok := runs[computed.RunRef]
+		if !ok {
+			return fmt.Errorf("residue set of %s names run %q, which was not created", computed.ArtifactID, computed.RunRef)
+		}
+		if err := w.database.ResidueValueSets.StoreForRun(ctx, computed.ArtifactID, computed.Set, run.ID); err != nil {
+			return fmt.Errorf("store the %s residue set of %s: %w", computed.Set.Producer, computed.ArtifactID, err)
+		}
+	}
+	return nil
+}
+
+// addMetrics creates the change's metrics, each with the software and ID of its run (runs, by
+// Ref, from addRuns), and links them to the new revision. It returns their IDs in the change's
+// order.
+func (w *ComputedRevisionWriter) addMetrics(
+	ctx context.Context,
+	revisionID uuid.UUID,
+	change ComputedChange,
+	runs map[string]models.Run,
+) ([]uuid.UUID, error) {
+	now := w.now()
+	// Nil, not empty, when the change has no metrics: the outcome then says nothing new.
 	var metricIDs []uuid.UUID
 	for _, computed := range change.Metrics {
 		run := runs[computed.RunRef]
 		id, err := uuid.NewV7()
 		if err != nil {
-			return nil, nil, fmt.Errorf("new metric id: %w", err)
+			return nil, fmt.Errorf("new metric id: %w", err)
 		}
 		created, err := w.database.Metrics.Create(ctx, models.Metric{
 			ID:              id,
@@ -436,14 +515,14 @@ func (w *ComputedRevisionWriter) addRunsAndMetrics(
 			CreatedAt:       now,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("create %s metric: %w", computed.Key, err)
+			return nil, fmt.Errorf("create %s metric: %w", computed.Key, err)
 		}
 		if err := w.database.Metrics.AttachToModelRevision(ctx, revisionID, created.ID); err != nil {
-			return nil, nil, fmt.Errorf("link %s metric: %w", computed.Key, err)
+			return nil, fmt.Errorf("link %s metric: %w", computed.Key, err)
 		}
 		metricIDs = append(metricIDs, created.ID)
 	}
-	return runIDs, metricIDs, nil
+	return metricIDs, nil
 }
 
 // run is the run as stored, with a new time-ordered ID.
@@ -644,7 +723,8 @@ func (change ComputedChange) validate() error {
 		return errors.New("base revision ID is empty")
 	case strings.TrimSpace(change.ChangeSummary) == "":
 		return errors.New("change summary is empty")
-	case len(change.Metadata) == 0 && len(change.Metrics) == 0 && len(change.RemovedMetrics) == 0:
+	case len(change.Metadata) == 0 && len(change.Metrics) == 0 && len(change.RemovedMetrics) == 0 &&
+		len(change.ResidueSets) == 0:
 		return errors.New("no computed value to write")
 	}
 	if err := change.validateRuns(); err != nil {
@@ -652,6 +732,9 @@ func (change ComputedChange) validate() error {
 	}
 	if err := change.validateMetrics(); err != nil {
 		return fmt.Errorf("metrics: %w", err)
+	}
+	if err := change.validateResidueSets(); err != nil {
+		return fmt.Errorf("residue sets: %w", err)
 	}
 	fields := map[ComputedMetadataField]bool{}
 	for _, value := range change.Metadata {
@@ -716,6 +799,45 @@ func (change ComputedChange) validateRuns() error {
 			if err := output.validate(); err != nil {
 				return fmt.Errorf("run %s: output file %s: %w", run.Ref, output.ID, err)
 			}
+		}
+	}
+	return nil
+}
+
+// validateResidueSets checks each residue set against its run: the Ref of a run in the change
+// that read the set's file, and one set per file and producer. In a residues-only change every run
+// makes a set, since the change links its runs to no revision and a run without one would be lost.
+func (change ComputedChange) validateResidueSets() error {
+	runs := make(map[string]ComputedRun, len(change.Runs))
+	for _, run := range change.Runs {
+		runs[run.Ref] = run
+	}
+	type fileProducer struct {
+		file     uuid.UUID
+		producer string
+	}
+	stored := map[fileProducer]bool{}
+	madeSet := map[string]bool{}
+	for _, set := range change.ResidueSets {
+		run, ok := runs[set.RunRef]
+		key := fileProducer{file: set.ArtifactID, producer: string(set.Set.Producer)}
+		switch {
+		case !ok:
+			return fmt.Errorf("the %s set of %s names run %q, which is not in the change", set.Set.Producer, set.ArtifactID, set.RunRef)
+		case !slices.Contains(run.Inputs, set.ArtifactID):
+			return fmt.Errorf("the %s set of %s: run %s did not read the file", set.Set.Producer, set.ArtifactID, set.RunRef)
+		case stored[key]:
+			return fmt.Errorf("the %s set of %s is set twice", set.Set.Producer, set.ArtifactID)
+		}
+		stored[key] = true
+		madeSet[set.RunRef] = true
+	}
+	if !change.residuesOnly() {
+		return nil
+	}
+	for _, run := range change.Runs {
+		if !madeSet[run.Ref] {
+			return fmt.Errorf("run %s makes no residue set in a change of residue sets only", run.Ref)
 		}
 	}
 	return nil

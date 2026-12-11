@@ -175,6 +175,12 @@ type ModelComputationClaim struct {
 	// pinned software from the revision's coordinate file and deposited structure factors. The
 	// model then no longer needs a value (it got one while its row waited), unless Rescore.
 	CurrentRSCCMetricID *uuid.UUID
+	// CurrentRSCCValue is the value of CurrentRSCCMetricID; nil without one.
+	CurrentRSCCValue *float64
+	// ResidueRSCCDue: the coordinate file has the coordinate read's residue rows, and no per-residue
+	// rscc set computed by the pinned software from it and the deposited structure factors. A model
+	// with a current value is then scored once more for its per-residue values.
+	ResidueRSCCDue bool
 	// StaleRSCCMetricID is the active revision's rscc metric when the RSCC calculator made it
 	// (models.ModelRSCCRunName) from other files than the revision's coordinate file and deposited
 	// structure factors. A run on the revision's files that gives no value removes it.

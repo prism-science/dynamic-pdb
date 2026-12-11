@@ -628,8 +628,10 @@ one, with change summary `Added whole-model RSCC (CC_mask) computed with cctbx <
   counts), Ensemble members, script SHA-256);
 - the run's inputs: the coordinate file and the structure-factor file;
 - the run's output: the script's JSON report, `model_rscc.json` next to the model's files in our
-  bucket (an L3 `other` artifact), since the provenance rules ask every run for an output;
-- one `rscc` metric with the run's software and run id. The revision keeps every other link.
+  bucket (an L3 `other` artifact), since the provenance rules ask every run for an output; for an
+  Ensemble also the per-member residue values (see "Per-residue RSCC");
+- one `rscc` metric with the run's software and run id. The revision keeps every other link;
+- the per-residue RSCC of the model file, under the same run (see "Per-residue RSCC").
 
 A model's `rscc` is current when it has the pinned software (`software_name` `cctbx`,
 `software_version` the pinned version) and its run read both the active revision's coordinate file
@@ -709,6 +711,53 @@ update model_computations set status = 'pending', reason = null, detail = null, 
 where kind = 'model_rscc' and model_id = '<model id>';
 ```
 
+### Per-residue RSCC
+
+The same script run gives each residue of the model an RSCC (#241): the whole-model value's
+2mFo-DFc map against the Fc density of the model's atoms at the data's d_min, on the same grid,
+over the grid points within wwPDB's (EDS) radius of the residue's non-hydrogen atoms (0.7 Å below
+0.6 Å d_min, 0.7 + (d_min - 0.6)/3 up to 3.0 Å, d_min/2 above). A residue is one author chain,
+residue number and insertion code, with every altloc conformer's atoms at their own occupancies;
+an Ensemble's value pools every member's atoms. The run's parameters record all of it under
+`per_residue`.
+
+- The values are stored in `residue_value_sets` with producer `rscc`, under the run and keyed by the
+  coordinate file: one row per whole-residue row of the file's own residue rows (producer
+  `coordinate_read`, written by the coordinate-index job with `coordinate_index.residue_rows`),
+  matched on author chain, residue number, insertion code and residue name. A residue the rows do
+  not have (water, a ligand, or a residue no numbering maps) is counted in the set's
+  `unnumbered_residues`, and the row's `detail` says how many. Conformer rows get no value.
+- A file whose residue rows are not stored yet gets its whole-model value and no set; the row's
+  `detail` says `per-residue rscc not stored: the file has no residue rows yet`.
+- An Ensemble's per-member values go to a second run output, `residue-member-rscc.csv.gz` (an L3
+  `other` artifact, gzip CSV): `PDB_model_num, label_asym_id, label_seq_id, label_comp_id,
+  label_alt_id, rscc`, keyed as wwPDB keys its validation rows (`_pdbx_vrpt_model_instance`). The
+  stored JSON report names it in `per_residue.per_member_report` and leaves the values out. A run
+  without that file (no residue rows yet, or no member row matched one) stores the JSON report as
+  the script wrote it, with the members' values in `per_residue.per_member` keyed by author
+  numbering.
+- A model is queued again, even when its whole-model value is current, while its file has residue
+  rows and no current `rscc` set: one from a run with the pinned software that read that file,
+  matched to the file's current coordinate read (the set's `read_at` is that read's) or with a value
+  for as many residues as that read has rows. So a read that numbers more residues (the entry
+  gained the deposited mmCIF that maps them) queues the model once, and a new reader version that
+  gives the same rows does not. When that run gives the same whole-model value, the job stores the
+  run, its outputs and the set without a new revision of the model (the run is linked to no
+  revision); otherwise the value is replaced as above, and the set stored with it. Other structure
+  factors make the whole-model value stale, so that rescore rewrites the set too.
+- With `residue_data.sources_enabled`, the API returns the values in `residue_data` on the
+  whole-residue rows, with `residue_data_sources.rscc` source `computed` (software, run, the
+  `per_residue` parameters with the data array, resolution and script), for a revision that links
+  every file the set's run read. They replace RCSB's `rscc` on every row of that model, Deposited
+  ones included, so a model never returns both; when no row matches a value of the set, the rows
+  keep RCSB's. Rows a person sent with their own `rscc` keep it.
+
+To count the files that have residue rows and per-residue RSCC (read-only):
+
+```sql
+select producer, count(*) from residue_value_sets group by 1 order by 1;
+```
+
 ### Switching it on
 
 The job was merged off (`modelRsccJob.enabled: false`), and `backend/config/dev.yml` and
@@ -723,6 +772,8 @@ nothing.
    values against the pilot report, and the run's parameters through the API.
 4. Production PR, by daytime with deploy watching, once the database has room: each new revision
    takes about 4–5 kB (9.3 kB more for a Deposited model), about 1.7 GB for every X-ray model.
+   Run it after the residue-rows fill (see "Residue rows"): each model scored before its file has
+   residue rows is scored once more when they arrive, to store its per-residue values.
 
 Stop it with `modelRsccJob.enabled: false`, and until that deploys:
 

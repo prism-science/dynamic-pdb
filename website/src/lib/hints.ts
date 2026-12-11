@@ -198,12 +198,15 @@ export const SEQUENCE_TRACK_HINTS: Record<string, HintNote> = {
       ["computed", "From the model file: the mean occupancy of the residue's heavy atoms. A residue with alternate locations has it per location only, and an ensemble has none, so neither has a value here."],
     ],
   },
-  // openapi.yaml ResidueData.rscc.
+  // openapi.yaml ResidueData.rscc; residue_data_sources.rscc says which of the two a model has, and
+  // a model never mixes them (#241: the computed value replaces RCSB's, from model_rscc.py).
   rscc: {
     title: "RSCC",
     is: "Real-space correlation coefficient of the residue: how well the model's density agrees with the experimental map around it.",
     rows: [
       ["range", "0 to 1."],
+      ["archive", "RCSB's value from the wwPDB validation report."],
+      ["computed", "Computed with mmtbx (cctbx) from the entry's deposited structure factors: the model's 2mFo-DFc map against its Fc density, within wwPDB's resolution-dependent radius of the residue's atoms. An ensemble pools every member's atoms."],
       ["source", "As the catalogue stores it for this model. Not computed on this page."],
     ],
   },

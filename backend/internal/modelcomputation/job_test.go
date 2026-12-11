@@ -15,11 +15,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"dynamic-pdb/backend/internal/db"
 	revisions "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/mmtbx"
 	"dynamic-pdb/backend/internal/modelcomputation"
 	"dynamic-pdb/backend/internal/modelcomputation/modelcomputationtest"
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/residuevalues"
 )
 
 const (
@@ -449,7 +451,7 @@ func Test_should_retry_without_writing_when_the_report_cannot_be_stored(t *testi
 	require.NoError(t, err)
 	assert.Empty(t, test.writer.Changes)
 	assert.Equal(t, testNow.Add(modelcomputation.FirstRetryDelay), test.queue.Retried[claim.ModelID])
-	assert.Equal(t, "upload_failed: start the report upload: bucket unavailable", test.queue.Details[claim.ModelID])
+	assert.Equal(t, "upload_failed: report.json: start the report upload: bucket unavailable", test.queue.Details[claim.ModelID])
 }
 
 func Test_should_record_each_write_outcome_as_the_rows_next_step_when_the_writer_does_not_write(t *testing.T) {
@@ -532,4 +534,46 @@ func Test_should_stop_the_run_when_values_come_for_a_model_without_an_active_rev
 	require.Error(t, err)
 	assert.Empty(t, test.writer.Changes)
 	assert.Len(t, test.files.Objects, 1, "the bucket holds the model's file and no report")
+}
+
+func Test_should_store_each_other_file_as_an_output_of_the_run_and_give_the_change_its_residue_sets_when_a_computation_has_them(t *testing.T) {
+	// given: values with a second file besides the report and the model file's residue rows.
+	test := newTestJob(t, testConfig())
+	claim := test.claim(t)
+	test.queue.Claims = []models.ModelComputationClaim{claim}
+	rscc := 0.8
+	rows := []residuevalues.Row{{LabelAsymID: "A", LabelSeqID: 1, LabelCompID: "SER", Key: residuevalues.KeyLabel, RSCC: &rscc}}
+	test.computation.score = func(_ context.Context, claim models.ModelComputationClaim, _ *modelcomputation.Workspace) (modelcomputation.Verdict, error) {
+		written := values(claim, "")
+		written.OtherFiles = []modelcomputation.File{{Filename: "members.csv.gz", Format: "csv.gz", Content: []byte("gz")}}
+		written.ResidueSets = []modelcomputation.ResidueSet{{
+			ArtifactID: claim.ModelFile.ArtifactID,
+			Set:        db.RunResidueValueSet{Producer: residuevalues.ProducerRSCC, RulesVersion: "3", Rows: rows},
+		}}
+		return modelcomputation.WriteValues(written), nil
+	}
+
+	// when
+	err := test.job.Run(context.Background())
+
+	// then: the run's outputs are the report then the other file, both stored next to the model's
+	// files; the residue set is made by the same run.
+	require.NoError(t, err)
+	require.Len(t, test.writer.Changes, 1)
+	change := test.writer.Changes[0]
+	require.Len(t, change.Runs, 1)
+	outputs := change.Runs[0].Outputs
+	require.Len(t, outputs, 2)
+	assert.Equal(t, "report.json", outputs[0].Name)
+	assert.Equal(t, "json", outputs[0].Format)
+	assert.Equal(t, "members.csv.gz", outputs[1].Name)
+	assert.Equal(t, "csv.gz", outputs[1].Format)
+	key := claim.EntryID + "/models/" + claim.ModelID + "/artifacts/" + outputs[1].ID.String() + "/members.csv.gz"
+	assert.Equal(t, []byte("gz"), test.files.Objects[key])
+	assert.Equal(t, []revisions.ComputedResidueSet{{
+		RunRef:     "run",
+		ArtifactID: claim.ModelFile.ArtifactID,
+		Set:        db.RunResidueValueSet{Producer: residuevalues.ProducerRSCC, RulesVersion: "3", Rows: rows},
+	}}, change.ResidueSets)
+	assert.Equal(t, models.ModelComputationStatusDone, test.queue.Finished[claim.ModelID].Status)
 }

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,22 +24,26 @@ func Test_should_store_a_whole_model_rscc_from_the_pinned_cctbx_when_the_model_r
 		t.Skip("set " + integrationRunEnv + "=1 to run integration tests")
 	}
 
-	// given: the mmtbx job image, whose script tests pass in it, and an X-ray entry with two
+	// given: the mmtbx job image, whose script tests pass in it, and an X-ray entry with three
 	// models: one with the entry's deposited structure factors (the checksum job's copy of the
-	// RCSB file), one without any.
+	// RCSB file) and RCSB's per-residue RSCC in its rows, one without any data, and a two-member
+	// Ensemble with the same data. No file has residue rows yet.
 	root := repoRoot(t)
 	image := buildMMTBXJobImage(t, root)
 	scriptTests := runInImage(t, image, "", "python", "-m", "unittest", "discover", "-s", "/app/mmtbx/tests")
 	backendBinaryPath := buildBackend(t, root)
 	jobBinaryPath := buildModelRSCCJob(t, root)
+	indexBinaryPath := buildCoordinateIndexJob(t, root)
 	// The job queues every due model, so it runs in a schema of its own.
 	database, schemaEnv := setupMigratedSchema(t, root)
 	auth := seedUserAndIssueToken(t, database)
 	s3 := newS3Stub(t)
 	defer s3.Close()
-	backend := startBackendWithEnv(t, root, backendBinaryPath, s3.URL(), schemaEnv)
+	sourcesOn := append(append([]string{}, schemaEnv...), "DYNAMIC_PDB_RESIDUE_DATA_SOURCES_ENABLED=true")
+	backend := startBackendWithEnv(t, root, backendBinaryPath, s3.URL(), sourcesOn)
 
 	modelText, dataText := syntheticModelAndData(t, image)
+	ensembleText := syntheticEnsemble(t, image)
 	pdbID := strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", "")[:4])
 	seed := &archiveSeed{
 		t: t, database: database, s3: s3, userID: auth.UserID,
@@ -48,6 +53,7 @@ func Test_should_store_a_whole_model_rscc_from_the_pinned_cctbx_when_the_model_r
 	dataFile := seed.file("seed", pdbID+"-sf.cif", "structure_factors", "L0", "copied",
 		"https://files.rcsb.org/download/"+pdbID+"-sf.cif", dataText)
 	otherModelFile := seed.file("seed", "other.cif", "model", "L0", "upload", "", modelText)
+	ensembleFile := seed.file("seed", "ensemble.cif", "model", "L0", "upload", "", ensembleText)
 	entryID := seed.entry(map[string]any{
 		"method":        "X-ray crystallography",
 		"external_refs": map[string]any{"pdb": pdbID},
@@ -55,6 +61,9 @@ func Test_should_store_a_whole_model_rscc_from_the_pinned_cctbx_when_the_model_r
 	deposited := map[string]any{"model_type": "Deposited"}
 	scored := seed.model(entryID, 1, deposited, modelFile, []uuid.UUID{dataFile}, nil, nil)
 	withoutData := seed.model(entryID, 2, deposited, otherModelFile, nil, nil, nil)
+	ensemble := seed.model(entryID, 3, map[string]any{"model_type": "Ensemble"}, ensembleFile, []uuid.UUID{dataFile}, nil, nil)
+	setDepositedResidueData(t, database, modelFile,
+		`[{"label_asym_id": "A", "label_seq_id": 1, "label_comp_id": "ALA", "auth_asym_id": "A", "auth_seq_id": 1, "rscc": 0.42}]`)
 
 	// when: a dry run of the image's own binary, then a run whose script runs in the image
 	dryRun := runInImage(t, image, schemaEnv[0], "/app/model-rscc-job")
@@ -63,15 +72,17 @@ func Test_should_store_a_whole_model_rscc_from_the_pinned_cctbx_when_the_model_r
 	// then: the script's own tests pass in the image, and the dry run counted without writing
 	assert.Contains(t, scriptTests, "OK")
 	assert.Contains(t, dryRun, "model rscc dry run")
-	assert.Contains(t, dryRun, "models_to_queue=1")
+	assert.Contains(t, dryRun, "models_to_queue=2")
 
 	// then: the scored model has a new active revision with the run and the value
-	var status string
+	var status, detail string
 	var writtenRevision uuid.UUID
 	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
-		`select status, model_revision_id from model_computations where model_id = $1 and kind = 'model_rscc'`,
-		scored.id).Scan(&status, &writtenRevision), output)
+		`select status, model_revision_id, coalesce(detail, '') from model_computations where model_id = $1 and kind = 'model_rscc'`,
+		scored.id).Scan(&status, &writtenRevision, &detail), output)
 	assert.Equal(t, "done", status, output)
+	assert.Contains(t, detail, "per-residue rscc not stored: the file has no residue rows yet")
+	assert.Zero(t, residueValueSetCount(t, database, modelFile), "no residue rows to store values on")
 
 	var activeRevision uuid.UUID
 	var changeSummary string
@@ -110,6 +121,113 @@ func Test_should_store_a_whole_model_rscc_from_the_pinned_cctbx_when_the_model_r
 	assert.Contains(t, missing, withoutData.id)
 	assert.NotContains(t, missing, scored.id)
 	assert.Contains(t, output, "model rscc job finished")
+
+	// when: the coordinate-index job reads the files' residue rows, and the job runs again
+	indexOutput := runCoordinateIndexJob(t, root, indexBinaryPath, s3.URL(),
+		append(append([]string{}, schemaEnv...), "DYNAMIC_PDB_COORDINATE_INDEX_RESIDUE_ROWS=true"))
+	require.Equal(t, 1, residueValueSetCount(t, database, modelFile), indexOutput)
+	require.Equal(t, 1, residueValueSetCount(t, database, ensembleFile), indexOutput)
+	secondDryRun := runInImage(t, image, schemaEnv[0], "/app/model-rscc-job")
+	secondOutput := runModelRSCCJob(t, root, jobBinaryPath, image, s3.URL(), schemaEnv)
+
+	// then: both scored models are queued again for their per-residue values, though their
+	// whole-model values are current
+	assert.Contains(t, secondDryRun, "models_to_queue=2")
+	assertPerResidueRSCC(t, database, backend.URL, auth.AccessToken, entryID, scored.id, modelFile, writtenRevision, secondOutput)
+	ensembleRun := assertPerResidueRSCC(t, database, backend.URL, auth.AccessToken, entryID, ensemble.id, ensembleFile, uuid.Nil, secondOutput)
+
+	// and the scored model's rows give the computed value in place of RCSB's
+	scoredRows := modelDetail(t, backend.URL, auth.AccessToken, entryID, database, modelFile).Data.Attributes
+	require.Len(t, scoredRows.ResidueData, 1, "the revision's own rows")
+	require.NotNil(t, scoredRows.ResidueData[0].RSCC)
+	assert.Greater(t, *scoredRows.ResidueData[0].RSCC, 0.9, "computed against the model's own data, not RCSB's 0.42")
+
+	// and the Ensemble's file rows each have a value pooled over both members, whose own values
+	// are in the run's member report and not in its JSON report
+	ensembleRows := modelDetail(t, backend.URL, auth.AccessToken, entryID, database, ensembleFile).Data.Attributes
+	require.Len(t, ensembleRows.ResidueData, syntheticHelixResidues, "one whole-residue row per residue")
+	for _, row := range ensembleRows.ResidueData {
+		assert.Empty(t, row.LabelAltID)
+		assert.NotNil(t, row.RSCC, "residue %d", row.LabelSeqID)
+	}
+	assert.ElementsMatch(t, []string{
+		"input " + ensembleFile.String(), "input " + dataFile.String(),
+		"output " + memberRSCCReportName, "output model_rscc.json",
+	}, runFiles(t, database, ensembleRun.String()))
+	header, members := readMemberReport(t, runOutput(t, database, s3, ensembleRun, memberRSCCReportName))
+	assert.Equal(t, []string{"PDB_model_num", "label_asym_id", "label_seq_id", "label_comp_id", "label_alt_id", "rscc"}, header)
+	assert.Len(t, members, 2*syntheticHelixResidues)
+	var storedReport struct {
+		PerResidue map[string]any `json:"per_residue"`
+	}
+	require.NoError(t, json.Unmarshal(runOutput(t, database, s3, ensembleRun, "model_rscc.json"), &storedReport))
+	assert.Equal(t, memberRSCCReportName, storedReport.PerResidue["per_member_report"])
+	assert.NotContains(t, storedReport.PerResidue, "per_member")
+}
+
+// syntheticHelixResidues is the residue count of synthetic.py's helix (RESIDUES).
+const syntheticHelixResidues = 12
+
+// memberRSCCReportName is the run output with an Ensemble's per-member residue values.
+const memberRSCCReportName = "residue-member-rscc.csv.gz"
+
+// assertPerResidueRSCC checks that the job's second run stored a model's per-residue values under
+// a run of its own, with no new revision of the model (its whole-model value was the same), and
+// that the API names that run as their source. activeRevision, unless uuid.Nil, is the revision
+// the first run wrote. It returns the run.
+func assertPerResidueRSCC(
+	t *testing.T, database integrationDB, backendURL string, token string, entryID string,
+	modelID string, modelFile uuid.UUID, activeRevision uuid.UUID, output string,
+) uuid.UUID {
+	t.Helper()
+	var status string
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select status from model_computations where model_id = $1 and kind = 'model_rscc'`, modelID).Scan(&status), output)
+	assert.Equal(t, "done", status, output)
+
+	var runID uuid.UUID
+	var unnumbered int
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select run_id, unnumbered_residues from residue_value_sets where artifact_id = $1 and producer = 'rscc'`,
+		modelFile).Scan(&runID, &unnumbered), output)
+	assert.Zero(t, unnumbered, "every residue has a row")
+	var linked int
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select count(*) from model_revision_runs where run_id = $1`, runID).Scan(&linked))
+	assert.Zero(t, linked, "the run belongs to no revision")
+	var revisions int
+	var active uuid.UUID
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select count(*), (array_agg(id) filter (where state = 'active'))[1] from model_revisions where model_id = $1`,
+		modelID).Scan(&revisions, &active))
+	assert.Equal(t, 2, revisions, "the seeded revision and the first run's")
+	if activeRevision != uuid.Nil {
+		assert.Equal(t, activeRevision, active)
+	}
+
+	source := modelDetail(t, backendURL, token, entryID, database, modelFile).Data.Attributes.ResidueDataSources["rscc"]
+	assert.Equal(t, "computed", source.Source)
+	assert.Equal(t, "cctbx", source.SoftwareName)
+	assert.Equal(t, "2026.10", source.SoftwareVersion)
+	assert.Equal(t, runID.String(), source.RunID)
+	assert.Equal(t, modelFile.String(), source.ArtifactID)
+	mask, ok := source.Parameters["mask"].(map[string]any)
+	require.True(t, ok, "the per-residue mask: %v", source.Parameters)
+	assert.Contains(t, mask, "radius_angstrom")
+	return runID
+}
+
+// runOutput reads a run's output file of that name from the S3 stub.
+func runOutput(t *testing.T, database integrationDB, s3 *s3Stub, runID uuid.UUID, name string) []byte {
+	t.Helper()
+	var uri string
+	require.NoError(t, database.Conn.QueryRowContext(t.Context(),
+		`select artifacts.uri from run_artifacts join artifacts on artifacts.id = run_artifacts.artifact_id
+		 where run_artifacts.run_id = $1 and run_artifacts.direction = 'output' and artifacts.name = $2`,
+		runID, name).Scan(&uri))
+	body, stored := s3.body(strings.TrimPrefix(uri, s3.URL()))
+	require.True(t, stored, "%s is in our bucket at %s", name, uri)
+	return body
 }
 
 // mmtbxBaseImageOverrides maps each base-image ARG in backend/mmtbx/Dockerfile to the
@@ -197,6 +315,23 @@ func syntheticModelAndData(t *testing.T, image string) (string, string) {
 	data, err := os.ReadFile(filepath.Join(dir, "sf.cif"))
 	require.NoError(t, err)
 	return string(model), string(data)
+}
+
+// syntheticEnsemble writes a two-member Ensemble of syntheticModelAndData's helix, which that
+// helix's structure factors score.
+func syntheticEnsemble(t *testing.T, image string) string {
+	t.Helper()
+	dir := t.TempDir()
+	output, err := exec.Command(dockerCommand(), "run", "--rm",
+		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		"-v", dir+":/data", image,
+		"python", "/app/mmtbx/tests/synthetic.py", "--model", "/data/model.cif", "--data", "/data/sf.cif",
+		"--ensemble", "/data/ensemble.cif",
+	).CombinedOutput()
+	require.NoError(t, err, string(output))
+	ensemble, err := os.ReadFile(filepath.Join(dir, "ensemble.cif"))
+	require.NoError(t, err)
+	return string(ensemble)
 }
 
 func buildModelRSCCJob(t *testing.T, root string) string {

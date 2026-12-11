@@ -45,6 +45,8 @@ type RSCCResult struct {
 	Software   Software        `json:"software"`
 	Script     Script          `json:"script"`
 	Parameters *RSCCParameters `json:"parameters"`
+	// PerResidue is set for ok: one value per residue, from the same maps as Value.
+	PerResidue *RSCCPerResidue `json:"per_residue"`
 	Seconds    float64         `json:"seconds"`
 	PeakRSSMB  float64         `json:"peak_rss_mb"`
 
@@ -118,6 +120,66 @@ type RSCCParameters struct {
 		Members int     `json:"members"`
 		Mode    *string `json:"mode"`
 	} `json:"ensemble"`
+	PerResidue *RSCCPerResidueParameters `json:"per_residue"`
+}
+
+// RSCCPerResidueMethod is the mmtbx call that gives each per-residue value.
+const RSCCPerResidueMethod = "mmtbx.maps.correlation.from_map_map_atoms"
+
+// RSCCPerResidueParameters record how the per-residue values were computed: the method, the
+// maps, what a residue is, the mask, how an Ensemble's members are pooled, and for an Ensemble
+// how each member's own values are computed.
+type RSCCPerResidueParameters struct {
+	Method       string `json:"method"`
+	Map          string `json:"map"`
+	ModelDensity string `json:"model_density"`
+	Residue      string `json:"residue"`
+	Mask         struct {
+		Rule           string  `json:"rule"`
+		RadiusAngstrom float64 `json:"radius_angstrom"`
+	} `json:"mask"`
+	Pooling struct {
+		Members int    `json:"members"`
+		Rule    string `json:"rule"`
+	} `json:"pooling"`
+	// PerMember is set for an Ensemble only.
+	PerMember *RSCCPerMemberParameters `json:"per_member"`
+	// Residues is how many residues have a value.
+	Residues int `json:"residues"`
+}
+
+// RSCCPerMemberParameters record how an Ensemble member's own values are computed.
+type RSCCPerMemberParameters struct {
+	OccupancyRule string `json:"occupancy_rule"`
+	ModelDensity  string `json:"model_density"`
+	Mask          string `json:"mask"`
+}
+
+// RSCCPerResidue are the per-residue values: one per residue (an Ensemble's members pooled), and
+// for an Ensemble each member's own.
+type RSCCPerResidue struct {
+	Residues []RSCCResidue `json:"residues"`
+	// PerMember is set for an Ensemble only. A member with no occupied atom has no rows.
+	PerMember []RSCCMember `json:"per_member"`
+}
+
+// RSCCMember is one Ensemble member's own per-residue values.
+type RSCCMember struct {
+	// Model is the member's model number (pdbx_PDB_model_num).
+	Model    int           `json:"model"`
+	Residues []RSCCResidue `json:"residues"`
+}
+
+// RSCCResidue is one residue's value, keyed by author chain, residue number and insertion code.
+// ResNames has more than one name where conformers are different residues; AltLocs lists the
+// conformers scored together.
+type RSCCResidue struct {
+	Chain    string   `json:"chain"`
+	ResSeq   int      `json:"resseq"`
+	ICode    string   `json:"icode"`
+	ResNames []string `json:"resnames"`
+	AltLocs  []string `json:"altlocs"`
+	RSCC     float64  `json:"rscc"`
 }
 
 // ModelRSCC scores the model file against the structure-factor file. Both paths are relative to
@@ -191,7 +253,99 @@ func (result RSCCResult) checkValue() error {
 	case parameters.Ensemble.Members <= 0:
 		return errors.New("no ensemble member count")
 	}
+	if err := result.checkPerResidue(); err != nil {
+		return fmt.Errorf("per-residue values: %w", err)
+	}
 	return nil
+}
+
+// checkPerResidue checks an ok result's per-residue values against the method its parameters
+// record: every method field set, one value per residue, and for an Ensemble (only) each member's
+// own values.
+func (result RSCCResult) checkPerResidue() error {
+	method := result.Parameters.PerResidue
+	values := result.PerResidue
+	switch {
+	case method == nil || values == nil:
+		return errors.New("missing")
+	case method.Method != RSCCPerResidueMethod:
+		return fmt.Errorf("method %q, not %s", method.Method, RSCCPerResidueMethod)
+	case isBlank(method.Map, method.ModelDensity, method.Residue, method.Mask.Rule, method.Pooling.Rule):
+		return errors.New("a method field is blank")
+	case !(method.Mask.RadiusAngstrom > 0):
+		return errors.New("no mask radius")
+	case method.Pooling.Members != result.Parameters.Ensemble.Members:
+		return fmt.Errorf("%d members pooled, the model has %d", method.Pooling.Members, result.Parameters.Ensemble.Members)
+	case len(values.Residues) == 0 || method.Residues != len(values.Residues):
+		return fmt.Errorf("%d residues recorded, %d rows", method.Residues, len(values.Residues))
+	}
+	if err := checkResidues(values.Residues); err != nil {
+		return err
+	}
+	if method.Pooling.Members == 1 {
+		if method.PerMember != nil || values.PerMember != nil {
+			return errors.New("per-member values for a model with one member")
+		}
+		return nil
+	}
+	return checkMembers(method, values.PerMember)
+}
+
+// checkMembers checks an Ensemble's per-member values: the method recorded, and one entry per
+// member, each numbered once, with valid rows (none for a member with no occupied atom).
+func checkMembers(method *RSCCPerResidueParameters, members []RSCCMember) error {
+	switch {
+	case method.PerMember == nil:
+		return errors.New("an Ensemble without its per-member method")
+	case isBlank(method.PerMember.OccupancyRule, method.PerMember.ModelDensity, method.PerMember.Mask):
+		return errors.New("a per-member method field is blank")
+	case len(members) != method.Pooling.Members:
+		return fmt.Errorf("%d members' values, %d members", len(members), method.Pooling.Members)
+	}
+	numbers := make(map[int]bool, len(members))
+	for _, member := range members {
+		if numbers[member.Model] {
+			return fmt.Errorf("member %d listed twice", member.Model)
+		}
+		numbers[member.Model] = true
+		if err := checkResidues(member.Residues); err != nil {
+			return fmt.Errorf("member %d: %w", member.Model, err)
+		}
+	}
+	return nil
+}
+
+// checkResidues checks rows of per-residue values: each residue once, named, with a correlation
+// between -1 and 1.
+func checkResidues(residues []RSCCResidue) error {
+	type key struct {
+		chain  string
+		resSeq int
+		iCode  string
+	}
+	seen := make(map[key]bool, len(residues))
+	for _, residue := range residues {
+		k := key{chain: residue.Chain, resSeq: residue.ResSeq, iCode: residue.ICode}
+		switch {
+		case seen[k]:
+			return fmt.Errorf("residue %s %d%s listed twice", residue.Chain, residue.ResSeq, residue.ICode)
+		case len(residue.ResNames) == 0:
+			return fmt.Errorf("residue %s %d%s has no name", residue.Chain, residue.ResSeq, residue.ICode)
+		case math.IsNaN(residue.RSCC) || residue.RSCC < -1 || residue.RSCC > 1:
+			return fmt.Errorf("residue %s %d%s: rscc %v is not between -1 and 1", residue.Chain, residue.ResSeq, residue.ICode, residue.RSCC)
+		}
+		seen[k] = true
+	}
+	return nil
+}
+
+func isBlank(fields ...string) bool {
+	for _, field := range fields {
+		if strings.TrimSpace(field) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func isNoValueReason(reason string) bool {

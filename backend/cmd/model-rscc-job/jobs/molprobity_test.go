@@ -18,11 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"dynamic-pdb/backend/cmd/model-rscc-job/jobs"
+	"dynamic-pdb/backend/internal/db"
 	revisions "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/mmtbx"
 	"dynamic-pdb/backend/internal/modelcomputation"
 	"dynamic-pdb/backend/internal/modelcomputation/modelcomputationtest"
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/residuevalues"
 )
 
 const (
@@ -151,9 +153,17 @@ func rsccResult() mmtbx.RSCCResult {
 		Software:   mmtbx.Software{Name: "cctbx", Version: modelcomputationtest.PinnedVersion},
 		Script:     mmtbx.Script{Name: mmtbx.RSCCScript, Version: "1", SHA256: strings.Repeat("c", 64)},
 		Parameters: parameters,
+		PerResidue: &mmtbx.RSCCPerResidue{},
 		Report:     []byte(`{"status":"ok","value":0.9666}`),
 		Command:    "/opt/conda/bin/python /app/mmtbx/model_rscc.py --model model.cif --data structure_factors.cif",
 	}
+}
+
+// noResidueRows is a database where no model file has residue rows yet.
+type noResidueRows struct{}
+
+func (noResidueRows) Get(context.Context, uuid.UUID, residuevalues.Producer) (*models.ResidueValueSet, error) {
+	return nil, db.ErrResidueValueSetNotFound
 }
 
 func testConfig(t *testing.T) modelcomputation.Config {
@@ -214,7 +224,7 @@ func newTestJob(t *testing.T) testJob {
 func newModelRSCCJob(t *testing.T) testJob {
 	t.Helper()
 	test := newFakes(t)
-	job, err := jobs.NewModelRSCCJob(test.rsccQueue, test.files, test.scorer, test.writer, testConfig(t),
+	job, err := jobs.NewModelRSCCJob(test.rsccQueue, test.files, test.scorer, noResidueRows{}, test.writer, testConfig(t),
 		slog.New(slog.DiscardHandler), modelcomputation.Calculator{Computation: test.molProbity, Queue: test.queue})
 	require.NoError(t, err)
 	job.SetClock(func() time.Time { return testNow })

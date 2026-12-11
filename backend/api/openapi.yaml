@@ -5,7 +5,7 @@ info:
   # The Dynamic PDB Schema version this API enforces (docs/schema/dynamic-pdb-schema-v<version>.md).
   # Every response carries it in Dynamic-PDB-Schema-Version, and info.version in
   # Dynamic-PDB-API-Version. A test keeps it equal to the schema doc's title and change log.
-  x-dynamic-pdb-schema-version: "0.4.1"
+  x-dynamic-pdb-schema-version: "0.5.0"
   description: |
     Dynamic PDB exposes deposited structural biology data, derived models, the
     programs that produced them, and evaluation metrics through a versioned
@@ -6090,6 +6090,12 @@ components:
         rscc:
           type: number
           format: double
+          description: >
+            The residue's real-space correlation coefficient, on its whole-residue row only.
+            residue_data_sources.rscc says where it comes from: copied from the wwPDB validation
+            report (rcsb), or computed by Dynamic PDB with mmtbx from the entry's deposited
+            structure factors (computed), whose parameters name the map, model density, mask
+            radius and data array. A revision never mixes the two.
         b_iso:
           type: number
           format: double
@@ -6175,7 +6181,9 @@ components:
             which atoms, how they are averaged, and how the file's residues were numbered
             (file_residue_key, the numbering of the file as a whole; residue_mapping and
             residue_mapping_file, the deposited mmCIF that mapped them). Each row gives its own
-            numbering in residue_key.
+            numbering in residue_key. For rscc: the per-residue rule (map, model_density,
+            residue, mask with its radius_angstrom, pooling of an Ensemble's members,
+            matched_to), with the data array (data), resolution and script it ran on.
         artifact_id:
           type: string
           format: uuid

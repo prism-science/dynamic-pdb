@@ -76,6 +76,41 @@ func (r *ResidueValueSetsRepository) Get(
 	artifactID uuid.UUID,
 	producer residuevalues.Producer,
 ) (*models.ResidueValueSet, error) {
+	return r.get(ctx, artifactID, producer, "", nil)
+}
+
+// GetForRevision is the file's residue value set from that producer (Get) when the model revision
+// links every other file the set's run read (model_revision_artifacts), and
+// ErrResidueValueSetNotFound otherwise. A per-residue rscc set read the file and the deposited
+// structure factors: when the revision no longer links those data (it removed or replaced them, or
+// another model that shares the file has other data), the values are not the revision's.
+func (r *ResidueValueSetsRepository) GetForRevision(
+	ctx context.Context,
+	revisionID uuid.UUID,
+	artifactID uuid.UUID,
+	producer residuevalues.Producer,
+) (*models.ResidueValueSet, error) {
+	return r.get(ctx, artifactID, producer, `
+			    and not exists (
+			      select 1 from run_artifacts input
+			      where input.run_id = sets.run_id and input.direction = 'input'
+			        and input.artifact_id <> sets.artifact_id
+			        and not exists (
+			          select 1 from model_revision_artifacts link
+			          where link.model_revision_id = $3 and link.artifact_id = input.artifact_id
+			        )
+			    )`, &revisionID)
+}
+
+// get reads the file's set from that producer, with condition (on "sets", whose $3 is revisionID
+// when given) added to the lookup.
+func (r *ResidueValueSetsRepository) get(
+	ctx context.Context,
+	artifactID uuid.UUID,
+	producer residuevalues.Producer,
+	condition string,
+	revisionID *uuid.UUID,
+) (*models.ResidueValueSet, error) {
 	if err := producer.Validate(); err != nil {
 		return nil, fmt.Errorf("get residue value set: %w", err)
 	}
@@ -85,9 +120,13 @@ func (r *ResidueValueSetsRepository) Get(
 			  from residue_value_sets sets
 			  join runs on runs.id = sets.run_id
 			  join artifacts on artifacts.id = sets.artifact_id
-			  where sets.artifact_id = $1 and sets.producer = $2`
+			  where sets.artifact_id = $1 and sets.producer = $2` + condition
+	args := []any{artifactID, string(producer)}
+	if revisionID != nil {
+		args = append(args, *revisionID)
+	}
 	var row residueValueSetRow
-	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &row, query, artifactID, string(producer)); err != nil {
+	if err := r.queriers.Querier(ctx, r.db).GetContext(ctx, &row, query, args...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrResidueValueSetNotFound
 		}
@@ -244,6 +283,87 @@ func (r *ResidueValueSetsRepository) replace(
 		write.UnnumberedResidues, mapping, mappingCheckedAt, data)
 	if err != nil {
 		return fmt.Errorf("store residue value set: %w", err)
+	}
+	return nil
+}
+
+// RunResidueValueSet is a producer's rows of a model file stored under a run another write creates:
+// the model RSCC job's per-residue RSCC, under the run that computed it with the whole-model value.
+// Its rows are whole-residue rows, each with the producer's value; the residues of the producer
+// that matched no row of the file are counted, not stored.
+type RunResidueValueSet struct {
+	Producer          residuevalues.Producer
+	RulesVersion      string
+	Rows              []residuevalues.Row
+	UnmatchedResidues int
+	// MatchedReadAt is the read_at of the coordinate read whose rows the set's rows were matched
+	// to. It is stored as the set's read_at, so a later read of the file, which may number residues
+	// the set has no value for, shows (residueRSCCDueCondition).
+	MatchedReadAt time.Time
+}
+
+// check refuses a set a run does not store: a producer whose rows a read stores with a run of its
+// own (replace), a row that is not a whole residue or lacks the producer's value.
+func (set RunResidueValueSet) check() error {
+	switch set.Producer {
+	case residuevalues.ProducerRSCC:
+	case residuevalues.ProducerCoordinateRead:
+		return fmt.Errorf("residue value set: producer %s is stored by the coordinate read", set.Producer)
+	default:
+		if err := set.Producer.Validate(); err != nil {
+			return fmt.Errorf("residue value set: %w", err)
+		}
+		return fmt.Errorf("residue value set: producer %s has no rule for a run's rows", set.Producer)
+	}
+	switch {
+	case set.MatchedReadAt.IsZero():
+		return errors.New("residue value set: no coordinate read the rows were matched to")
+	case set.RulesVersion == "":
+		return errors.New("residue value set: no rules version")
+	case set.UnmatchedResidues < 0:
+		return fmt.Errorf("residue value set: %d unmatched residues", set.UnmatchedResidues)
+	}
+	for index, row := range set.Rows {
+		if !row.IsWholeResidue() {
+			return fmt.Errorf("residue value set: row %d (%s %d) is a conformer row", index, row.LabelAsymID, row.LabelSeqID)
+		}
+		if row.RSCC == nil {
+			return fmt.Errorf("residue value set: row %d (%s %d) has no rscc", index, row.LabelAsymID, row.LabelSeqID)
+		}
+	}
+	return nil
+}
+
+// StoreForRun stores a producer's rows of a model file under runID, which the caller created,
+// replacing what the file held from that producer: the rows then belong to the latest run, and
+// the earlier run keeps its own files and links. The set has no residue mapping: its rows carry the
+// numbering of the coordinate read they were matched to, whose read_at is the set's
+// (MatchedReadAt). It must run inside a transaction.
+func (r *ResidueValueSetsRepository) StoreForRun(
+	ctx context.Context,
+	artifactID uuid.UUID,
+	set RunResidueValueSet,
+	runID uuid.UUID,
+) error {
+	if err := set.check(); err != nil {
+		return err
+	}
+	data, err := residuevalues.Encode(set.Rows)
+	if err != nil {
+		return fmt.Errorf("encode residue rows: %w", err)
+	}
+	_, err = r.queriers.Querier(ctx, r.db).ExecContext(ctx,
+		`insert into residue_value_sets(artifact_id, producer, run_id, rules_version, read_at, residues, conformer_rows,
+		                                unnumbered_residues, residue_mapping, residue_mapping_checked_at, data)
+		 values ($1, $2, $3, $4, $5, $6, 0, $7, null, null, $8)
+		 on conflict (artifact_id, producer) do update
+		 set run_id = excluded.run_id, rules_version = excluded.rules_version, read_at = excluded.read_at,
+		     residues = excluded.residues, conformer_rows = excluded.conformer_rows,
+		     unnumbered_residues = excluded.unnumbered_residues, residue_mapping = null,
+		     residue_mapping_checked_at = null, data = excluded.data`,
+		artifactID, string(set.Producer), runID, set.RulesVersion, set.MatchedReadAt, len(set.Rows), set.UnmatchedResidues, data)
+	if err != nil {
+		return fmt.Errorf("store %s residue value set: %w", set.Producer, err)
 	}
 	return nil
 }
