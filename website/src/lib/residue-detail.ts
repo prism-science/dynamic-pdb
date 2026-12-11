@@ -1,5 +1,10 @@
-import type { ResidueData } from "@/lib/api/entries";
+import type { ResidueData, ResidueDataSources } from "@/lib/api/entries";
 import type { ChainAgreement } from "@/lib/model-agreement";
+import { wholeResidueRowAt, wholeResidueRows } from "@/lib/residue-rows";
+import {
+  COMPUTED_IN_THIS_PAGE,
+  residueValueSourceLabel,
+} from "@/lib/residue-value-source";
 import type { Span, StructureResidues } from "@/lib/structure-tracks";
 
 /**
@@ -65,6 +70,12 @@ export type ResidueContext = {
   structure: StructureResidues | null;
   /** The entry's stored per-residue records for this chain. */
   residueData: ResidueData[];
+  /** Whether the stored B-factor comes before the coordinates' one, as on the
+   *  board's B-factor row (SequenceChain.bFactorFromStoredRows). */
+  bFactorFromStoredRows: boolean;
+  /** How the model's stored per-residue values were obtained, one source per
+   *  field; absent when the API gave none. */
+  residueDataSources?: ResidueDataSources;
   agreement: ChainAgreement | null;
 };
 
@@ -79,9 +90,7 @@ export function residueDetail(
     return null;
   }
   const { structure, agreement } = context;
-  const stored = context.residueData.find(
-    (residue) => residue.label_seq_id === position,
-  );
+  const stored = wholeResidueRowAt(context.residueData, position);
   const letter = context.sequence?.[position - 1] ?? null;
   const name = structure?.names.get(position) ?? stored?.label_comp_id ?? null;
 
@@ -91,7 +100,11 @@ export function residueDetail(
     position,
     title: name ? `${name} ${position}` : `${letter ?? "Residue"} ${position}`,
     groups: [
-      thisModel(structure, position, stored),
+      thisModel(structure, position, stored, {
+        sources: context.residueDataSources,
+        bFactorFromStoredRows: context.bFactorFromStoredRows,
+        wholeRows: wholeResidueRows(context.residueData),
+      }),
       validation(stored),
       betweenModels(agreement, position),
     ]
@@ -104,10 +117,46 @@ function filled(drafts: Draft[]): ResidueFact[] {
   return drafts.filter((draft): draft is ResidueFact => draft.value !== null);
 }
 
+/** What the model's stored rows say about themselves, beyond one residue's
+ *  values. */
+type StoredRowsInfo = {
+  /** How the stored values were obtained, one source per field. */
+  sources: ResidueDataSources | undefined;
+  /** Whether the stored B-factor comes before the coordinates' one. */
+  bFactorFromStoredRows: boolean;
+  /** The chain's whole-residue rows, in order. */
+  wholeRows: ResidueData[];
+};
+
+/**
+ * The value of the first whole-residue row at a position that has a finite
+ * one. The page draws residues 52 and 52A at one position, and the sequence
+ * panel's rows show the first value there (sequence-tracks.ts
+ * firstAtEachPosition, storedBFactorsBySequence), so the panel does too.
+ */
+function firstStoredValueAt(
+  wholeRows: ResidueData[],
+  position: number,
+  value: (row: ResidueData) => number | undefined,
+): number | undefined {
+  for (const row of wholeRows) {
+    const found = value(row);
+    if (
+      row.label_seq_id === position &&
+      found !== undefined &&
+      Number.isFinite(found)
+    ) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
 function thisModel(
   structure: StructureResidues | null,
   position: number,
   stored: ResidueData | undefined,
+  storedRows: StoredRowsInfo,
 ): { key: string; title: string; facts: Draft[] } {
   const facts: Draft[] = [
     {
@@ -136,7 +185,16 @@ function thisModel(
     });
   }
 
-  const bFactor = structure?.bFactor.get(position) ?? stored?.b_iso ?? null;
+  const computedBFactor = structure?.bFactor.get(position);
+  const storedBFactor = firstStoredValueAt(
+    storedRows.wholeRows,
+    position,
+    (row) => row.b_iso,
+  );
+  const bFactor =
+    (storedRows.bFactorFromStoredRows
+      ? (storedBFactor ?? computedBFactor)
+      : (computedBFactor ?? storedBFactor)) ?? null;
   facts.push({
     key: "b_iso",
     label: "B-factor",
@@ -153,19 +211,51 @@ function thisModel(
     note: "as the entry records it, over the whole residue",
   });
 
-  const rmsf = structure?.rmsf.get(position) ?? stored?.rmsf ?? null;
-  facts.push({
-    key: "rmsf",
-    label: "RMSF",
-    field: "rmsf",
-    value: rmsf === null ? null : `${rmsf.toFixed(2)} Å`,
-    note: "across the members of this ensemble",
-  });
+  facts.push(rmsfFact(structure, position, storedRows));
 
   return {
     key: "model",
     title: "Model",
     facts,
+  };
+}
+
+/**
+ * The residue's RMSF, with where it came from on the tooltip.
+ *
+ * Stored values win: Dynamic PDB computed them from the model file and the
+ * API says how. Without any for the chain, the values this page worked out
+ * from the file it loaded stand in, labelled as such -- the two follow the
+ * same rule, but only the stored ones are what the API gives to everyone else.
+ * The choice is made for the whole chain, and the stored value is the first
+ * row's with one at the position, as the sequence panel's RMSF row makes them
+ * (sequence-tracks.ts), so a residue the stored rows leave out shows no RMSF
+ * rather than the page's.
+ */
+function rmsfFact(
+  structure: StructureResidues | null,
+  position: number,
+  storedRows: StoredRowsInfo,
+): Draft {
+  const isStored = storedRows.wholeRows.some((row) =>
+    Number.isFinite(row.rmsf),
+  );
+  const value = isStored
+    ? (firstStoredValueAt(storedRows.wholeRows, position, (row) => row.rmsf) ??
+      null)
+    : (structure?.rmsf.get(position) ?? null);
+  const source = isStored
+    ? residueValueSourceLabel(storedRows.sources?.rmsf)
+    : COMPUTED_IN_THIS_PAGE;
+  return {
+    key: "rmsf",
+    label: "RMSF",
+    field: "rmsf",
+    value: value === null ? null : `${value.toFixed(2)} Å`,
+    note:
+      source === null
+        ? "across the members of this ensemble"
+        : `across the members of this ensemble; ${source}`,
   };
 }
 

@@ -19,6 +19,7 @@ import (
 
 	internaljobs "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/services/cdn"
 	"dynamic-pdb/lib/cif"
 )
 
@@ -79,10 +80,11 @@ type fakeQueue struct {
 	conformerPages   []models.RequeuedSetsPage
 	conformerAfter   []uuid.UUID
 	conformerVersion []string
-	// ensembleTypeSince records each RequeueForEnsembleTypeChanges call, depositedFilesSince each
-	// RequeueForDepositedFiles call.
-	ensembleTypeSince   []time.Time
-	depositedFilesSince []time.Time
+	// ensembleTypeSince records each RequeueForEnsembleTypeChanges call, depositedFilesSince and
+	// depositedFilesRetries each RequeueForDepositedFiles call.
+	ensembleTypeSince     []time.Time
+	depositedFilesSince   []time.Time
+	depositedFilesRetries []models.ResidueMappingRetries
 	// deposited is what DepositedFileOf answers for each model file; depositedErr fails it;
 	// depositedAsked records each call.
 	deposited      map[uuid.UUID]*models.DepositedFile
@@ -96,6 +98,24 @@ type fakeQueue struct {
 	savedMembers  map[uuid.UUID]*int
 	// calls records the order of the fill and claim calls a run makes.
 	calls []string
+	// rowPages are the residue-rows fill's pages, served in order; rowAfter and rowVersion record
+	// each request. savedRows records the residue rows each save was asked to store (nil for none).
+	rowPages   []models.RequeuedSetsPage
+	rowAfter   []uuid.UUID
+	rowVersion []string
+	savedRows  map[uuid.UUID]*StoredResidueRows
+	// rowArchiveCopies records whether each residue-rows fill request took archive copies too.
+	rowArchiveCopies []bool
+	// fileModels is what ModelOfFile answers for each model file; fileModelErr fails it.
+	fileModels   map[uuid.UUID]*models.FileModel
+	fileModelErr error
+}
+
+func (q *fakeQueue) ModelOfFile(_ context.Context, artifactID uuid.UUID) (*models.FileModel, error) {
+	if q.fileModelErr != nil {
+		return nil, q.fileModelErr
+	}
+	return q.fileModels[artifactID], nil
 }
 
 func (q *fakeQueue) AddMissingSince(_ context.Context, since time.Time, archiveFiles bool) (int64, error) {
@@ -133,8 +153,14 @@ func (q *fakeQueue) DepositedFileOf(_ context.Context, artifactID uuid.UUID) (*m
 	return q.deposited[artifactID], nil
 }
 
-func (q *fakeQueue) RequeueForDepositedFiles(_ context.Context, since time.Time, _ time.Time) (int64, error) {
+func (q *fakeQueue) RequeueForDepositedFiles(
+	_ context.Context,
+	since time.Time,
+	_ time.Time,
+	retries models.ResidueMappingRetries,
+) (int64, error) {
 	q.depositedFilesSince = append(q.depositedFilesSince, since)
+	q.depositedFilesRetries = append(q.depositedFilesRetries, retries)
 	return 0, nil
 }
 
@@ -165,6 +191,25 @@ func (q *fakeQueue) RequeueForMemberCountsAfter(_ context.Context, after uuid.UU
 	return page, nil
 }
 
+func (q *fakeQueue) RequeueForResidueRowsAfter(
+	_ context.Context,
+	after uuid.UUID,
+	_ int,
+	version string,
+	archiveCopies bool,
+	_ time.Time,
+) (models.RequeuedSetsPage, error) {
+	q.rowAfter = append(q.rowAfter, after)
+	q.rowVersion = append(q.rowVersion, version)
+	q.rowArchiveCopies = append(q.rowArchiveCopies, archiveCopies)
+	if len(q.rowPages) == 0 {
+		return models.RequeuedSetsPage{}, nil
+	}
+	page := q.rowPages[0]
+	q.rowPages = q.rowPages[1:]
+	return page, nil
+}
+
 func (q *fakeQueue) ClaimDue(_ context.Context, _ time.Time, limit int, _ time.Duration, maxAttempts int) ([]models.CoordinateIndexClaim, error) {
 	q.maxAttempts = maxAttempts
 	q.calls = append(q.calls, "claim")
@@ -187,6 +232,7 @@ func (q *fakeQueue) Save(
 	mapping *models.FileResidueMapping,
 	readAt time.Time,
 	conformers bool,
+	rows *StoredResidueRows,
 ) (SavedIndex, error) {
 	q.saveConformers = append(q.saveConformers, conformers)
 	if q.saveErr != nil {
@@ -210,6 +256,16 @@ func (q *fakeQueue) Save(
 		q.savedMembers = map[uuid.UUID]*int{}
 	}
 	q.savedMembers[artifactID] = read.MemberCount()
+	if rows != nil {
+		// What DatabaseQueue.Save stores must convert.
+		if _, err := residueValueSetWrite(*rows); err != nil {
+			return SavedIndex{}, err
+		}
+	}
+	if q.savedRows == nil {
+		q.savedRows = map[uuid.UUID]*StoredResidueRows{}
+	}
+	q.savedRows[artifactID] = rows
 	q.saved[artifactID] = savedIndex{index: index, readAt: readAt}
 	return index, nil
 }
@@ -224,6 +280,47 @@ type fakeFiles struct {
 	// failAfter makes reading a key fail with readErr once its contents are read.
 	failAfter map[string]bool
 	readErr   error
+	// written holds each object stored by key; writeErr fails every write.
+	written  map[string][]byte
+	writeErr error
+}
+
+func (f *fakeFiles) CopyKey(file cdn.FileUpload) (string, error) {
+	return file.EntryID + "/models/" + file.ModelID + "/artifacts/" + file.ArtifactID + "/" + file.OriginalFilename, nil
+}
+
+func (f *fakeFiles) NewWriter(_ context.Context, key string) (cdn.ObjectWriter, error) {
+	return &fakeWriter{files: f, key: key}, nil
+}
+
+func (f *fakeFiles) URL(key string) (string, error) {
+	return bucketPrefix + key, nil
+}
+
+// fakeWriter stores its bytes in its fakeFiles on Complete.
+type fakeWriter struct {
+	files   *fakeFiles
+	key     string
+	content bytes.Buffer
+}
+
+func (w *fakeWriter) Write(content []byte) (int, error) {
+	if w.files.writeErr != nil {
+		return 0, w.files.writeErr
+	}
+	return w.content.Write(content)
+}
+
+func (w *fakeWriter) Complete() error {
+	if w.files.written == nil {
+		w.files.written = map[string][]byte{}
+	}
+	w.files.written[w.key] = w.content.Bytes()
+	return nil
+}
+
+func (w *fakeWriter) Abort() error {
+	return nil
 }
 
 // failingReader returns its contents, then err.
@@ -848,6 +945,8 @@ func Test_should_look_for_usable_deposited_files_only_when_residue_counts_are_on
 		require.NoError(t, err)
 		if countsOn {
 			assert.Equal(t, []time.Time{testNow.Add(-cfg.RecentWindow)}, queue.depositedFilesSince)
+			assert.Equal(t, []models.ResidueMappingRetries{{Counts: true}}, queue.depositedFilesRetries,
+				"only the counts' outcomes, while no rows are stored")
 		} else {
 			assert.Empty(t, queue.depositedFilesSince)
 		}

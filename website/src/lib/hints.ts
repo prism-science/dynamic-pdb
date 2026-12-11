@@ -125,14 +125,14 @@ export const EVALUATIONS_HINT: HintNote = {
     ["RSCC", "Good from 0.90, poor below 0.80."],
     ["Clashscore", "Good below 10, poor from 20."],
     ["MolProbity", "Good below 2, poor from 3."],
-    ["source", "Stored with each model as its source reported them, not recomputed here."],
+    ["source", "Stored as the model's source reported them. Where the source gave none, an RSCC, clashscore or MolProbity score may be computed with cctbx; the model's runs record which."],
   ],
 };
 
 /** lib/model-metrics.ts metricSpecs; components/ScopeRail.tsx. */
 export const MODEL_FIGURES_HINT: HintNote = {
   title: "Model figures",
-  is: "Each model's validation figures as the catalogue stores them, not recomputed here.",
+  is: "Each model's validation figures as the catalogue stores them: as the model's source reported them, or computed here with cctbx where the source gave none.",
   rows: [
     ["amber, red", "A value past the two fixed thresholds below."],
     ["R-work, R-free", "0.25 and 0.30."],
@@ -172,23 +172,30 @@ export const SEQUENCE_TRACK_HINTS: Record<string, HintNote> = {
       ["region", "A run of three or more residues at 0.5 Å or more."],
     ],
   },
-  // lib/structure-tracks.ts: mean of B_iso_or_equiv over every ATOM row of the residue.
+  // lib/structure-tracks.ts: sum(occupancy x B_iso_or_equiv) / sum(occupancy) over the residue's
+  // heavy ATOM rows, the stored residue rows' weighted_mean (lib/cif valueSums). The stored value
+  // is drawn first when it is that rule (residue-rows.ts storedBFactorIsWeightedMean).
   bfactor: {
     title: "B-factor",
-    is: "Mean B-factor over the residue's atoms in this model's file.",
+    is: "Occupancy-weighted mean B-factor over the residue's heavy atoms in this model's file.",
     rows: [
       ["unit", "Å²."],
-      ["over", "Every alternate location and ensemble member."],
+      ["over", "Every alternate location and ensemble member; hydrogens are left out."],
+      ["source", "The catalogue's value where it computed this one from the file; otherwise computed on this page by the same rule."],
       ["bars", "From the chain's lowest value to its highest, so heights do not compare between chains or models."],
     ],
   },
-  // openapi.yaml ResidueData.occupancy; schema v0.2.0 leaves the aggregation open.
+  // openapi.yaml ResidueData.occupancy on the whole-residue row; schema v0.4.0: archive rows keep
+  // RCSB's AVERAGE_OCCUPANCY; rows computed from a model file give a residue without alternate
+  // locations its mean heavy-atom occupancy, a split residue its occupancy per conformer only, and
+  // an ensemble none.
   occupancy: {
     title: "Occupancy",
     is: "Occupancy as the catalogue stores it for the residue.",
     rows: [
       ["range", "0 to 1."],
-      ["open", "The schema does not yet fix how it is aggregated over the residue's atoms and alternate locations."],
+      ["archive", "RCSB's average occupancy over the residue's atoms."],
+      ["computed", "From the model file: the mean occupancy of the residue's heavy atoms. A residue with alternate locations has it per location only, and an ensemble has none, so neither has a value here."],
     ],
   },
   // openapi.yaml ResidueData.rscc.
@@ -200,15 +207,17 @@ export const SEQUENCE_TRACK_HINTS: Record<string, HintNote> = {
       ["source", "As the catalogue stores it for this model. Not computed on this page."],
     ],
   },
-  // lib/structure-tracks.ts: per-atom positional spread across MODEL frames, no superposition.
+  // lib/structure-tracks.ts: per-atom positional spread across MODEL frames, no superposition; the
+  // stored value (lib/cif rmsf.go) also takes an ensemble of altloc letters.
   rmsf: {
     title: "RMSF",
     is: "Root-mean-square fluctuation across the members of the ensemble.",
     rows: [
       ["unit", "Å."],
-      ["what", "The spread of each heavy atom's position over the MODEL frames, averaged over the residue."],
+      ["what", "The spread of each heavy atom's position over the ensemble's members, averaged over the residue."],
+      ["members", "Computed on this page: the MODEL frames. Stored by the catalogue: the MODEL frames, or the alternate locations every residue carries."],
       ["frames", "Used as written, without superposing them."],
-      ["stored", "The catalogue's value is shown where it has one."],
+      ["stored", "Where the catalogue has values for the chain, they are shown, and a residue it has none for shows none."],
     ],
   },
   // lib/structure-tracks.ts unobservedSpans.

@@ -73,8 +73,6 @@ spec:
                   value: {{ .Values.coordinateIndexJob.fill | quote }}
                 - name: DYNAMIC_PDB_COORDINATE_INDEX_RESIDUE_FILL
                   value: {{ .Values.coordinateIndexJob.residueFill | quote }}
-                - name: DYNAMIC_PDB_COORDINATE_INDEX_MEMBER_COUNT_FILL
-                  value: {{ .Values.coordinateIndexJob.memberCountFill | quote }}
               resources:
                 {{- toYaml .Values.coordinateIndexJob.resources | nindent 16 }}
 {{- end }}

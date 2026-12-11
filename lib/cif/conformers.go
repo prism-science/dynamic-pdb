@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -109,19 +110,105 @@ func (counts ConformerCounts) AltlocFraction() (float64, bool) {
 	return float64(counts.MultiConformerResidues) / float64(counts.Residues), true
 }
 
-// conformerResidue is one residue of the first model: its type, and the highest heavy-atom
-// occupancy of each alternate location letter. author is set for a residue keyed by author
-// numbering, so a mapping can give it label numbering. authorOfLabel is the author numbering the
-// rows of a residue keyed by label numbering give (authorIdentity), empty when they give none: a
-// mapped residue merges with it only when both name the same author residue.
+// conformerResidue is one residue of the first model: its type, its alternate location letters,
+// and the sums its residue rows take their values from. author is set for a residue keyed by author
+// numbering, so a mapping can give it label numbering; label is the file's label numbering of a
+// residue keyed by label numbering. authorOfLabel is the author numbering the rows of a residue
+// keyed by label numbering give (authorIdentity), empty when they give none: a mapped residue merges
+// with it only when both name the same author residue.
 type conformerResidue struct {
 	compound      string
-	occupancy     map[string]float64
+	letters       map[string]*letterTally
 	author        *authorResidue
+	label         labelResidue
 	authorOfLabel string
-	// letterOrder holds, for each letter in occupancy, when the first model first gave it: lower is
+	// letterOrder holds, for each letter in letters, when the first model first gave it: lower is
 	// earlier in the file (Members.Letters). Residues merged by a mapping do not have it.
 	letterOrder map[string]int
+	// whole sums the residue's heavy atoms in every conformer and model frame: the values of its
+	// whole-residue row.
+	whole valueSums
+	// members sums the residue's atoms, hydrogens included, per model frame, in frame order, for
+	// the member report (ResidueRows.MemberRows): one entry per frame with an atom of the residue,
+	// of which only those with a heavy atom give report rows.
+	members []memberSums
+}
+
+// memberSums is a residue's atoms in one model frame, summed as wwPDB's validation report sums them:
+// every atom, hydrogens and deuteriums included, for OWAB; every atom but hydrogen, deuterium kept,
+// for the average occupancy. heavy says the member has a heavy atom of the residue; letters are the
+// alternate location letters its heavy atoms carry, in the order read, at most
+// maxAltPositionsPerResidue (the report repeats the residue's values on each letter's row, so a
+// letter past the limit only loses a repeated row).
+type memberSums struct {
+	frame           int
+	every           valueSums
+	withoutHydrogen valueSums
+	heavy           bool
+	letters         []string
+}
+
+func (m *memberSums) add(atom polymerAtom) {
+	m.every.add(atom)
+	if !isProtiumAtom(atom.element, atom.atomName) {
+		m.withoutHydrogen.add(atom)
+	}
+	if isHydrogenAtom(atom.element, atom.atomName) {
+		return
+	}
+	m.heavy = true
+	if atom.altID != "" && !slices.Contains(m.letters, atom.altID) && len(m.letters) < maxAltPositionsPerResidue {
+		m.letters = append(m.letters, strings.Clone(atom.altID))
+	}
+}
+
+// plus is both members' atoms together: m's letters first, then other's new ones, up to the limit.
+// It shares no letters slice with either.
+func (m memberSums) plus(other memberSums) memberSums {
+	letters := slices.Clone(m.letters)
+	for _, letter := range other.letters {
+		if !slices.Contains(letters, letter) && len(letters) < maxAltPositionsPerResidue {
+			letters = append(letters, letter)
+		}
+	}
+	return memberSums{
+		frame: m.frame, every: m.every.plus(other.every), withoutHydrogen: m.withoutHydrogen.plus(other.withoutHydrogen),
+		heavy: m.heavy || other.heavy, letters: letters,
+	}
+}
+
+// mergeMembers is the members of two parts of one residue, each in frame order: one entry per frame
+// either has, the two parts' atoms pooled where both have the frame.
+func mergeMembers(left []memberSums, right []memberSums) []memberSums {
+	merged := make([]memberSums, 0, len(left)+len(right))
+	for len(left) > 0 || len(right) > 0 {
+		switch {
+		case len(right) == 0 || (len(left) > 0 && left[0].frame < right[0].frame):
+			merged = append(merged, left[0].plus(memberSums{}))
+			left = left[1:]
+		case len(left) == 0 || right[0].frame < left[0].frame:
+			merged = append(merged, right[0].plus(memberSums{}))
+			right = right[1:]
+		default:
+			merged = append(merged, left[0].plus(right[0]))
+			left, right = left[1:], right[1:]
+		}
+	}
+	return merged
+}
+
+// frameModel is a model frame with a heavy atom of a residue, and the model number the file gives
+// it (the member report's PDB_model_num).
+type frameModel struct {
+	frame int
+	model string
+}
+
+// letterTally is one alternate location letter of a residue, from the heavy atoms of the first model
+// that carry it: the highest occupancy (conformer counts) and the sums of its conformer row.
+type letterTally struct {
+	highest float64
+	sums    valueSums
 }
 
 // authorResidue is a residue's author numbering and type, as a PDB-format file writes them.
@@ -148,37 +235,113 @@ type conformerAccumulator struct {
 	residues       map[string]*conformerResidue
 	skipped        int
 	lettersDropped int
-	// overflow is set once the residues ran past maxIndexedResidues.
-	overflow bool
 	// keptLetters counts the letters kept so far, over every residue: the next letterOrder.
 	keptLetters int
+	// maxResidues is maxIndexedResidues (lower in tests); overflow is set once the residues ran
+	// past it, and ReadCoordinateIndex then refuses the file.
+	maxResidues int
+	overflow    bool
+	// frameCount counts the model frames with a heavy atom of a residue (frames only grow: a model
+	// the file returns to is a new frame); lastFrame is the latest. frames lists them for the member
+	// report while keepMembers and until membersOverflow.
+	frameCount int
+	lastFrame  int
+	frames     []frameModel
+	// keepMembers says the read asked for the member report (WithMemberReport): only then are the
+	// per-frame sums kept, so a read without it keeps none.
+	keepMembers bool
+	// memberEntries counts the residues' memberSums; maxMembers is maxResidueMembers (lower in
+	// tests). Past it membersOverflow is set and no more are kept: the rows are still complete,
+	// the member report is left out.
+	memberEntries   int
+	maxMembers      int
+	membersOverflow bool
 }
 
 func newConformerAccumulator() *conformerAccumulator {
-	return &conformerAccumulator{residues: map[string]*conformerResidue{}}
+	return &conformerAccumulator{residues: map[string]*conformerResidue{}, maxResidues: maxIndexedResidues, maxMembers: maxResidueMembers}
+}
+
+// addHeavyAtom adds a heavy atom to a residue's whole-residue sums and to its sums for the atom's
+// model frame.
+func (a *conformerAccumulator) addHeavyAtom(residue *conformerResidue, atom polymerAtom) {
+	residue.whole.add(atom)
+	if a.frameCount == 0 || a.lastFrame != atom.frame {
+		a.frameCount++
+		a.lastFrame = atom.frame
+		if a.keepMembers && !a.membersOverflow {
+			a.frames = append(a.frames, frameModel{frame: atom.frame, model: memberModel(atom)})
+		}
+	}
+	a.addMemberAtom(residue, atom)
+}
+
+// addMemberAtom adds an atom, heavy or hydrogen, to a residue's sums for the atom's model frame (the
+// member report), when the read keeps them.
+func (a *conformerAccumulator) addMemberAtom(residue *conformerResidue, atom polymerAtom) {
+	if !a.keepMembers {
+		return
+	}
+	if last := len(residue.members) - 1; last >= 0 && residue.members[last].frame == atom.frame {
+		residue.members[last].add(atom)
+		return
+	}
+	if a.memberEntries >= a.maxMembers {
+		a.membersOverflow = true
+		return
+	}
+	a.memberEntries++
+	residue.members = append(residue.members, memberSums{frame: atom.frame})
+	residue.members[len(residue.members)-1].add(atom)
+}
+
+// memberModel is the model number the file gives an atom's frame; its frame's place in the file
+// (from 1) when the file gives none it can keep.
+func memberModel(atom polymerAtom) string {
+	if atom.model == "" || !plainCopyText(atom.model) {
+		return strconv.Itoa(atom.frame + 1)
+	}
+	return strings.Clone(atom.model)
 }
 
 func (a *conformerAccumulator) addAtom(atom polymerAtom) {
-	if !atom.firstModel {
-		return
-	}
 	if a.overflow {
 		return
 	}
 	if !plainCopyText(atom.labelAsymID, atom.labelSeqID, atom.altID, atom.atomName, atom.element, atom.occupancy) {
-		a.skipped++
+		if atom.firstModel {
+			a.skipped++
+		}
 		return
 	}
 	key, byLabel := conformerResidueKey(atom)
+	if !atom.firstModel {
+		// A later model frame adds its atoms to the values of a residue of the first model (its
+		// hydrogens to the member report only); it never adds residues or letters, so the rows are
+		// keyed by the first model's residues.
+		residue, seen := a.residues[key]
+		if !seen {
+			return
+		}
+		if isHydrogenAtom(atom.element, atom.atomName) {
+			a.addMemberAtom(residue, atom)
+			return
+		}
+		a.addHeavyAtom(residue, atom)
+		return
+	}
 	residue, seen := a.residues[key]
 	if !seen {
-		if len(a.residues) >= maxIndexedResidues {
+		if len(a.residues) >= a.maxResidues {
 			a.overflow = true
 			return
 		}
 		residue = &conformerResidue{compound: strings.Clone(atom.compound)}
 		if byLabel {
-			residue.authorOfLabel = authorIdentity(atom.chain, atom.authSeqID, atom.insCode)
+			residue.label = labelResidue{asymID: strings.Clone(atom.labelAsymID), seqID: strings.Clone(atom.labelSeqID)}
+			if !atom.authSeqFromLabel {
+				residue.authorOfLabel = authorIdentity(atom.chain, atom.authSeqID, atom.insCode)
+			}
 		} else {
 			residue.author = &authorResidue{
 				chain: strings.Clone(atom.chain), seq: strings.Clone(atom.authSeqID),
@@ -187,29 +350,36 @@ func (a *conformerAccumulator) addAtom(atom polymerAtom) {
 		}
 		a.residues[key] = residue
 	}
-	if atom.altID == "" || isHydrogenAtom(atom.element, atom.atomName) {
+	if isHydrogenAtom(atom.element, atom.atomName) {
+		a.addMemberAtom(residue, atom)
 		return
 	}
-	if residue.occupancy == nil {
-		residue.occupancy = map[string]float64{}
-		residue.letterOrder = map[string]int{}
-	}
-	highest, seenLetter := residue.occupancy[atom.altID]
-	if !seenLetter && len(residue.occupancy) >= maxAltPositionsPerResidue {
-		a.lettersDropped++
+	a.addHeavyAtom(residue, atom)
+	if atom.altID == "" {
 		return
 	}
 	occupancy := parseOccupancy(atom.occupancy)
-	// Assigning to a string key replaces the stored key too, so every assignment clones it: the
-	// row's strings share memory with the line or buffer they were read from.
-	if !seenLetter {
-		letter := strings.Clone(atom.altID)
-		residue.occupancy[letter] = occupancy
-		residue.letterOrder[letter] = a.keptLetters
+	letter, seenLetter := residue.letters[atom.altID]
+	switch {
+	case seenLetter:
+		letter.highest = max(letter.highest, occupancy)
+	case len(residue.letters) >= maxAltPositionsPerResidue:
+		a.lettersDropped++
+		return
+	default:
+		if residue.letters == nil {
+			residue.letters = map[string]*letterTally{}
+			residue.letterOrder = map[string]int{}
+		}
+		// The row's strings share memory with the line or buffer they were read from, so the kept
+		// key is a clone.
+		kept := strings.Clone(atom.altID)
+		letter = &letterTally{highest: occupancy}
+		residue.letters[kept] = letter
+		residue.letterOrder[kept] = a.keptLetters
 		a.keptLetters++
-	} else if occupancy > highest {
-		residue.occupancy[strings.Clone(atom.altID)] = occupancy
 	}
+	letter.sums.add(atom)
 }
 
 // conformerResidueKey keys a residue by label chain, label number and type where the row has label
@@ -230,8 +400,8 @@ func labelResidueKey(asymID string, seqID string, compound string) string {
 // minimum 1.
 func (r *conformerResidue) conformerCount() int {
 	counted := 0
-	for _, occupancy := range r.occupancy {
-		if occupancy >= minConformerOccupancy {
+	for _, letter := range r.letters {
+		if letter.highest >= minConformerOccupancy {
 			counted++
 		}
 	}
@@ -286,11 +456,25 @@ func (a *conformerAccumulator) counts(multipleModelFrames bool, mapping *Residue
 // mappedResidues are a file's residues with a mapping applied: how many are keyed by the file's
 // label numbering, by mapped label numbering and by author numbering; conflicts counts the author
 // residues left unmapped because their label residue is another residue of the file, lettersDropped
-// the letters left out when two rows of one residue merged.
+// the letters left out when two rows of one residue merged. mappedLabels holds the label numbering
+// of each residue (by its key in residues) that took it from the mapping, merged ones included.
+// readKeys holds, for each such residue, the keys the read kept its parts under: its author key, and
+// the file's label key first when the two merged (readKeysOf).
 type mappedResidues struct {
 	residues                        map[string]*conformerResidue
+	mappedLabels                    map[string]labelResidue
+	readKeys                        map[string][]string
 	labelKeyed, mapped, authorKeyed int
 	conflicts, lettersDropped       int
+}
+
+// readKeysOf is the keys the read kept a residue's parts under, by its key in residues: the residue's
+// own key unless a mapping renumbered it.
+func (m mappedResidues) readKeysOf(key string) []string {
+	if keys, renumbered := m.readKeys[key]; renumbered {
+		return keys
+	}
+	return []string{key}
 }
 
 // residuesMapped gives the residues keyed by author numbering the label numbering the mapping knows.
@@ -299,7 +483,7 @@ type mappedResidues struct {
 // author key (a conflict). Author residues are taken in key order, so the result does not depend on
 // map order.
 func (a *conformerAccumulator) residuesMapped(mapping *ResidueMapping) mappedResidues {
-	result := mappedResidues{residues: a.residues}
+	result := mappedResidues{residues: a.residues, mappedLabels: map[string]labelResidue{}, readKeys: map[string][]string{}}
 	for _, residue := range a.residues {
 		if residue.author == nil {
 			result.labelKeyed++
@@ -334,10 +518,14 @@ func (a *conformerAccumulator) residuesMapped(mapping *ResidueMapping) mappedRes
 		switch {
 		case !seen:
 			result.residues[labelKey] = residue
+			result.mappedLabels[labelKey] = label
+			result.readKeys[labelKey] = []string{key}
 			result.mapped++
 		case existing.author == nil && existing.authorOfLabel != "" && existing.authorOfLabel == residue.author.identity():
 			merged, dropped := mergeConformerLetters(existing, residue)
 			result.residues[labelKey] = merged
+			result.mappedLabels[labelKey] = label
+			result.readKeys[labelKey] = []string{labelKey, key}
 			result.lettersDropped += dropped
 			result.mapped++
 		default:
@@ -350,24 +538,37 @@ func (a *conformerAccumulator) residuesMapped(mapping *ResidueMapping) mappedRes
 }
 
 // mergeConformerLetters is one residue with the letters of both: the highest occupancy of each
-// letter, existing's letters first and other's in letter order up to maxAltPositionsPerResidue. It
-// returns how many of other's letters were left out.
+// letter and the sums of both, existing's letters first and other's in letter order up to
+// maxAltPositionsPerResidue. Its whole-residue sums are both residues' together, and so are its
+// members' (mergeMembers). It returns how many of other's letters were left out.
 func mergeConformerLetters(existing *conformerResidue, other *conformerResidue) (*conformerResidue, int) {
-	merged := &conformerResidue{compound: existing.compound, occupancy: maps.Clone(existing.occupancy), authorOfLabel: existing.authorOfLabel}
+	merged := &conformerResidue{
+		compound: existing.compound, label: existing.label, authorOfLabel: existing.authorOfLabel,
+		whole: existing.whole.plus(other.whole), members: mergeMembers(existing.members, other.members),
+	}
+	if len(existing.letters) > 0 {
+		merged.letters = make(map[string]*letterTally, len(existing.letters))
+		for letter, tally := range existing.letters {
+			copied := *tally
+			merged.letters[letter] = &copied
+		}
+	}
 	dropped := 0
-	for _, letter := range slices.Sorted(maps.Keys(other.occupancy)) {
-		occupancy := other.occupancy[letter]
-		highest, seen := merged.occupancy[letter]
+	for _, letter := range slices.Sorted(maps.Keys(other.letters)) {
+		tally := other.letters[letter]
+		kept, seen := merged.letters[letter]
 		switch {
 		case seen:
-			merged.occupancy[letter] = max(highest, occupancy)
-		case len(merged.occupancy) >= maxAltPositionsPerResidue:
+			kept.highest = max(kept.highest, tally.highest)
+			kept.sums = kept.sums.plus(tally.sums)
+		case len(merged.letters) >= maxAltPositionsPerResidue:
 			dropped++
 		default:
-			if merged.occupancy == nil {
-				merged.occupancy = map[string]float64{}
+			if merged.letters == nil {
+				merged.letters = map[string]*letterTally{}
 			}
-			merged.occupancy[letter] = occupancy
+			copied := *tally
+			merged.letters[letter] = &copied
 		}
 	}
 	return merged, dropped
@@ -380,9 +581,28 @@ func isHydrogenAtom(element string, atomName string) bool {
 	case "H", "D":
 		return true
 	case "":
-		name := strings.TrimLeft(strings.ToUpper(strings.TrimSpace(atomName)), "0123456789")
+		name := hydrogenAtomName(atomName)
 		return strings.HasPrefix(name, "H") || strings.HasPrefix(name, "D")
 	default:
 		return false
 	}
+}
+
+// isProtiumAtom tells a hydrogen that is not a deuterium, as isHydrogenAtom does: element H, or,
+// when the file gives none, an H after any leading digits of the atom name.
+func isProtiumAtom(element string, atomName string) bool {
+	switch element {
+	case "H":
+		return true
+	case "":
+		return strings.HasPrefix(hydrogenAtomName(atomName), "H")
+	default:
+		return false
+	}
+}
+
+// hydrogenAtomName is an atom name as isHydrogenAtom reads it: upper case, without spaces and
+// leading digits.
+func hydrogenAtomName(atomName string) string {
+	return strings.TrimLeft(strings.ToUpper(strings.TrimSpace(atomName)), "0123456789")
 }

@@ -1,0 +1,28 @@
+{
+ "altloc_ensemble_44PS.cif": {
+  "label|A|10|SER": 0.361540762,
+  "label|A|11|GLY": 0.238057803,
+  "label|A|9|PHE": 0.482617668
+ },
+ "ensemble_194l_trimmed.pdb": {
+  "author|A|10||ALA": 0.260755104,
+  "author|A|1||LYS": 0.490465543,
+  "author|A|2||VAL": 0.248882098,
+  "author|A|3||PHE": 0.314197469,
+  "author|A|4||GLY": 0.32344094,
+  "author|A|5||ARG": 0.363465065,
+  "author|A|6||CYS": 0.333701603,
+  "author|A|7||GLU": 0.470207555,
+  "author|A|8||LEU": 0.176633926,
+  "author|A|9||ALA": 0.184240289
+ },
+ "ensemble_5ai3.pdb": {
+  "author|A|0||MET": 0.962468176,
+  "author|A|1||ALA": 0.205998052,
+  "author|A|2||LYS": 0.292807889,
+  "author|A|3||TRP": 0.208540386
+ },
+ "qfit_4hxp.cif": {},
+ "single_conformer_5RGD.cif": {},
+ "two_models.cif": {}
+}

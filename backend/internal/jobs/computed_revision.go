@@ -514,7 +514,21 @@ func (w *ComputedRevisionWriter) checkBase(
 	ctx context.Context,
 	change ComputedChange,
 ) (*models.ModelRevision, ComputedStatus, error) {
-	entry, err := w.database.Entries.GetStatus(ctx, change.EntryID)
+	return activeBaseRevision(ctx, w.database, change.EntryID, change.ModelID, change.BaseRevisionID)
+}
+
+// activeBaseRevision returns the model's active revision when the entry is active, the model is
+// not deleted, that revision is still baseRevisionID and no revision of the model waits for
+// review. Otherwise it returns the status that says why not. Run it in the transaction that
+// writes the new revision, after taking the entry lock.
+func activeBaseRevision(
+	ctx context.Context,
+	database *db.DB,
+	entryID string,
+	modelID string,
+	baseRevisionID uuid.UUID,
+) (*models.ModelRevision, ComputedStatus, error) {
+	entry, err := database.Entries.GetStatus(ctx, entryID)
 	if err != nil {
 		return nil, "", fmt.Errorf("get entry status: %w", err)
 	}
@@ -526,7 +540,7 @@ func (w *ComputedRevisionWriter) checkBase(
 		return nil, "", fmt.Errorf("unknown entry state: %s", entry.State)
 	}
 
-	modelState, err := w.database.Models.GetState(ctx, change.ModelID)
+	modelState, err := database.Models.GetState(ctx, modelID)
 	if err != nil {
 		return nil, "", fmt.Errorf("get model state: %w", err)
 	}
@@ -538,9 +552,9 @@ func (w *ComputedRevisionWriter) checkBase(
 		return nil, "", fmt.Errorf("unknown model state: %s", modelState)
 	}
 
-	base, err := w.database.Models.Get(ctx, db.ModelRevisionFilters{
-		EntryID: &change.EntryID,
-		ModelID: &change.ModelID,
+	base, err := database.Models.Get(ctx, db.ModelRevisionFilters{
+		EntryID: &entryID,
+		ModelID: &modelID,
 		State:   new(models.RevisionStateActive),
 	})
 	if errors.Is(err, db.ErrModelRevisionNotFound) {
@@ -549,12 +563,12 @@ func (w *ComputedRevisionWriter) checkBase(
 	if err != nil {
 		return nil, "", fmt.Errorf("get active model revision: %w", err)
 	}
-	if base.ID != change.BaseRevisionID {
+	if base.ID != baseRevisionID {
 		return nil, ComputedBaseChanged, nil
 	}
 
-	inReview, _, err := w.database.Models.CountCapped(ctx, db.ModelRevisionFilters{
-		ModelID: &change.ModelID,
+	inReview, _, err := database.Models.CountCapped(ctx, db.ModelRevisionFilters{
+		ModelID: &modelID,
 		State:   new(models.RevisionStateInReview),
 	}, 1)
 	if err != nil {

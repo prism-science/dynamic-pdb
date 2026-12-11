@@ -32,10 +32,12 @@ type DB struct {
 	ModeledCompounds            *ModeledCompoundsRepository
 	ModelComputations           *ModelComputationsRepository
 	CoordinateIndex             *CoordinateIndexRepository
+	ResidueValueSets            *ResidueValueSetsRepository
 	MigrationReviews            *MigrationReviewsRepository
 	Selections                  *SelectionsRepository
 	Downloads                   *DownloadsRepository
 	AltlocFractions             *AltlocFractionsRepository
+	CoordinateRefresh           *CoordinateRefreshRepository
 	ArchiveImports              *ArchiveImportsRepository
 	MemberCounts                *MemberCountsRepository
 
@@ -110,10 +112,12 @@ func NewDB(cfg Config) (*DB, error) {
 		ModeledCompounds:            NewModeledCompoundsRepository(sqlxDB, queriers),
 		ModelComputations:           NewModelComputationsRepository(sqlxDB, queriers),
 		CoordinateIndex:             NewCoordinateIndexRepository(sqlxDB, queriers),
+		ResidueValueSets:            NewResidueValueSetsRepository(sqlxDB, queriers),
 		MigrationReviews:            NewMigrationReviewsRepository(sqlxDB, queriers),
 		Selections:                  NewSelectionsRepository(sqlxDB, queriers),
 		Downloads:                   NewDownloadsRepository(sqlxDB, queriers),
 		AltlocFractions:             NewAltlocFractionsRepository(sqlxDB, queriers),
+		CoordinateRefresh:           NewCoordinateRefreshRepository(sqlxDB, queriers),
 		ArchiveImports:              NewArchiveImportsRepository(sqlxDB, queriers),
 		MemberCounts:                NewMemberCountsRepository(sqlxDB, queriers),
 		sqlx:                        sqlxDB,

@@ -1039,3 +1039,37 @@ func Test_should_list_prisms_accounts_as_cc0_depositors_only_in_production_confi
 		assert.Equal(t, depositors, got, name)
 	}
 }
+
+func Test_should_turn_residue_data_sources_on_only_when_the_config_or_env_var_sets_it(t *testing.T) {
+	// given
+	t.Chdir(writeSampleConfig(t))
+
+	// when
+	defaults, err := config.ReadFromFile("test")
+	require.NoError(t, err)
+	t.Setenv("DYNAMIC_PDB_RESIDUE_DATA_SOURCES_ENABLED", "true")
+	withEnv, err := config.ReadFromFile("test")
+
+	// then
+	require.NoError(t, err)
+	assert.False(t, defaults.ResidueData.SourcesEnabled)
+	assert.True(t, withEnv.ResidueData.SourcesEnabled)
+}
+
+func Test_should_turn_residue_data_sources_on_in_dev_only_when_reading_each_environment_config(t *testing.T) {
+	// given
+	t.Chdir(filepath.Join("..", ".."))
+	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
+	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
+	expected := map[string]bool{"local": false, "dev": true, "production": false}
+
+	for name, enabled := range expected {
+		// when
+		cfg, err := config.ReadFromFile(name)
+
+		// then: on for dev since its switch-on PR (S12), with the residue-rows fill; production with
+		// its own PR.
+		require.NoError(t, err, name)
+		assert.Equal(t, enabled, cfg.ResidueData.SourcesEnabled, name)
+	}
+}

@@ -68,11 +68,13 @@ export type MissingInfo = Schemas["MissingInfo"];
 export type ReviewFlag = Schemas["ReviewFlag"];
 
 /** A model as its own request returns it: a list item plus its field sources,
- *  the compounds its file models, what its record lacks and whether it is
- *  flagged for review. missing_info is absent when the backend could not work
- *  it out; review_flags is present only for reviewers and admins. */
+ *  how its residue_data were obtained, the compounds its file models, what its
+ *  record lacks and whether it is flagged for review. missing_info is absent
+ *  when the backend could not work it out; review_flags is present only for
+ *  reviewers and admins. */
 export type ModelDetail = Model & {
   field_sources: FieldSources;
+  residue_data_sources?: ResidueDataSources;
   modeled_compounds?: ModeledCompounds;
   missing_info?: MissingInfo[];
   flagged_for_review?: boolean;
@@ -100,6 +102,10 @@ export type PolymerEntityUniProtMapping = Schemas["PolymerEntityUniProtMapping"]
 export type PolymerEntityUniProtSource = PolymerEntityUniProtMapping["source"];
 
 export type ResidueData = Schemas["ResidueData"];
+
+/** How each field of a model's residue_data was obtained, and how it was computed. */
+export type ResidueDataSources = Schemas["ResidueDataSources"];
+export type ResidueValueSource = Schemas["ResidueValueSource"];
 
 /** One distinct polymer chain of the deposited structure, as RCSB defines it:
  *  chains with the same sequence share an entity. */

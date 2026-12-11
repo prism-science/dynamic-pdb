@@ -13,6 +13,7 @@ import (
 	internaljobs "dynamic-pdb/backend/internal/jobs"
 	"dynamic-pdb/backend/internal/modelfiles"
 	"dynamic-pdb/backend/internal/models"
+	"dynamic-pdb/backend/internal/services/cdn"
 	"dynamic-pdb/lib/cif"
 )
 
@@ -57,8 +58,8 @@ type Queue interface {
 	RequeueForEnsembleTypeChanges(ctx context.Context, since time.Time, now time.Time) (int64, error)
 	// RequeueForDepositedFiles queues done sets again whose last read found no usable deposited
 	// mmCIF to map residue numbering through, once their entry gained a Deposited model or that
-	// model's file was copied since a time, after the read.
-	RequeueForDepositedFiles(ctx context.Context, since time.Time, now time.Time) (int64, error)
+	// model's file was copied since a time, after the read; only for the outcomes retries names.
+	RequeueForDepositedFiles(ctx context.Context, since time.Time, now time.Time, retries models.ResidueMappingRetries) (int64, error)
 	// RequeueForConformersAfter sends the done sets in the next page after an artifact id whose
 	// conformer counts are missing or from another version back to pending as fill rows.
 	RequeueForConformersAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
@@ -66,9 +67,23 @@ type Queue interface {
 	// read before a reader version without a member count, and whose file is the primary file of an
 	// active Ensemble revision without member_count, back to pending as fill rows.
 	RequeueForMemberCountsAfter(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
+	// RequeueForResidueRowsAfter sends the done sets of files in our bucket (and, with archiveCopies,
+	// of archive copies) in the next page after an artifact id whose residue rows are missing, from
+	// another version or from an earlier read of the file back to pending as fill rows.
+	RequeueForResidueRowsAfter(
+		ctx context.Context,
+		after uuid.UUID,
+		limit int,
+		version string,
+		archiveCopies bool,
+		now time.Time,
+	) (models.RequeuedSetsPage, error)
 	// DepositedFileOf returns the deposited mmCIF of the entry of a model file's models, nil when
 	// there is none to map residue numbering through.
 	DepositedFileOf(ctx context.Context, artifactID uuid.UUID) (*models.DepositedFile, error)
+	// ModelOfFile returns the model a file was uploaded for and its entry, where the file's member
+	// report is stored; nil when no model uses the file.
+	ModelOfFile(ctx context.Context, artifactID uuid.UUID) (*models.FileModel, error)
 	// ClaimDue fails, instead of claiming, a set already claimed maxAttempts times.
 	ClaimDue(ctx context.Context, now time.Time, limit int, lease time.Duration, maxAttempts int) ([]models.CoordinateIndexClaim, error)
 	// RecordFailure keeps the set pending until retryAt, or fails it for good when retryAt is nil.
@@ -77,7 +92,9 @@ type Queue interface {
 	// models, as the save transaction sees them (resolveIndex), replaces the file's chains and
 	// finishes its set. With conformers it also replaces the file's conformer counts
 	// (fileConformers), with the models' types as the save transaction sees them, and how residue
-	// numbering was mapped (mapping, nil when nothing needed it).
+	// numbering was mapped (mapping, nil when nothing needed it). With rows it also replaces the
+	// file's residue rows and rewrites their run, or records them under a new run when it also
+	// records a member report (StoredResidueRows.Report).
 	Save(
 		ctx context.Context,
 		artifactID uuid.UUID,
@@ -85,6 +102,7 @@ type Queue interface {
 		mapping *models.FileResidueMapping,
 		readAt time.Time,
 		conformers bool,
+		rows *StoredResidueRows,
 	) (SavedIndex, error)
 }
 
@@ -133,6 +151,30 @@ type Config struct {
 	// read again. Like Fill, a run adds nothing while fill rows are pending. Off once a run requeues
 	// none.
 	MemberCountFill bool `mapstructure:"member_count_fill"`
+	// ResidueRows stores each read's residue rows (cif.CoordinateIndex.ResidueRows) with its chains,
+	// for files in our bucket; archive copies get none unless ResidueRowsArchiveCopies is on (their
+	// models have RCSB's rows). Off, a read leaves any stored rows as they are. It needs
+	// ResidueCounts, so every read that stores rows stores the residue search's counts too: the API
+	// gives rows their conformer_count only from the read whose counts the search has (same read
+	// time), and a read that kept older counts would pass that check with newer rows.
+	ResidueRows bool `mapstructure:"residue_rows"`
+	// ResidueRowsArchiveCopies also stores rows for archive copies (the checksum job's copies of
+	// archive model files): only the whole-residue rows with a conformer count, and of their values
+	// only the count, which the API adds to the rows RCSB gave their models. Their reads write no
+	// member report. It needs ResidueRows; with ResidueRowsFill, the fill reads again the archive
+	// copies whose last read counted conformers.
+	ResidueRowsArchiveCopies bool `mapstructure:"residue_rows_archive_copies"`
+	// ResidueRowsFill turns on the paced residue-rows fill: done sets of files in our bucket (and of
+	// archive copies, with ResidueRowsArchiveCopies) whose rows are missing, from another
+	// cif.ResidueRowsVersion or from an earlier read of the file go back to pending as fill rows.
+	// Like Fill, a run adds nothing while fill rows are pending. It needs ResidueRows. Off once a
+	// run requeues none.
+	ResidueRowsFill bool `mapstructure:"residue_rows_fill"`
+	// ResidueMemberReports also writes, for each read with residue rows of a file with several model
+	// frames, the member report (cif.ResidueRows.MemberRows): a gzip CSV next to the files of the
+	// file's model, recorded as an artifact of the rows' run. It needs ResidueRows. Off, no report is
+	// written and reports written before stay.
+	ResidueMemberReports bool `mapstructure:"residue_member_reports"`
 }
 
 func (c Config) validate() error {
@@ -153,6 +195,14 @@ func (c Config) validate() error {
 		return errors.New("member_counts_per_run must be positive")
 	case c.MemberCounts && (!(c.MemberCountsRate > 0) || math.IsInf(c.MemberCountsRate, 0)):
 		return errors.New("member_counts_rate must be a positive number")
+	case c.ResidueRowsFill && !c.ResidueRows:
+		return errors.New("residue_rows_fill needs residue_rows")
+	case c.ResidueMemberReports && !c.ResidueRows:
+		return errors.New("residue_member_reports needs residue_rows")
+	case c.ResidueRowsArchiveCopies && !c.ResidueRows:
+		return errors.New("residue_rows_archive_copies needs residue_rows")
+	case c.ResidueRows && !c.ResidueCounts:
+		return errors.New("residue_rows needs residue_counts")
 	}
 	return nil
 }
@@ -174,12 +224,20 @@ func WithMemberCounts(writer MemberCountWriter) Option {
 	}
 }
 
+// Files is our bucket: model files are read from it, and member reports are stored in it.
+type Files interface {
+	modelfiles.StoredFiles
+	CopyKey(file cdn.FileUpload) (string, error)
+	NewWriter(ctx context.Context, key string) (cdn.ObjectWriter, error)
+	URL(key string) (string, error)
+}
+
 // CoordinateIndexJob reads every model file with a pending set and stores its chains
 // (cif.ReadCoordinateIndex), one file at a time. A chain whose length the file does not state
 // takes it from the entry's FASTA records.
 type CoordinateIndexJob struct {
 	queue  Queue
-	files  modelfiles.StoredFiles
+	files  Files
 	cfg    Config
 	logger *slog.Logger
 	now    func() time.Time
@@ -192,7 +250,7 @@ type CoordinateIndexJob struct {
 
 func NewCoordinateIndexJob(
 	queue Queue,
-	files modelfiles.StoredFiles,
+	files Files,
 	cfg Config,
 	logger *slog.Logger,
 	options ...Option,
@@ -273,8 +331,12 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("queue model files whose ensemble type changed: %w", err)
 		}
-		// Only reads with counts map residue numbering, so only they record a mapping to retry.
-		depositedFiles, err = j.queue.RequeueForDepositedFiles(ctx, windowStart, started)
+	}
+	// Only reads with counts or rows map residue numbering, and each rewrites only its own outcome,
+	// so only the outcomes of what this run stores are retried.
+	if j.cfg.ResidueCounts || j.cfg.ResidueRows {
+		retries := models.ResidueMappingRetries{Counts: j.cfg.ResidueCounts, ResidueRows: j.cfg.ResidueRows}
+		depositedFiles, err = j.queue.RequeueForDepositedFiles(ctx, windowStart, started, retries)
 		if err != nil {
 			return fmt.Errorf("queue model files whose entry's deposited mmCIF became usable: %w", err)
 		}
@@ -300,6 +362,13 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 			return fmt.Errorf("queue model files for member counts: %w", err)
 		}
 	}
+	residueRowsFill, residueRowsFillWaiting := int64(0), false
+	if j.cfg.ResidueRowsFill {
+		residueRowsFill, residueRowsFillWaiting, err = j.residueRowsFill(ctx)
+		if err != nil {
+			return fmt.Errorf("queue model files for residue rows: %w", err)
+		}
+	}
 	j.logger.Info("coordinate index job started",
 		"recent_sets_added", recent,
 		"new_entry_sets_requeued", requeued,
@@ -311,7 +380,11 @@ func (j *CoordinateIndexJob) Run(ctx context.Context) error {
 		"residue_fill_sets_requeued", residueFill,
 		"residue_fill_waiting_for_pending", residueFillWaiting,
 		"member_count_fill_sets_requeued", memberCountFill,
-		"member_count_fill_waiting_for_pending", memberCountFillWaiting)
+		"member_count_fill_waiting_for_pending", memberCountFillWaiting,
+		"residue_rows", j.cfg.ResidueRows,
+		"residue_rows_archive_copies", j.cfg.ResidueRowsArchiveCopies,
+		"residue_rows_fill_sets_requeued", residueRowsFill,
+		"residue_rows_fill_waiting_for_pending", residueRowsFillWaiting)
 	// Before the reads, so the writes have their time however many files are due; the files read
 	// this run give their counts to the next one. The writes spend the run's claim window
 	// (ClaimFor), at most MemberCountsPerRun / MemberCountsRate seconds of it. A failed write keeps
@@ -426,7 +499,19 @@ func (j *CoordinateIndexJob) writeMemberCounts(ctx context.Context) error {
 	return nil
 }
 
+// residueRowsFill sends every done set of a file in our bucket (and, while archive copies get rows,
+// of an archive copy) whose residue rows are missing, from another cif.ResidueRowsVersion or from an
+// earlier read of the file back to pending as a fill row, and returns how many it sent; paced and
+// waiting as residueFill.
+func (j *CoordinateIndexJob) residueRowsFill(ctx context.Context) (int64, bool, error) {
+	requeue := func(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error) {
+		return j.queue.RequeueForResidueRowsAfter(ctx, after, limit, version, j.cfg.ResidueRowsArchiveCopies, now)
+	}
+	return j.requeueFill(ctx, cif.ResidueRowsVersion, requeue)
+}
+
 // requeuePage is one page of a requeueing fill (Queue.RequeueForConformersAfter,
+// Queue.RequeueForResidueRowsAfter with the archive-copies switch bound by residueRowsFill,
 // Queue.RequeueForMemberCountsAfter).
 type requeuePage func(ctx context.Context, after uuid.UUID, limit int, version string, now time.Time) (models.RequeuedSetsPage, error)
 
@@ -468,9 +553,13 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 	readCtx, cancel := context.WithTimeout(ctx, j.cfg.FileTimeout)
 	defer cancel()
 	read, from, readErr := j.read(readCtx, claim)
-	var mapping *models.FileResidueMapping
+	var numbering residueNumbering
+	rowsScope := residueRowsNone
 	if readErr == nil {
-		read, mapping, readErr = j.mapResidues(readCtx, claim, read)
+		rowsScope, readErr = j.residueRowsScopeOf(from)
+	}
+	if readErr == nil {
+		read, numbering, readErr = j.mapResidues(readCtx, claim, read, rowsScope != residueRowsNone)
 	}
 	if ctx.Err() != nil {
 		return outcomeStopped, nil
@@ -478,7 +567,36 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 	if readErr != nil {
 		return j.recordFailure(ctx, claim, readErr)
 	}
-	saved, err := j.queue.Save(ctx, claim.ArtifactID, read, mapping, j.now(), j.cfg.ResidueCounts)
+	var rows *StoredResidueRows
+	if rowsScope != residueRowsNone {
+		residueRows := read.ResidueRows()
+		if warning := residueRows.UnnumberedWarning(); warning != "" {
+			read.Warnings = append(read.Warnings, warning)
+		}
+		rows = &StoredResidueRows{
+			Rows:                residueRows,
+			Mapping:             numbering.mapping,
+			MappingFile:         numbering.depositedFile,
+			Key:                 read.Conformers.Key,
+			ConformerCountsOnly: rowsScope == residueRowsConformerCounts,
+		}
+		// A member report gives each member's values; an archive copy's set holds conformer counts
+		// only, so only a read storing every row writes one.
+		if j.cfg.ResidueMemberReports && rowsScope == residueRowsAll {
+			report, warning, err := j.memberReport(readCtx, claim, residueRows)
+			if ctx.Err() != nil {
+				return outcomeStopped, nil
+			}
+			if err != nil {
+				return j.recordFailure(ctx, claim, fmt.Errorf("member report: %w", err))
+			}
+			if warning != "" {
+				read.Warnings = append(read.Warnings, warning)
+			}
+			rows.Report = report
+		}
+	}
+	saved, err := j.queue.Save(ctx, claim.ArtifactID, read, numbering.mapping, j.now(), j.cfg.ResidueCounts, rows)
 	if err != nil {
 		if ctx.Err() != nil {
 			return outcomeStopped, nil
@@ -517,6 +635,15 @@ func (j *CoordinateIndexJob) readClaim(ctx context.Context, claim models.Coordin
 			attributes = append(attributes,
 				"residues", *conformers.Residues,
 				"multi_conformer_residues", *conformers.MultiConformerResidues)
+		}
+	}
+	if rows != nil {
+		attributes = append(attributes,
+			"residue_rows", rows.Rows.Residues,
+			"conformer_rows", rows.Rows.ConformerRows,
+			"unnumbered_residues", rows.Rows.Unnumbered)
+		if rows.Report != nil {
+			attributes = append(attributes, "member_report_rows", rows.Report.Rows, "member_report_artifact_id", rows.Report.File.ID)
 		}
 	}
 	attributes = append(attributes, "duration", j.now().Sub(started).String())
@@ -569,7 +696,12 @@ func (j *CoordinateIndexJob) read(ctx context.Context, claim models.CoordinateIn
 	if err != nil {
 		return cif.CoordinateIndex{}, from, fmt.Errorf("open the structure: %w", err)
 	}
-	index, err := cif.ReadCoordinateIndex(ctx, body, format)
+	var options []cif.ReadOption
+	if j.cfg.ResidueMemberReports {
+		// Only a run writing member reports keeps the per-member sums they are made of.
+		options = append(options, cif.WithMemberReport())
+	}
+	index, err := cif.ReadCoordinateIndex(ctx, body, format, options...)
 	if err != nil {
 		return cif.CoordinateIndex{}, from, fmt.Errorf("read the file: %w", err)
 	}

@@ -59,39 +59,59 @@ func (c *residueMappings) put(artifactID uuid.UUID, mapping residueMapping) {
 	c.residues += size
 }
 
+// residueNumbering is how a read's residue numbering was mapped. mapping is the outcome and when the
+// read looked for the deposited mmCIF, which the save records (nil when nothing needed a mapping).
+// depositedFile is the deposited mmCIF the mapping came from or was tried on (nil when the entry had
+// none), which the residue rows' run names.
+type residueNumbering struct {
+	mapping       *models.FileResidueMapping
+	depositedFile *uuid.UUID
+}
+
 // mapResidues gives the residues a read keys by author numbering (PDB format, rows without
 // label_seq_id) label numbering through the entry's deposited mmCIF, as the researchers asked on 17
-// Nov (Q2), and records the key it ends with. Only while conformer counts are stored, and not for
-// ensembles (more than one frame), which get no counts. When no mapping can be had, the residues stay
-// keyed by author numbering, with a warning saying why. It returns how the mapping went and when it
-// looked for the deposited mmCIF (nil when nothing needed a mapping), which the save records so the
-// file can be read again once its entry's deposited mmCIF becomes usable after that time
-// (RequeueForDepositedFiles). It fails when the database lookup does,
-// or when ctx (the claim's read deadline) ends during the deposited file's read: the claim is then
-// tried again, rather than saved without its mapping.
+// Nov (Q2), and records the key it ends with. Only when what the read stores can change: conformer
+// counts are stored and the file is not an ensemble (more than one frame), which gets no counts; or
+// the read stores residue rows (withRows), which need label numbering, ensembles included. When no
+// mapping can be had, the residues stay keyed by author numbering, with a warning saying why. The
+// save records how the mapping went (residueNumbering), so the file can be read again once its
+// entry's deposited mmCIF becomes usable after the lookup (RequeueForDepositedFiles). It fails when
+// the database lookup does, or when ctx (the claim's read deadline) ends during the deposited file's
+// read: the claim is then tried again, rather than saved without its mapping.
 func (j *CoordinateIndexJob) mapResidues(
 	ctx context.Context,
 	claim models.CoordinateIndexClaim,
 	read cif.CoordinateIndex,
-) (cif.CoordinateIndex, *models.FileResidueMapping, error) {
-	if !j.cfg.ResidueCounts || read.Conformers.MultipleModelFrames || read.Conformers.AuthorKeyedResidues == 0 {
-		return read, nil, nil
+	withRows bool,
+) (cif.CoordinateIndex, residueNumbering, error) {
+	countsNeedIt := j.cfg.ResidueCounts && !read.Conformers.MultipleModelFrames
+	if (!countsNeedIt && !withRows) || read.Conformers.AuthorKeyedResidues == 0 {
+		return read, residueNumbering{}, nil
 	}
 	// Taken before the lookup: what the lookup and the file's read see is at least this recent.
 	checkedAt := j.now()
 	deposited, err := j.queue.DepositedFileOf(ctx, claim.ArtifactID)
 	if err != nil {
-		return read, nil, fmt.Errorf("find the entry's deposited mmCIF: %w", err)
+		return read, residueNumbering{}, fmt.Errorf("find the entry's deposited mmCIF: %w", err)
 	}
 	if deposited == nil {
 		read.Warnings = append(read.Warnings, noDepositedFileWarning)
-		return read, &models.FileResidueMapping{Outcome: models.ResidueMappingNoDepositedModel, CheckedAt: checkedAt}, nil
+		return read, residueNumbering{
+			mapping: &models.FileResidueMapping{Outcome: models.ResidueMappingNoDepositedModel, CheckedAt: checkedAt},
+		}, nil
+	}
+	depositedFile := deposited.ArtifactID
+	numbering := func(outcome models.ResidueMapping) residueNumbering {
+		return residueNumbering{
+			mapping:       &models.FileResidueMapping{Outcome: outcome, CheckedAt: checkedAt},
+			depositedFile: &depositedFile,
+		}
 	}
 	mapping, known := j.mappings.get(deposited.ArtifactID)
 	if !known {
 		mapping = j.readMapping(ctx, *deposited)
 		if err := ctx.Err(); err != nil {
-			return read, nil, fmt.Errorf("read the entry's deposited mmCIF %s: %w", deposited.ArtifactID, err)
+			return read, residueNumbering{}, fmt.Errorf("read the entry's deposited mmCIF %s: %w", deposited.ArtifactID, err)
 		}
 		if mapping.outcome != models.ResidueMappingDepositedUnavailable {
 			j.mappings.put(deposited.ArtifactID, mapping)
@@ -99,11 +119,11 @@ func (j *CoordinateIndexJob) mapResidues(
 	}
 	if mapping.problem != "" {
 		read.Warnings = append(read.Warnings, fmt.Sprintf("residue numbering not mapped to label numbering: the deposited mmCIF (artifact %s) %s", deposited.ArtifactID, mapping.problem))
-		return read, &models.FileResidueMapping{Outcome: mapping.outcome, CheckedAt: checkedAt}, nil
+		return read, numbering(mapping.outcome), nil
 	}
-	read.Conformers = read.ConformersMapped(mapping.mapping)
+	read = read.Mapped(mapping.mapping)
 	read.Warnings = append(read.Warnings, read.Conformers.MappingWarnings()...)
-	return read, &models.FileResidueMapping{Outcome: models.ResidueMappingMapped, CheckedAt: checkedAt}, nil
+	return read, numbering(models.ResidueMappingMapped), nil
 }
 
 // readMapping reads the _pdbx_poly_seq_scheme of a deposited mmCIF from our bucket (or the checksum
