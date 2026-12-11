@@ -159,7 +159,9 @@ func (s *modelSyncStrategy) syncModel(
 	var change *coordinateChange
 	if hasAtomicModelChange(*job.ArchiveVersion, latest, mapping.RevisionGroups) {
 		var reason string
-		change, reason, err = s.planCoordinateChange(ctx, *currentRevision, pdbID, latest)
+		change, reason, err = s.planCoordinateChange(
+			ctx, *currentRevision, pdbID, latest, details.RevisionHistory, mapping.RevisionGroups,
+		)
 		if err != nil {
 			return dataSyncOutcome{}, fmt.Errorf("plan coordinate change: %w", err)
 		}

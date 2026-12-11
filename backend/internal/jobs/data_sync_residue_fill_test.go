@@ -37,7 +37,9 @@ type residueFillRCSB struct {
 	pdbID string
 	// latestOrdinal numbers the entry's latest version, 1.<latestOrdinal-1>.
 	latestOrdinal int
-	features      []rcsb.PolymerInstanceFeature
+	// groups are the revision groups of the entry's versions.
+	groups   []rcsb.EntryRevisionGroup
+	features []rcsb.PolymerInstanceFeature
 	// instanceStatus, when not 0, makes the instance endpoint answer with this HTTP status.
 	instanceStatus int
 	requests       map[rcsbResource]int
@@ -94,6 +96,7 @@ func (s *residueFillRCSB) entry() rcsb.EntryDetails {
 			MinorRevision: new(s.latestOrdinal - 1),
 		},
 		RevisionHistory: history,
+		RevisionGroups:  s.groups,
 	}
 }
 
@@ -219,10 +222,12 @@ func rcsbRSCCOnly() []rcsb.PolymerInstanceFeature {
 
 // seedDepositedModel adds an active archive entry for pdbID with a Deposited model whose only
 // revision is active, has metadata and sources, and links a coordinate file, a run and a metric.
+// fileOptions change the coordinate file before it is stored.
 func (f *residueFillFixture) seedDepositedModel(
 	t *testing.T,
 	metadata models.ModelMetadata,
 	sources models.FieldSources,
+	fileOptions ...func(*models.Artifact),
 ) seededDepositedModel {
 	t.Helper()
 	ctx := context.Background()
@@ -248,7 +253,7 @@ func (f *residueFillFixture) seedDepositedModel(
 	require.NoError(t, err)
 
 	format := "cif"
-	artifact, err := f.database.Artifacts.Create(ctx, models.Artifact{
+	coordinateFile := models.Artifact{
 		ID:        uuid.New(),
 		Name:      strings.ToLower(f.rcsb.pdbID) + ".cif",
 		Level:     models.ArtifactLevelL2,
@@ -256,7 +261,11 @@ func (f *residueFillFixture) seedDepositedModel(
 		Metadata:  map[string]any{"kind": "test"},
 		CreatedBy: f.userID,
 		CreatedAt: createdAt,
-	})
+	}
+	for _, option := range fileOptions {
+		option(&coordinateFile)
+	}
+	artifact, err := f.database.Artifacts.Create(ctx, coordinateFile)
 	require.NoError(t, err)
 	require.NoError(t, f.database.Artifacts.AttachToModelRevision(ctx, revision.ID, artifact.ID))
 	run, err := f.database.Runs.Create(ctx, models.Run{

@@ -135,12 +135,26 @@ type fixtureModel struct {
 // before the revision is published.
 func (f *revisionFixture) model(t *testing.T, entryID string, metadata map[string]any) fixtureModel {
 	t.Helper()
+	return f.modelWithFile(t, entryID, metadata, f.artifact(t, models.ArtifactTypeModel))
+}
+
+// modelWithFile makes the model as model does, with file as its coordinate file and otherFiles
+// linked as well: files the test made itself, since a published revision's links, and a linked
+// file's URI, checksum and size, cannot change.
+func (f *revisionFixture) modelWithFile(
+	t *testing.T,
+	entryID string,
+	metadata map[string]any,
+	file uuid.UUID,
+	otherFiles ...uuid.UUID,
+) fixtureModel {
+	t.Helper()
 	f.models++
 	model := fixtureModel{
 		id:         fmt.Sprintf("%s_m_%03d", entryID, f.models),
 		entryID:    entryID,
 		revisionID: uuid.New(),
-		file:       f.artifact(t, models.ArtifactTypeModel),
+		file:       file,
 		linkedFile: f.artifact(t, models.ArtifactTypeOther),
 		metricID:   uuid.New(),
 	}
@@ -154,6 +168,9 @@ func (f *revisionFixture) model(t *testing.T, entryID string, metadata map[strin
 		model.revisionID, model.id, model.file, jsonText(t, metadata), f.userID, createdAt)
 	f.exec(t, `insert into model_revision_artifacts (model_revision_id, artifact_id) values ($1, $2), ($1, $3)`,
 		model.revisionID, model.file, model.linkedFile)
+	for _, other := range otherFiles {
+		f.exec(t, `insert into model_revision_artifacts (model_revision_id, artifact_id) values ($1, $2)`, model.revisionID, other)
+	}
 	f.exec(t, `insert into model_revision_runs (model_revision_id, run_id) values ($1, $2)`, model.revisionID, f.runID)
 	f.exec(t, `insert into metrics (id, key, value) values ($1, 'r_free', 0.21)`, model.metricID)
 	f.exec(t, `insert into model_revision_metrics (model_revision_id, metric_id) values ($1, $2)`,
