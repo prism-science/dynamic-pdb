@@ -39,6 +39,16 @@ type ModelSearch struct {
 	// relations; RelatedDatasetRelationUnstated also matches one that states no relation.
 	RelatedDatasetRelations        []models.RelatedDatasetRelation
 	RelatedDatasetRelationUnstated bool
+	// SpaceGroups matches the entry's space group, ignoring case and spaces.
+	SpaceGroups []string
+	// CollectionTemperatureMin and CollectionTemperatureMax bound the temperature of one of the
+	// entry's diffraction experiments, in kelvin, inclusive: one experiment must be within both.
+	CollectionTemperatureMin *float64
+	CollectionTemperatureMax *float64
+	// GrowthPHMin and GrowthPHMax bound the growth pH of one of the entry's crystals, inclusive:
+	// one crystal must be within both.
+	GrowthPHMin *float64
+	GrowthPHMax *float64
 
 	ModelTypes []models.StructureModelType
 	Purposes   []models.ModelPurpose
@@ -46,6 +56,14 @@ type ModelSearch struct {
 	// PDBIDs matches the model's own PDB ID (external_refs.pdb), ignoring case: a deposited
 	// model or an archive re-refinement. Computed models carry none (researcher question 4).
 	PDBIDs []string
+	// AltlocFractionMin and AltlocFractionMax bound the model's own altloc_fraction, inclusive.
+	AltlocFractionMin *float64
+	AltlocFractionMax *float64
+	// RefinementSoftware matches the software named by the model's r_work or r_free value: the
+	// whole name, ignoring case.
+	RefinementSoftware []string
+	// Authors matches a name in the model's authors: the whole name, ignoring case.
+	Authors []string
 	// DataLevels matches a file of one of these levels attached to the model revision.
 	DataLevels []models.ArtifactLevel
 	// Compounds matches a chemical component ID in the model's coordinate file.
@@ -113,8 +131,9 @@ type MetricBound struct {
 }
 
 // The indexed expressions below are also written, without the table name, in the index
-// migrations V20261109120000 to V20261109120800; the planner uses an index only for an expression
-// written the same way. TestModelSearchIndexExpressions checks the two agree.
+// migrations V20261109120000 to V20261109120800 and V20261204120000 to V20261204120200; the
+// planner uses an index only for an expression written the same way.
+// TestModelSearchIndexExpressions checks the two agree.
 const (
 	modelTypeExpression    = `(model_revisions.metadata ->> 'model_type')`
 	modelPurposeExpression = `(model_revisions.metadata ->> 'purpose')`
@@ -137,6 +156,16 @@ const (
 	sourceOrganismsExpression = `cast(lower(cast(polymer_entities.metadata -> 'source_organisms' as text)) as jsonb)`
 	// uniProtMappingsExpression lowercases the mappings, as accessions keep the case their source gave.
 	uniProtMappingsExpression = `cast(lower(cast(polymer_entities.metadata -> 'uniprot_mappings' as text)) as jsonb)`
+	// entrySpaceGroupExpression drops case and spaces, so "P212121" matches "P 21 21 21".
+	entrySpaceGroupExpression = `lower(replace(entry_revisions.metadata ->> 'space_group', ' ', ''))`
+	// entryCrystalsExpression is the entry's crystals as a JSON array, empty when it lists none.
+	entryCrystalsExpression = `(case when jsonb_typeof(entry_revisions.metadata #> '{crystallography,crystals}') = 'array' ` +
+		`then entry_revisions.metadata #> '{crystallography,crystals}' else cast('[]' as jsonb) end)`
+	// modelAltlocFractionExpression is null when the fraction is missing or not a number.
+	modelAltlocFractionExpression = `(case when jsonb_typeof(model_revisions.metadata -> 'altloc_fraction') = 'number' ` +
+		`then cast(model_revisions.metadata ->> 'altloc_fraction' as numeric) end)`
+	// modelAuthorsExpression lowercases the author list, so a name matches ignoring case.
+	modelAuthorsExpression = `cast(lower(cast(model_revisions.metadata -> 'authors' as text)) as jsonb)`
 )
 
 var taxonomyIDPattern = regexp.MustCompile(`^[0-9]+$`)
@@ -146,7 +175,9 @@ var taxonomyIDPattern = regexp.MustCompile(`^[0-9]+$`)
 func (search ModelSearch) readsEntryRevision() bool {
 	return len(search.Methods) > 0 || search.ResolutionMin != nil || search.ResolutionMax != nil ||
 		len(search.LigandsOrCofactors) > 0 || len(search.Organisms) > 0 || len(search.UniProtAccessions) > 0 ||
-		search.HasRelatedDatasets != nil || len(search.RelatedDatasetRelations) > 0 || search.RelatedDatasetRelationUnstated
+		search.HasRelatedDatasets != nil || len(search.RelatedDatasetRelations) > 0 || search.RelatedDatasetRelationUnstated ||
+		len(search.SpaceGroups) > 0 || search.CollectionTemperatureMin != nil || search.CollectionTemperatureMax != nil ||
+		search.GrowthPHMin != nil || search.GrowthPHMax != nil
 }
 
 // searchShape says how a query uses the search conditions. A condition that can be written two
@@ -168,6 +199,7 @@ const (
 func modelSearchConditions(search ModelSearch, shape searchShape, args map[string]any) ([]string, error) {
 	builders := []func(ModelSearch, map[string]any) ([]string, error){
 		entrySearchConditions,
+		crystalSearchConditions,
 		polymerEntitySearchConditions,
 		modelMetadataSearchConditions,
 		modelFileSearchConditions,
@@ -178,6 +210,7 @@ func modelSearchConditions(search ModelSearch, shape searchShape, args map[strin
 			return residueSearchConditions(search, shape, args)
 		},
 		metricSearchConditions,
+		refinementSoftwareSearchConditions,
 		reviewFlagSearchConditions,
 		removedEntrySearchConditions,
 	}
@@ -279,6 +312,76 @@ func relatedDatasetSearchConditions(search ModelSearch, args map[string]any) []s
 	return append(conditions, fmt.Sprintf(
 		"exists (select 1 from jsonb_array_elements(%s) as related_dataset where %s)",
 		entryRelatedDatasetsExpression, strings.Join(alternatives, " or ")))
+}
+
+// crystalSearchConditions reads the space group and the crystals of the model's active entry
+// revision. A range reads each crystal of the entry: entry metadata is small (it holds no residue
+// data), and a range over the elements of an array has no index to use.
+func crystalSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+	conditions := make([]string, 0)
+	if len(search.SpaceGroups) > 0 {
+		spaceGroups := make([]string, 0, len(search.SpaceGroups))
+		for _, spaceGroup := range search.SpaceGroups {
+			spaceGroups = append(spaceGroups, normalizedSpaceGroup(spaceGroup))
+		}
+		conditions = append(conditions, entrySpaceGroupExpression+" = any(cast(:search_space_groups as text[]))")
+		args["search_space_groups"] = pq.StringArray(spaceGroups)
+	}
+	temperature, err := jsonNumberWithin("search_diffraction -> 'temperature_kelvin'", "collection temperature",
+		"search_collection_temperature", search.CollectionTemperatureMin, search.CollectionTemperatureMax, args)
+	if err != nil {
+		return nil, err
+	}
+	if temperature != "" {
+		conditions = append(conditions, `exists (select 1
+		from jsonb_array_elements(`+entryCrystalsExpression+`) as search_crystal
+		cross join lateral jsonb_array_elements(case when jsonb_typeof(search_crystal -> 'diffractions') = 'array'
+			then search_crystal -> 'diffractions' else cast('[]' as jsonb) end) as search_diffraction
+		where `+temperature+`)`)
+	}
+	growthPH, err := jsonNumberWithin("search_crystal #> '{growth,ph}'", "growth pH",
+		"search_growth_ph", search.GrowthPHMin, search.GrowthPHMax, args)
+	if err != nil {
+		return nil, err
+	}
+	if growthPH != "" {
+		conditions = append(conditions, `exists (select 1
+		from jsonb_array_elements(`+entryCrystalsExpression+`) as search_crystal
+		where `+growthPH+`)`)
+	}
+	return conditions, nil
+}
+
+// jsonNumberWithin is the condition that the JSON value is a number within the inclusive bounds,
+// adding the bounds to args as <argPrefix>_min and <argPrefix>_max. It is empty without a bound.
+// A value that is missing or not a number is null, so it is within no bound.
+func jsonNumberWithin(value, what, argPrefix string, minimum, maximum *float64, args map[string]any) (string, error) {
+	number := "(case when jsonb_typeof(" + value + ") = 'number' then cast(" + value + " as numeric) end)"
+	within := make([]string, 0, 2)
+	for _, bound := range []struct {
+		name     string
+		value    *float64
+		operator string
+	}{
+		{name: argPrefix + "_min", value: minimum, operator: ">="},
+		{name: argPrefix + "_max", value: maximum, operator: "<="},
+	} {
+		if bound.value == nil {
+			continue
+		}
+		if err := checkFinite(what+" bound", *bound.value); err != nil {
+			return "", err
+		}
+		within = append(within, fmt.Sprintf("%s %s :%s", number, bound.operator, bound.name))
+		args[bound.name] = *bound.value
+	}
+	return strings.Join(within, " and "), nil
+}
+
+// normalizedSpaceGroup is a space group symbol as entrySpaceGroupExpression compares it: lower
+// case, without white space.
+func normalizedSpaceGroup(value string) string {
+	return strings.ToLower(strings.Join(strings.Fields(value), ""))
 }
 
 func polymerEntitySearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
@@ -383,6 +486,36 @@ func modelMetadataSearchConditions(search ModelSearch, args map[string]any) ([]s
 	if len(search.PDBIDs) > 0 {
 		conditions = append(conditions, modelPDBIDCondition)
 		args["search_pdb_ids"] = pq.StringArray(normalizedPDBIDs(search.PDBIDs))
+	}
+	for _, bound := range []struct {
+		name     string
+		value    *float64
+		operator string
+	}{
+		{name: "search_altloc_fraction_min", value: search.AltlocFractionMin, operator: ">="},
+		{name: "search_altloc_fraction_max", value: search.AltlocFractionMax, operator: "<="},
+	} {
+		if bound.value == nil {
+			continue
+		}
+		if err := checkFinite("altloc fraction bound", *bound.value); err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, fmt.Sprintf("%s %s :%s", modelAltlocFractionExpression, bound.operator, bound.name))
+		args[bound.name] = *bound.value
+	}
+	if len(search.Authors) > 0 {
+		alternatives := make([]string, 0, len(search.Authors))
+		for index, author := range search.Authors {
+			name := fmt.Sprintf("search_author_%d", index)
+			value, err := jsonArrayOf(strings.ToLower(strings.TrimSpace(author)))
+			if err != nil {
+				return nil, fmt.Errorf("encode author filter: %w", err)
+			}
+			args[name] = value
+			alternatives = append(alternatives, fmt.Sprintf("%s @> cast(:%s as jsonb)", modelAuthorsExpression, name))
+		}
+		conditions = append(conditions, "("+strings.Join(alternatives, " or ")+")")
 	}
 	return conditions, nil
 }
@@ -711,6 +844,26 @@ func metricSearchConditions(search ModelSearch, args map[string]any) ([]string, 
 		args["search_missing_metrics"] = pq.StringArray(keys)
 	}
 	return conditions, nil
+}
+
+// refinementSoftwareSearchConditions matches the software an R-factor of the model names. It reads
+// the metrics as metricSearchConditions does, so a quarantined duplicate value counts too.
+func refinementSoftwareSearchConditions(search ModelSearch, args map[string]any) ([]string, error) {
+	if len(search.RefinementSoftware) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(search.RefinementSoftware))
+	for _, name := range search.RefinementSoftware {
+		names = append(names, strings.ToLower(strings.TrimSpace(name)))
+	}
+	args["search_refinement_software"] = pq.StringArray(names)
+	args["search_refinement_metric_keys"] = pq.StringArray{string(models.MetricKeyRWork), string(models.MetricKeyRFree)}
+	return []string{`exists (select 1
+		from model_revision_metrics search_refinement
+		join metrics search_refinement_value on search_refinement_value.id = search_refinement.metric_id
+		where search_refinement.model_revision_id = model_revisions.id
+		  and search_refinement_value.key = any(cast(:search_refinement_metric_keys as text[]))
+		  and lower(search_refinement_value.software_name) = any(cast(:search_refinement_software as text[])))`}, nil
 }
 
 func reviewFlagSearchConditions(search ModelSearch, _ map[string]any) ([]string, error) {

@@ -49,13 +49,24 @@ export type ModelSearchParameter = Exclude<
 
 /**
  * GET /v1/models filters the panel does not offer yet: the related dataset
- * filters, which are on, but whose panel controls are not built yet. A filter
- * with a server switch of its own answers 400 until it is on, so it waits here
- * until its switch-on PR adds its controls.
+ * filters, which are on, but whose panel controls are not built yet, and the
+ * metadata filters (space group, collection temperature, growth pH, altloc
+ * fraction, refinement software, author), whose server switch is still off. A
+ * filter with a server switch of its own answers 400 until it is on, so it
+ * waits here until its switch-on PR adds its controls.
  */
 export const MODEL_SEARCH_PARAMETERS_NOT_OFFERED = [
   "has_related_datasets",
   "related_dataset_relation",
+  "space_group",
+  "collection_temperature_min",
+  "collection_temperature_max",
+  "growth_ph_min",
+  "growth_ph_max",
+  "altloc_fraction_min",
+  "altloc_fraction_max",
+  "refinement_software",
+  "author",
 ] as const satisfies readonly ModelSearchParameter[];
 
 export type FilterGroupId = "entry" | "model" | "scores" | "review";

@@ -794,6 +794,39 @@ func Test_should_turn_related_dataset_filters_on_in_every_environment_config(t *
 	}
 }
 
+func Test_should_leave_metadata_filters_off_unless_config_or_env_var_sets_them(t *testing.T) {
+	// given
+	t.Chdir(writeSampleConfig(t))
+
+	// when
+	defaults, err := config.ReadFromFile("test")
+	require.NoError(t, err)
+	t.Setenv("DYNAMIC_PDB_MODEL_SEARCH_METADATA_FILTERS_ENABLED", "true")
+	withEnv, err := config.ReadFromFile("test")
+
+	// then
+	require.NoError(t, err)
+	assert.False(t, defaults.ModelSearch.MetadataFiltersEnabled)
+	assert.True(t, withEnv.ModelSearch.MetadataFiltersEnabled)
+}
+
+func Test_should_turn_metadata_filters_on_only_locally_until_their_switch_on(t *testing.T) {
+	// given
+	t.Chdir(filepath.Join("..", ".."))
+	t.Setenv("DYNAMIC_PDB_AUTH_GITHUB_CLIENT_SECRET", "test-client-secret")
+	t.Setenv("DYNAMIC_PDB_AUTH_JWT_SECRET", "test-jwt-secret")
+	expected := map[string]bool{"local": true, "dev": false, "production": false}
+
+	for name, enabled := range expected {
+		// when
+		cfg, err := config.ReadFromFile(name)
+
+		// then
+		require.NoError(t, err, name)
+		assert.Equal(t, enabled, cfg.ModelSearch.MetadataFiltersEnabled, name)
+	}
+}
+
 func Test_should_reject_config_when_model_search_count_cap_is_not_positive(t *testing.T) {
 	// given
 	t.Chdir(writeSampleConfig(t))

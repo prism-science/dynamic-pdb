@@ -340,6 +340,68 @@ func (s *ModelSearchSuite) Test_should_answer_400_naming_the_parameter_when_a_re
 	}
 }
 
+func (s *ModelSearchSuite) Test_should_find_models_by_space_group_crystal_conditions_and_author() {
+	// given: two entries sharing a ligand no other test uses
+	token := issueEntryTokenForGitHubIDForTest(s.T(), "model-search-metadata-owner", 8813)
+	ligand := randomCompoundIDForTest()
+	cryo := s.createEntryWithModelsForTest(token, map[string]any{
+		"title": "cryogenic collection", "ligands": []string{ligand}, "space_group": "P 21 21 21",
+		"crystallography": map[string]any{"crystals": []map[string]any{{
+			"id": "1", "growth": map[string]any{"ph": 6.5},
+			"diffractions": []map[string]any{{"id": "1", "temperature_kelvin": 100.0}},
+		}}},
+	}, 1)
+	roomTemperature := createAndActivateEntryForTest(s.T(), token, map[string]any{"entry": map[string]any{
+		"title": "room temperature collection", "ligands": []string{ligand}, "space_group": "C 1 2 1",
+		"crystallography": map[string]any{"crystals": []map[string]any{{
+			"id": "1", "growth": map[string]any{"ph": 8.0},
+			"diffractions": []map[string]any{{"id": "1", "temperature_kelvin": 293.0}},
+		}}},
+	}})
+	authored := createAndActivateModelForTest(s.T(), token, roomTemperature.EntryId, map[string]any{
+		"model": map[string]any{"title": "search model", "metadata": map[string]any{
+			"model_type": "Deposited", "authors": []string{"Fraser, J.S."},
+		}},
+	})
+	base := "/v1/models?ligand_or_cofactor=" + ligand
+
+	// when
+	found := func(query string) []string {
+		return keysForTest(modelSearchResultsByIDForTest(walkModelSearchForTest(s.T(), base+query)))
+	}
+	bySpaceGroup := found("&space_group=p212121")
+	byTemperature := found("&collection_temperature_min=273&collection_temperature_max=300")
+	byGrowthPH := found("&growth_ph_max=7")
+	byAuthor := found("&author=" + url.QueryEscape("fraser, j.s."))
+	byEither := found("&space_group=P212121&space_group=C121")
+
+	// then
+	s.ElementsMatch([]string{cryo[0]}, bySpaceGroup)
+	s.ElementsMatch([]string{authored.ModelId}, byTemperature)
+	s.ElementsMatch([]string{cryo[0]}, byGrowthPH)
+	s.ElementsMatch([]string{authored.ModelId}, byAuthor)
+	s.ElementsMatch([]string{cryo[0], authored.ModelId}, byEither)
+}
+
+func (s *ModelSearchSuite) Test_should_answer_400_naming_the_parameter_when_a_metadata_filter_is_wrong() {
+	for parameter, path := range map[string]string{
+		"collection_temperature_min": "/v1/models?collection_temperature_min=cold",
+		"growth_ph_min":              "/v1/models?growth_ph_min=9&growth_ph_max=4",
+		"altloc_fraction_max":        "/v1/models?altloc_fraction_max=half",
+		"space_group":                "/v1/models?space_group=",
+	} {
+		// when
+		//nolint:bodyclose // decodeJSONResponse closes the response body.
+		response := jsonRequestToServerWithToken(s.T(), modelSearchServer.URL, http.MethodGet, path, nil, "")
+		refused := decodeJSONResponse[httpapi.Error](s.T(), response, http.StatusBadRequest)
+
+		// then
+		s.Require().NotEmpty(refused.Errors, path)
+		s.Require().NotNil(refused.Errors[0].Detail, path)
+		s.Contains(*refused.Errors[0].Detail, parameter, path)
+	}
+}
+
 func keysForTest(results map[string]httpapi.ModelSearchAttributes) []string {
 	keys := make([]string, 0, len(results))
 	for key := range results {

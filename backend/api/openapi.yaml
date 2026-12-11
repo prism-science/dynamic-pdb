@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Dynamic PDB API
-  version: 1.3.0
+  version: 1.4.0
   # The Dynamic PDB Schema version this API enforces (docs/schema/dynamic-pdb-schema-v<version>.md).
   # Every response carries it in Dynamic-PDB-Schema-Version, and info.version in
   # Dynamic-PDB-API-Version. A test keeps it equal to the schema doc's title and change log.
@@ -1069,7 +1069,10 @@ paths:
         compounds_needing_review fields are available only where the server enables model
         search; elsewhere a filter parameter gets 400 and the response has none of them. The
         protein chain filters (protein_chains_min, protein_chain_length_min,
-        protein_chain_length_max, protein_chain_mode) have a switch of their own.
+        protein_chain_length_max, protein_chain_mode) have a switch of their own, and so do the
+        metadata filters (space_group, collection_temperature_min, collection_temperature_max,
+        growth_ph_min, growth_ph_max, altloc_fraction_min, altloc_fraction_max,
+        refinement_software, author).
 
 
         Review flags: every caller sees whether a result is flagged for review
@@ -1187,6 +1190,66 @@ paths:
               type: string
               minLength: 1
               maxLength: 100
+        - name: space_group
+          in: query
+          description: >
+            Entry filter. Models whose entry's space group is one of these Hermann–Mauguin
+            symbols, ignoring case and spaces: "P212121" matches "P 21 21 21". Settings are not
+            folded: "P 1 21 1" and "P 21" are different values. An entry with no space group
+            never matches. Available only where the server enables the metadata filters
+            (model_search.metadata_filters_enabled); elsewhere 400.
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 20
+            items:
+              type: string
+              minLength: 1
+              maxLength: 100
+        - name: collection_temperature_min
+          in: query
+          description: >
+            Entry filter. Models whose entry has a diffraction experiment collected at this
+            temperature or above, in kelvin (inclusive;
+            crystallography.crystals[].diffractions[].temperature_kelvin). With
+            collection_temperature_max, one diffraction experiment must be within both. An
+            entry with no collection temperature never matches. Available only where the server
+            enables the metadata filters; elsewhere 400.
+          required: false
+          schema:
+            type: number
+            format: double
+        - name: collection_temperature_max
+          in: query
+          description: >
+            Entry filter. Models whose entry has a diffraction experiment collected at this
+            temperature or below, in kelvin (inclusive). See collection_temperature_min.
+          required: false
+          schema:
+            type: number
+            format: double
+        - name: growth_ph_min
+          in: query
+          description: >
+            Entry filter. Models whose entry has a crystal grown at this pH or above (inclusive;
+            crystallography.crystals[].growth.ph). With growth_ph_max, one crystal must be
+            within both. An entry with no growth pH never matches. Available only where the
+            server enables the metadata filters; elsewhere 400.
+          required: false
+          schema:
+            type: number
+            format: double
+        - name: growth_ph_max
+          in: query
+          description: >
+            Entry filter. Models whose entry has a crystal grown at this pH or below
+            (inclusive). See growth_ph_min.
+          required: false
+          schema:
+            type: number
+            format: double
         - name: model_type
           in: query
           description: Model filter. Models of one of these types.
@@ -1224,6 +1287,61 @@ paths:
             maxItems: 20
             items:
               $ref: "#/components/schemas/ModelSearchSource"
+        - name: altloc_fraction_min
+          in: query
+          description: >
+            Model filter. Models whose altloc_fraction (the fraction of the first model's polymer
+            residues with two or more conformers, 0 to 1) is at least this value (inclusive). A
+            model with no altloc_fraction never matches. Available only where the server enables
+            the metadata filters; elsewhere 400.
+          required: false
+          schema:
+            type: number
+            format: double
+        - name: altloc_fraction_max
+          in: query
+          description: >
+            Model filter. Models whose altloc_fraction is at most this value (inclusive). See
+            altloc_fraction_min.
+          required: false
+          schema:
+            type: number
+            format: double
+        - name: refinement_software
+          in: query
+          description: >
+            Model filter. Models whose r_work or r_free value names one of these programs as
+            its software (the metric's software_name), ignoring case. The name is matched whole,
+            as stored: "SHELXL" does not match "SHELXL-97", so give each spelling wanted. A model
+            whose R-factors name no software never matches. Available only where the server
+            enables the metadata filters; elsewhere 400.
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 20
+            items:
+              type: string
+              minLength: 1
+              maxLength: 100
+        - name: author
+          in: query
+          description: >
+            Model filter. Models listing one of these names among their authors, ignoring case.
+            The name is matched whole, as the model states it (archive models: "Surname, I.N.",
+            for example "Fraser, J.S."). A model with no authors never matches. Available only
+            where the server enables the metadata filters; elsewhere 400.
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 20
+            items:
+              type: string
+              minLength: 1
+              maxLength: 100
         - name: pdb_id
           in: query
           description: >

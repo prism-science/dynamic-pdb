@@ -136,6 +136,7 @@ func run() int {
 		ChainFiltersEnabled:          cfg.ModelSearch.ChainFiltersEnabled,
 		ResidueFiltersEnabled:        cfg.ModelSearch.ResidueFiltersEnabled,
 		RelatedDatasetFiltersEnabled: cfg.ModelSearch.RelatedDatasetFiltersEnabled,
+		MetadataFiltersEnabled:       cfg.ModelSearch.MetadataFiltersEnabled,
 		CountCap:                     cfg.ModelSearch.CountCap,
 		Requests:                     cfg.ModelSearch.RateLimit.Requests,
 		InternalRequests:             cfg.ModelSearch.RateLimit.InternalRequests,
@@ -145,7 +146,8 @@ func run() int {
 	slog.Info("model search configured", "filters_enabled", cfg.ModelSearch.FiltersEnabled,
 		"chain_filters_enabled", cfg.ModelSearch.ChainFiltersEnabled,
 		"residue_filters_enabled", cfg.ModelSearch.ResidueFiltersEnabled,
-		"related_dataset_filters_enabled", cfg.ModelSearch.RelatedDatasetFiltersEnabled, "count_cap", cfg.ModelSearch.CountCap)
+		"related_dataset_filters_enabled", cfg.ModelSearch.RelatedDatasetFiltersEnabled,
+		"metadata_filters_enabled", cfg.ModelSearch.MetadataFiltersEnabled, "count_cap", cfg.ModelSearch.CountCap)
 	srv = srv.WithSelections(httpapi.SelectionsPolicy{
 		Enabled:          cfg.Selections.Enabled,
 		MaxModels:        cfg.Selections.MaxModels,

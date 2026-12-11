@@ -102,6 +102,11 @@ type ModelSearchConfig struct {
 	// Merged dark: on locally, off on dev and production until their switch-on PRs, dev first.
 	// Off, either parameter gets 400.
 	RelatedDatasetFiltersEnabled bool `mapstructure:"related_dataset_filters_enabled"`
+	// MetadataFiltersEnabled also turns on the filters over stored entry and model metadata:
+	// space_group, collection_temperature, growth_ph, altloc_fraction, refinement_software and
+	// author. Merged dark: on locally, off on dev and production until their switch-on PRs, dev
+	// first. Off, any of them gets 400.
+	MetadataFiltersEnabled bool `mapstructure:"metadata_filters_enabled"`
 	// CountCap is where the total stops counting: above it the total is "CountCap+".
 	CountCap int `mapstructure:"count_cap"`
 	// RateLimit caps searches that count their results (requests without a cursor), per client
@@ -271,6 +276,7 @@ func ReadFromFile(filename string) (Config, error) {
 	v.SetDefault("model_search::chain_filters_enabled", false)
 	v.SetDefault("model_search::residue_filters_enabled", false)
 	v.SetDefault("model_search::related_dataset_filters_enabled", false)
+	v.SetDefault("model_search::metadata_filters_enabled", false)
 	v.SetDefault("model_search::count_cap", defaultModelSearchCountCap)
 	v.SetDefault("model_search::rate_limit::requests", defaultModelSearchRateLimitRequests)
 	v.SetDefault("model_search::rate_limit::internal_requests", defaultModelSearchRateLimitInternalRequests)

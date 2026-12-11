@@ -147,6 +147,11 @@ model_search:
   # has_related_datasets and related_dataset_relation: on on dev first, before production.
   # Rollback: false here, or DYNAMIC_PDB_MODEL_SEARCH_RELATED_DATASET_FILTERS_ENABLED=false.
   related_dataset_filters_enabled: true
+  # The metadata filters (space_group, collection_temperature, growth_ph, altloc_fraction,
+  # refinement_software, author) stay off until their switch-on PR (dev first). Off, any of them
+  # gets 400. Rollback after the switch-on: false here, or
+  # DYNAMIC_PDB_MODEL_SEARCH_METADATA_FILTERS_ENABLED=false.
+  metadata_filters_enabled: false
 selections:
   # Frozen selections (/v1/selections, B1) are on. Rollback: false here, or
   # DYNAMIC_PDB_SELECTIONS_ENABLED=false (downloads off first). The limits keep their defaults.

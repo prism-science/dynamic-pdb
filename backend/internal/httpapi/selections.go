@@ -178,8 +178,9 @@ var errSelectionSearchFiltersOff = errors.New("model search filters are not enab
 // documented limits gets *validation.Error with every field error; a search with filters where
 // model search is off gets errSelectionSearchFiltersOff, one with protein chain filters where they
 // are off gets errChainFiltersOff, one with residue filters where they are off gets
-// errResidueFiltersOff, and one with related dataset filters where they are off gets
-// errRelatedDatasetFiltersOff.
+// errResidueFiltersOff, one with related dataset filters where they are off gets
+// errRelatedDatasetFiltersOff, and one with metadata filters where they are off gets
+// errMetadataFiltersOff.
 func (s *Server) selectionFreezeFromRequest(ctx context.Context, request CreateSelectionRequest) (db.SelectionFreeze, error) {
 	modelIDs, fieldErrors := selectionModelIDs(validation.Root.Field("model_ids"), request.ModelIds)
 	excluded, excludedErrors := selectionModelIDs(validation.Root.Field("exclude_model_ids"), request.ExcludeModelIds)
@@ -260,7 +261,7 @@ func selectionModelIDs(at validation.Pointer, values *[]string) ([]string, []val
 // selectionSearches reads the searches of a save request. It returns each search's filters, each
 // search in a fixed form (once, in the order given), and the field errors of the searches. The
 // error is errSelectionSearchFiltersOff, errChainFiltersOff, errResidueFiltersOff,
-// errRelatedDatasetFiltersOff, or a failure to read the openapi spec.
+// errRelatedDatasetFiltersOff, errMetadataFiltersOff, or a failure to read the openapi spec.
 func (s *Server) selectionSearches(
 	ctx context.Context,
 	at validation.Pointer,
@@ -315,6 +316,10 @@ func (s *Server) selectionSearches(
 				return nil, nil, nil, fmt.Errorf("%w; remove %s from search %d",
 					errRelatedDatasetFiltersOff, strings.Join(parsed.relatedDatasetParameters, ", "), index)
 			}
+			if len(parsed.metadataParameters) > 0 && !s.modelSearch.metadataEnabled {
+				return nil, nil, nil, fmt.Errorf("%w; remove %s from search %d",
+					errMetadataFiltersOff, strings.Join(parsed.metadataParameters, ", "), index)
+			}
 		}
 		if !seen[text] {
 			seen[text] = true
@@ -332,7 +337,7 @@ func (s *Server) writeSelectionRequestError(w http.ResponseWriter, r *http.Reque
 	case errors.As(err, &validationError):
 		writeFieldErrors(w, validationError.Fields)
 	case errors.Is(err, errSelectionSearchFiltersOff), errors.Is(err, errChainFiltersOff), errors.Is(err, errResidueFiltersOff),
-		errors.Is(err, errRelatedDatasetFiltersOff):
+		errors.Is(err, errRelatedDatasetFiltersOff), errors.Is(err, errMetadataFiltersOff):
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 	default:
 		slog.ErrorContext(r.Context(), "read selection request failed", "err", err)
