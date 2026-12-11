@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -45,15 +46,20 @@ func (c ArchiveAnnotationsConfig) validate() error {
 	return nil
 }
 
+// archiveAnnotationsSummaryPrefix starts the change summary of every revision the job makes, so
+// they can be found in the revision history.
+const archiveAnnotationsSummaryPrefix = "archive annotations from RCSB"
+
 type archiveAnnotationOutcome string
 
 const (
 	archiveAnnotationAnnotated archiveAnnotationOutcome = "annotated"
-	// archiveAnnotationNotInArchive means RCSB has no such entry. The entry gets empty
-	// annotations, so the job does not ask for it again.
+	// archiveAnnotationNotInArchive means RCSB has no such entry. The entry gets a revision with
+	// empty annotations, so the job does not ask for it again.
 	archiveAnnotationNotInArchive archiveAnnotationOutcome = "not_in_archive"
-	// archiveAnnotationSkippedNotActive means the revision stopped being the active one while
-	// the job read RCSB. The revision that replaced it is a candidate of the next run.
+	// archiveAnnotationSkippedNotActive means the revision stopped being the active one, or was
+	// changed in place, while the job read RCSB. The active revision is a candidate of the next
+	// run.
 	archiveAnnotationSkippedNotActive archiveAnnotationOutcome = "skipped_not_active"
 	// archiveAnnotationFailed means RCSB could not be read. The entry stays a candidate.
 	archiveAnnotationFailed archiveAnnotationOutcome = "failed"
@@ -62,10 +68,11 @@ const (
 // ArchiveAnnotationsJob gives every active archive entry revision that has none the archive
 // annotations the entry sync writes when it applies a new archive version: the entry's release
 // date, classification, molecular weight, polymer composition and oligomeric state, and its
-// polymer entities' host organisms, taxonomy lineage, Pfam domains and enzyme classes. It sets
-// those keys in place on the active revision, without a new revision, and leaves updated_at as it
-// is. A revision activated later from a draft made before the job ran has no annotations and is a
-// candidate again.
+// polymer entities' host organisms, taxonomy lineage, Pfam domains and enzyme classes. Each entry
+// gets them as a new active revision, a copy of the one before with the annotations added and a
+// change summary that starts with archiveAnnotationsSummaryPrefix; annotated polymer entities are
+// new rows of that revision, so the revision before keeps its own. A revision activated later
+// from a draft made before the job ran has no annotations and is a candidate again.
 type ArchiveAnnotationsJob struct {
 	database   *db.DB
 	rcsbClient *rcsb.RemoteClient
@@ -103,17 +110,23 @@ func NewArchiveAnnotationsJob(
 	}, nil
 }
 
-// entryArchiveAnnotations is what the job read from RCSB for one revision.
+// entryArchiveAnnotations is what the job read for one candidate: the revision as it was, and
+// what RCSB annotates the entry and its polymer entities with.
 type entryArchiveAnnotations struct {
 	candidate models.ArchiveAnnotationCandidate
 	outcome   archiveAnnotationOutcome
+	revision  models.EntryRevision
 	entry     models.EntryArchiveAnnotations
-	entities  []models.PolymerEntityArchiveAnnotations
+	// entities are all the revision's polymer entities, with RCSB's annotations on those it has.
+	entities []models.PolymerEntity
+	// annotatedEntityCount is how many of them the annotations changed.
+	annotatedEntityCount int
 }
 
 // Run takes pages of revisions without annotations until none is left, MaxEntriesPerRun is
-// reached or RunFor is over. Each page reads its revisions from RCSB, then writes them, each in
-// its own transaction. After each page it pauses as long as that page's writes took.
+// reached or RunFor is over. Each page reads its revisions from RCSB, then writes a new revision
+// for each, each in its own transaction. After each page it pauses as long as that page's writes
+// took.
 func (j *ArchiveAnnotationsJob) Run(ctx context.Context) error {
 	started := j.now()
 	runUntil := started.Add(j.cfg.RunFor)
@@ -191,17 +204,21 @@ func (j *ArchiveAnnotationsJob) readAll(
 	return annotations, nil
 }
 
-// read reads one candidate's polymer entities and what RCSB annotates the entry and each of them
-// with. An entry RCSB cannot be read for gives a failed outcome.
+// read reads one candidate's revision and polymer entities, and what RCSB annotates the entry and
+// each of them with. An entry RCSB cannot be read for gives a failed outcome.
 func (j *ArchiveAnnotationsJob) read(
 	ctx context.Context,
 	candidate models.ArchiveAnnotationCandidate,
 ) (entryArchiveAnnotations, error) {
+	revision, err := j.database.Entries.Get(ctx, db.EntryRevisionFilters{ID: &candidate.EntryRevisionID})
+	if err != nil {
+		return entryArchiveAnnotations{}, fmt.Errorf("get revision %s: %w", candidate.EntryRevisionID, err)
+	}
 	entities, err := j.database.PolymerEntities.List(ctx, db.PolymerEntityFilters{EntryRevisionID: &candidate.EntryRevisionID})
 	if err != nil {
 		return entryArchiveAnnotations{}, fmt.Errorf("list polymer entities of revision %s: %w", candidate.EntryRevisionID, err)
 	}
-	read, err := j.readArchive(ctx, candidate, entities)
+	read, err := j.readArchive(ctx, candidate, *revision, entities)
 	if ctx.Err() != nil {
 		return entryArchiveAnnotations{}, fmt.Errorf("read %s: %w", candidate.PDBID, ctx.Err())
 	}
@@ -215,9 +232,15 @@ func (j *ArchiveAnnotationsJob) read(
 func (j *ArchiveAnnotationsJob) readArchive(
 	ctx context.Context,
 	candidate models.ArchiveAnnotationCandidate,
+	revision models.EntryRevision,
 	entities []models.PolymerEntity,
 ) (entryArchiveAnnotations, error) {
-	read := entryArchiveAnnotations{candidate: candidate, outcome: archiveAnnotationAnnotated}
+	read := entryArchiveAnnotations{
+		candidate: candidate,
+		outcome:   archiveAnnotationAnnotated,
+		revision:  revision,
+		entities:  entities,
+	}
 	details, err := j.rcsbClient.GetEntryDetails(ctx, candidate.PDBID)
 	if errors.Is(err, rcsb.ErrNotFound) {
 		read.outcome = archiveAnnotationNotInArchive
@@ -231,56 +254,103 @@ func (j *ArchiveAnnotationsJob) readArchive(
 		return entryArchiveAnnotations{}, fmt.Errorf("read entry annotations: %w", err)
 	}
 	read.entry = *annotations
+	read.entities = make([]models.PolymerEntity, 0, len(entities))
 	for _, entity := range entities {
-		labelEntityID := strings.TrimSpace(stringValue(entity.Metadata.LabelEntityID))
-		if labelEntityID == "" {
-			continue
-		}
-		entityDetails, err := j.rcsbClient.GetPolymerEntityDetails(ctx, candidate.PDBID, labelEntityID)
-		if errors.Is(err, rcsb.ErrNotFound) {
-			continue
-		}
+		annotated, err := j.annotatedPolymerEntity(ctx, candidate.PDBID, entity)
 		if err != nil {
-			return entryArchiveAnnotations{}, fmt.Errorf("get polymer entity %s: %w", labelEntityID, err)
+			return entryArchiveAnnotations{}, err
 		}
-		metadata := polymerEntityMetadataFromRCSB(entityDetails, labelEntityID, nil)
-		read.entities = append(read.entities, models.PolymerEntityArchiveAnnotations{
-			ID:                 entity.ID,
-			HostOrganisms:      metadata.HostOrganisms,
-			TaxonomyLineageIDs: metadata.TaxonomyLineageIDs,
-			PfamDomains:        metadata.PfamDomains,
-			EnzymeClasses:      metadata.EnzymeClasses,
-		})
+		if !hasSameArchiveAnnotations(entity.Metadata, annotated.Metadata) {
+			read.annotatedEntityCount++
+		}
+		read.entities = append(read.entities, annotated)
 	}
 	return read, nil
 }
 
-// write sets one revision's annotations and its polymer entities', in one transaction, and
-// returns the outcome. It writes nothing in a dry run, for a failed read, or when the revision is
-// no longer the active one.
+// annotatedPolymerEntity returns the entity with what RCSB annotates it with. An entity without a
+// label, or one RCSB has no record of, comes back as it is.
+func (j *ArchiveAnnotationsJob) annotatedPolymerEntity(
+	ctx context.Context,
+	pdbID string,
+	entity models.PolymerEntity,
+) (models.PolymerEntity, error) {
+	labelEntityID := strings.TrimSpace(stringValue(entity.Metadata.LabelEntityID))
+	if labelEntityID == "" {
+		return entity, nil
+	}
+	entityDetails, err := j.rcsbClient.GetPolymerEntityDetails(ctx, pdbID, labelEntityID)
+	if errors.Is(err, rcsb.ErrNotFound) {
+		return entity, nil
+	}
+	if err != nil {
+		return models.PolymerEntity{}, fmt.Errorf("get polymer entity %s: %w", labelEntityID, err)
+	}
+	metadata := polymerEntityMetadataFromRCSB(entityDetails, labelEntityID, nil)
+	entity.Metadata.HostOrganisms = metadata.HostOrganisms
+	entity.Metadata.TaxonomyLineageIDs = metadata.TaxonomyLineageIDs
+	entity.Metadata.PfamDomains = metadata.PfamDomains
+	entity.Metadata.EnzymeClasses = metadata.EnzymeClasses
+	return entity, nil
+}
+
+// hasSameArchiveAnnotations compares the four archive annotations of a polymer entity; an empty
+// list and a missing one are the same.
+func hasSameArchiveAnnotations(first models.PolymerEntityMetadata, second models.PolymerEntityMetadata) bool {
+	return sameList(first.HostOrganisms, second.HostOrganisms) &&
+		sameList(first.TaxonomyLineageIDs, second.TaxonomyLineageIDs) &&
+		sameList(first.PfamDomains, second.PfamDomains) &&
+		sameList(first.EnzymeClasses, second.EnzymeClasses)
+}
+
+func sameList[T any](first []T, second []T) bool {
+	return len(first) == 0 && len(second) == 0 || reflect.DeepEqual(first, second)
+}
+
+// write gives one entry its annotations as a new active revision, with its polymer entities', in
+// one transaction, and returns the outcome. It writes nothing in a dry run, for a failed read, or
+// when the revision it read is no longer the active one or was changed since.
 func (j *ArchiveAnnotationsJob) write(ctx context.Context, read entryArchiveAnnotations) (archiveAnnotationOutcome, error) {
 	if j.cfg.DryRun || read.outcome == archiveAnnotationFailed {
 		return read.outcome, nil
 	}
-	outcome := read.outcome
-	err := j.database.Do(ctx, func(ctx context.Context) error {
-		err := j.database.Entries.SetArchiveAnnotations(ctx, read.candidate.EntryRevisionID, read.entry)
-		if errors.Is(err, db.ErrEntryRevisionNotFound) {
-			outcome = archiveAnnotationSkippedNotActive
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("set entry annotations: %w", err)
-		}
-		for _, entity := range read.entities {
-			if err := j.database.PolymerEntities.SetArchiveAnnotations(ctx, entity); err != nil {
-				return fmt.Errorf("set annotations of polymer entity %s: %w", entity.ID, err)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return "", fmt.Errorf("write in one transaction: %w", err)
+	revision := newSyncEntryRevision(read.revision, archiveAnnotationsSummary(read), j.now())
+	revision.Metadata.ArchiveAnnotations = &read.entry
+	err := activateSyncEntryRevision(ctx, j.database, read.revision, revision, read.entities, read.annotatedEntityCount > 0)
+	if errors.Is(err, db.ErrEntryRevisionConflict) || errors.Is(err, db.ErrEntryRevisionNotFound) {
+		return archiveAnnotationSkippedNotActive, nil
 	}
-	return outcome, nil
+	if err != nil {
+		return "", fmt.Errorf("activate the annotated revision: %w", err)
+	}
+	return read.outcome, nil
+}
+
+// archiveAnnotationsSummary is the change summary of the revision the job makes for one entry: the
+// entry values RCSB gave and how many polymer entities it annotated.
+func archiveAnnotationsSummary(read entryArchiveAnnotations) string {
+	if read.outcome == archiveAnnotationNotInArchive {
+		return archiveAnnotationsSummaryPrefix + ": RCSB has no such entry, none added"
+	}
+	added := make([]string, 0, 5)
+	for _, value := range []struct {
+		name    string
+		present bool
+	}{
+		{"release_date", read.entry.ReleaseDate != nil},
+		{"classification", read.entry.Classification != nil},
+		{"molecular_weight_kda", read.entry.MolecularWeightKDa != nil},
+		{"polymer_entity_types", read.entry.PolymerEntityTypes != nil},
+		{"oligomeric_state", read.entry.OligomericState != nil},
+	} {
+		if value.present {
+			added = append(added, value.name)
+		}
+	}
+	entryValues := "no entry values"
+	if len(added) > 0 {
+		entryValues = strings.Join(added, ", ") + " added"
+	}
+	return fmt.Sprintf("%s: %s; %d of %d polymer entities annotated",
+		archiveAnnotationsSummaryPrefix, entryValues, read.annotatedEntityCount, len(read.entities))
 }

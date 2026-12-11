@@ -296,9 +296,6 @@ func newSyncEntryRevision(currentRevision models.EntryRevision, summary string, 
 	return revision
 }
 
-// saveSyncEntryRevision creates revision, gives it the parent's data, and activates it, unless the
-// parent stopped being the active revision meanwhile, or was changed in place since the sync read
-// it (the archive re-derivation job keeps the revision's ID): the revision was built from parent.
 func (j *entrySyncStrategy) saveSyncEntryRevision(
 	ctx context.Context,
 	parent models.EntryRevision,
@@ -306,13 +303,38 @@ func (j *entrySyncStrategy) saveSyncEntryRevision(
 	desiredPolymerEntities []models.PolymerEntity,
 	polymerEntitiesChanged bool,
 ) error {
+	if err := activateSyncEntryRevision(
+		ctx, j.database, parent, revision, desiredPolymerEntities, polymerEntitiesChanged,
+	); err != nil {
+		return err
+	}
+	j.logger.Info(
+		"data sync entry revision activated",
+		"entry_id", revision.EntryID,
+		"revision_id", revision.ID,
+		"change_summary", stringValue(revision.ChangeSummary),
+	)
+	return nil
+}
+
+// activateSyncEntryRevision creates revision, gives it the parent's data, and activates it, unless
+// the parent stopped being the active revision meanwhile, or was changed in place since it was
+// read (the archive re-derivation job keeps the revision's ID): the revision was built from parent.
+func activateSyncEntryRevision(
+	ctx context.Context,
+	database *db.DB,
+	parent models.EntryRevision,
+	revision models.EntryRevision,
+	desiredPolymerEntities []models.PolymerEntity,
+	polymerEntitiesChanged bool,
+) error {
 	entryID := revision.EntryID
-	if err := j.database.Do(ctx, func(ctx context.Context) error {
-		if err := j.database.Entries.Lock(ctx, entryID); err != nil {
+	if err := database.Do(ctx, func(ctx context.Context) error {
+		if err := database.Entries.Lock(ctx, entryID); err != nil {
 			return fmt.Errorf("lock entry: %w", err)
 		}
 		activeState := models.RevisionStateActive
-		activeRevision, err := j.database.Entries.Get(ctx, db.EntryRevisionFilters{
+		activeRevision, err := database.Entries.Get(ctx, db.EntryRevisionFilters{
 			EntryID: &entryID,
 			State:   &activeState,
 		})
@@ -326,12 +348,13 @@ func (j *entrySyncStrategy) saveSyncEntryRevision(
 			return fmt.Errorf("entry revision parent was changed since it was read: %w", db.ErrEntryRevisionConflict)
 		}
 
-		createdRevision, err := j.database.Entries.Create(ctx, revision)
+		createdRevision, err := database.Entries.Create(ctx, revision)
 		if err != nil {
 			return fmt.Errorf("create entry revision: %w", err)
 		}
-		if err := j.saveEntryRevisionData(
+		if err := saveEntryRevisionData(
 			ctx,
+			database,
 			parent.ID,
 			createdRevision.ID,
 			desiredPolymerEntities,
@@ -340,7 +363,7 @@ func (j *entrySyncStrategy) saveSyncEntryRevision(
 		); err != nil {
 			return fmt.Errorf("save entry revision data: %w", err)
 		}
-		activatedRevision, err := j.database.Entries.ActivateRevision(
+		activatedRevision, err := database.Entries.ActivateRevision(
 			ctx,
 			entryID,
 			createdRevision.ID,
@@ -348,47 +371,42 @@ func (j *entrySyncStrategy) saveSyncEntryRevision(
 		if err != nil {
 			return fmt.Errorf("activate entry revision: %w", err)
 		}
-		if err := j.reindexEntry(ctx, *activatedRevision); err != nil {
+		if err := reindexEntry(ctx, database, *activatedRevision); err != nil {
 			return fmt.Errorf("reindex entry: %w", err)
 		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("save entry revision update: %w", err)
 	}
-	j.logger.Info(
-		"data sync entry revision activated",
-		"entry_id", entryID,
-		"revision_id", revision.ID,
-		"change_summary", stringValue(revision.ChangeSummary),
-	)
 	return nil
 }
 
-func (j *entrySyncStrategy) saveEntryRevisionData(
+func saveEntryRevisionData(
 	ctx context.Context,
+	database *db.DB,
 	fromRevisionID uuid.UUID,
 	toRevisionID uuid.UUID,
 	polymerEntities []models.PolymerEntity,
 	polymerEntitiesChanged bool,
 	createdAt time.Time,
 ) error {
-	if err := j.database.Artifacts.CopyEntryRevisionLinks(ctx, fromRevisionID, toRevisionID); err != nil {
+	if err := database.Artifacts.CopyEntryRevisionLinks(ctx, fromRevisionID, toRevisionID); err != nil {
 		return fmt.Errorf("copy artifact links: %w", err)
 	}
 
-	if err := j.database.ProteinSequences.MoveEntryRevision(ctx, fromRevisionID, toRevisionID); err != nil {
+	if err := database.ProteinSequences.MoveEntryRevision(ctx, fromRevisionID, toRevisionID); err != nil {
 		return fmt.Errorf("move protein sequences: %w", err)
 	}
 
 	if !polymerEntitiesChanged {
-		if err := j.database.PolymerEntities.CopyEntryRevisionLinks(ctx, fromRevisionID, toRevisionID); err != nil {
+		if err := database.PolymerEntities.CopyEntryRevisionLinks(ctx, fromRevisionID, toRevisionID); err != nil {
 			return fmt.Errorf("copy polymer entity links: %w", err)
 		}
 		return nil
 	}
 
 	for _, polymerEntity := range polymerEntities {
-		entity, err := j.database.PolymerEntities.Create(ctx, models.PolymerEntity{
+		entity, err := database.PolymerEntities.Create(ctx, models.PolymerEntity{
 			ID:                uuid.New(),
 			ProteinSequenceID: polymerEntity.ProteinSequenceID,
 			Metadata:          polymerEntity.Metadata,
@@ -397,22 +415,22 @@ func (j *entrySyncStrategy) saveEntryRevisionData(
 		if err != nil {
 			return fmt.Errorf("create polymer entity %s: %w", stringValue(polymerEntity.Metadata.LabelEntityID), err)
 		}
-		if err := j.database.PolymerEntities.AttachToEntryRevision(ctx, toRevisionID, entity.ID); err != nil {
+		if err := database.PolymerEntities.AttachToEntryRevision(ctx, toRevisionID, entity.ID); err != nil {
 			return fmt.Errorf("attach polymer entity %s: %w", stringValue(polymerEntity.Metadata.LabelEntityID), err)
 		}
 	}
 	return nil
 }
 
-func (j *entrySyncStrategy) reindexEntry(ctx context.Context, revision models.EntryRevision) error {
-	if err := j.database.EntrySearch.DeleteEntry(ctx, revision.EntryID); err != nil {
+func reindexEntry(ctx context.Context, database *db.DB, revision models.EntryRevision) error {
+	if err := database.EntrySearch.DeleteEntry(ctx, revision.EntryID); err != nil {
 		return fmt.Errorf("clear entry search index: %w", err)
 	}
-	if err := j.database.EntrySearch.IndexEntryRevision(ctx, revision); err != nil {
+	if err := database.EntrySearch.IndexEntryRevision(ctx, revision); err != nil {
 		return fmt.Errorf("index entry revision: %w", err)
 	}
 
-	activeModels, err := j.database.Models.List(ctx, db.ModelRevisionFilters{
+	activeModels, err := database.Models.List(ctx, db.ModelRevisionFilters{
 		EntryID:    new(revision.EntryID),
 		State:      new(models.RevisionStateActive),
 		ModelState: new(models.ModelStateActive),
@@ -421,7 +439,7 @@ func (j *entrySyncStrategy) reindexEntry(ctx context.Context, revision models.En
 		return fmt.Errorf("list active models: %w", err)
 	}
 	for _, model := range activeModels {
-		if err := j.database.EntrySearch.IndexModelRevision(ctx, model); err != nil {
+		if err := database.EntrySearch.IndexModelRevision(ctx, model); err != nil {
 			return fmt.Errorf("index active model revision %s: %w", model.ID, err)
 		}
 	}

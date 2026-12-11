@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"dynamic-pdb/backend/internal/db"
 	"dynamic-pdb/backend/internal/models"
 	"dynamic-pdb/lib/rcsb"
 )
@@ -52,7 +54,22 @@ func (f *rederiveFixture) annotationsJob(t *testing.T, data *rcsbDataServer, cfg
 	return job
 }
 
-func Test_should_annotate_the_entry_and_its_polymer_entities_in_place_when_the_revision_has_no_annotations(t *testing.T) {
+func (f *rederiveFixture) activeRevision(t *testing.T, entryID string) models.EntryRevision {
+	t.Helper()
+	activeState := models.RevisionStateActive
+	revision, err := f.database.Entries.Get(context.Background(), db.EntryRevisionFilters{EntryID: &entryID, State: &activeState})
+	require.NoError(t, err)
+	return *revision
+}
+
+func (f *rederiveFixture) entitiesOf(t *testing.T, revisionID uuid.UUID) []models.PolymerEntity {
+	t.Helper()
+	entities, err := f.database.PolymerEntities.List(context.Background(), db.PolymerEntityFilters{EntryRevisionID: &revisionID})
+	require.NoError(t, err)
+	return entities
+}
+
+func Test_should_give_the_entry_a_new_active_revision_with_the_annotations_when_the_revision_has_none(t *testing.T) {
 	// given
 	fixture := newRederiveFixture(t)
 	data := newRCSBDataServer(t)
@@ -63,9 +80,11 @@ func Test_should_annotate_the_entry_and_its_polymer_entities_in_place_when_the_r
 	// when
 	err := fixture.annotationsJob(t, data, ArchiveAnnotationsConfig{}).Run(context.Background())
 
-	// then
+	// then: a new revision carries the annotations
 	require.NoError(t, err)
-	revision := fixture.revision(t, seeded.revisionID)
+	assert.Equal(t, 2, fixture.revisionCount(t, seeded.entryID))
+	revision := fixture.activeRevision(t, seeded.entryID)
+	assert.Equal(t, &seeded.revisionID, revision.ParentRevisionID)
 	assert.Equal(t, &models.EntryArchiveAnnotations{
 		ReleaseDate:        new("1984-07-17"),
 		Classification:     new("OXYGEN TRANSPORT"),
@@ -74,8 +93,14 @@ func Test_should_annotate_the_entry_and_its_polymer_entities_in_place_when_the_r
 		OligomericState:    new("Hetero 4-mer"),
 	}, revision.Metadata.ArchiveAnnotations)
 	assert.Equal(t, new("P 1 21 1"), revision.Metadata.SpaceGroup)
-	assert.Equal(t, seeded.updatedAt, revision.UpdatedAt)
-	entity := fixture.entity(t, seeded.entityID)
+	assert.Equal(t, new("archive annotations from RCSB: release_date, classification, molecular_weight_kda, "+
+		"polymer_entity_types, oligomeric_state added; 1 of 1 polymer entities annotated"), revision.ChangeSummary)
+	assert.Equal(t, dataSyncUserID, revision.CreatedBy)
+	assert.True(t, revision.UpdatedAt.After(seeded.updatedAt))
+	entities := fixture.entitiesOf(t, revision.ID)
+	require.Len(t, entities, 1)
+	entity := entities[0]
+	assert.NotEqual(t, seeded.entityID, entity.ID)
 	assert.Equal(t, []models.PolymerEntityPfamDomain{{Accession: "PF00042", Name: "Globin (Globin)"}}, entity.Metadata.PfamDomains)
 	assert.Contains(t, entity.Metadata.TaxonomyLineageIDs, 9606)
 	assert.Contains(t, entity.Metadata.TaxonomyLineageIDs, 40674)
@@ -84,6 +109,11 @@ func Test_should_annotate_the_entry_and_its_polymer_entities_in_place_when_the_r
 	assert.Equal(t, entityBefore.Metadata.Mutations, entity.Metadata.Mutations)
 	assert.Equal(t, entityBefore.Metadata.Description, entity.Metadata.Description)
 	assert.Equal(t, entityBefore.Metadata.SourceOrganisms, entity.Metadata.SourceOrganisms)
+
+	// then: the revision before and its polymer entity are as they were
+	before := fixture.revision(t, seeded.revisionID)
+	assert.Nil(t, before.Metadata.ArchiveAnnotations)
+	assert.Equal(t, entityBefore.Metadata, fixture.entity(t, seeded.entityID).Metadata)
 }
 
 func Test_should_ask_rcsb_nothing_when_every_archive_revision_is_annotated(t *testing.T) {
@@ -91,7 +121,7 @@ func Test_should_ask_rcsb_nothing_when_every_archive_revision_is_annotated(t *te
 	fixture := newRederiveFixture(t)
 	data := newRCSBDataServer(t)
 	data.serveHaemoglobin(t, "4HHB")
-	fixture.seedArchiveEntry(t, "4HHB", models.EntryMetadata{})
+	seeded := fixture.seedArchiveEntry(t, "4HHB", models.EntryMetadata{})
 	job := fixture.annotationsJob(t, data, ArchiveAnnotationsConfig{})
 	require.NoError(t, job.Run(context.Background()))
 	requestsOfFirstRun := data.requestCount()
@@ -103,9 +133,10 @@ func Test_should_ask_rcsb_nothing_when_every_archive_revision_is_annotated(t *te
 	require.NoError(t, err)
 	assert.Equal(t, 3, requestsOfFirstRun)
 	assert.Equal(t, requestsOfFirstRun, data.requestCount())
+	assert.Equal(t, 2, fixture.revisionCount(t, seeded.entryID))
 }
 
-func Test_should_write_no_annotation_when_the_run_is_a_dry_run(t *testing.T) {
+func Test_should_write_no_revision_when_the_run_is_a_dry_run(t *testing.T) {
 	// given
 	fixture := newRederiveFixture(t)
 	data := newRCSBDataServer(t)
@@ -118,11 +149,12 @@ func Test_should_write_no_annotation_when_the_run_is_a_dry_run(t *testing.T) {
 	// then
 	require.NoError(t, err)
 	assert.Equal(t, 3, data.requestCount())
+	assert.Equal(t, 1, fixture.revisionCount(t, seeded.entryID))
 	assert.Nil(t, fixture.revision(t, seeded.revisionID).Metadata.ArchiveAnnotations)
 	assert.Empty(t, fixture.entity(t, seeded.entityID).Metadata.PfamDomains)
 }
 
-func Test_should_give_empty_annotations_when_rcsb_has_no_such_entry(t *testing.T) {
+func Test_should_give_a_revision_with_empty_annotations_when_rcsb_has_no_such_entry(t *testing.T) {
 	// given
 	fixture := newRederiveFixture(t)
 	data := newRCSBDataServer(t)
@@ -137,7 +169,13 @@ func Test_should_give_empty_annotations_when_rcsb_has_no_such_entry(t *testing.T
 	// then: read and found nothing, so not asked for again.
 	require.NoError(t, err)
 	require.NoError(t, secondErr)
-	assert.Equal(t, &models.EntryArchiveAnnotations{}, fixture.revision(t, seeded.revisionID).Metadata.ArchiveAnnotations)
+	assert.Equal(t, 2, fixture.revisionCount(t, seeded.entryID))
+	revision := fixture.activeRevision(t, seeded.entryID)
+	assert.Equal(t, &models.EntryArchiveAnnotations{}, revision.Metadata.ArchiveAnnotations)
+	assert.Equal(t, new("archive annotations from RCSB: RCSB has no such entry, none added"), revision.ChangeSummary)
+	entities := fixture.entitiesOf(t, revision.ID)
+	require.Len(t, entities, 1)
+	assert.Equal(t, seeded.entityID, entities[0].ID)
 	assert.Equal(t, 1, requestsOfFirstRun)
 	assert.Equal(t, requestsOfFirstRun, data.requestCount())
 }
@@ -158,9 +196,9 @@ func Test_should_leave_the_entry_a_candidate_and_go_on_when_rcsb_cannot_be_read_
 
 	// then
 	require.NoError(t, err)
-	assert.NotNil(t, fixture.revision(t, readable.revisionID).Metadata.ArchiveAnnotations)
+	assert.NotNil(t, fixture.activeRevision(t, readable.entryID).Metadata.ArchiveAnnotations)
+	assert.Equal(t, 1, fixture.revisionCount(t, unreadable.entryID))
 	assert.Nil(t, fixture.revision(t, unreadable.revisionID).Metadata.ArchiveAnnotations)
-	assert.Empty(t, fixture.entity(t, unreadable.entityID).Metadata.PfamDomains)
 
 	// when: RCSB answers again
 	data.mu.Lock()
@@ -170,11 +208,14 @@ func Test_should_leave_the_entry_a_candidate_and_go_on_when_rcsb_cannot_be_read_
 
 	// then
 	require.NoError(t, err)
-	assert.NotNil(t, fixture.revision(t, unreadable.revisionID).Metadata.ArchiveAnnotations)
-	assert.NotEmpty(t, fixture.entity(t, unreadable.entityID).Metadata.PfamDomains)
+	annotated := fixture.activeRevision(t, unreadable.entryID)
+	assert.NotNil(t, annotated.Metadata.ArchiveAnnotations)
+	entities := fixture.entitiesOf(t, annotated.ID)
+	require.Len(t, entities, 1)
+	assert.NotEmpty(t, entities[0].Metadata.PfamDomains)
 }
 
-func Test_should_write_nothing_when_the_revision_stops_being_active_while_rcsb_is_read(t *testing.T) {
+func Test_should_write_no_revision_when_the_revision_stops_being_active_while_rcsb_is_read(t *testing.T) {
 	// given
 	fixture := newRederiveFixture(t)
 	data := newRCSBDataServer(t)
@@ -193,8 +234,42 @@ func Test_should_write_nothing_when_the_revision_stops_being_active_while_rcsb_i
 
 	// then
 	require.NoError(t, err)
+	assert.Equal(t, 1, fixture.revisionCount(t, seeded.entryID))
 	assert.Nil(t, fixture.revision(t, seeded.revisionID).Metadata.ArchiveAnnotations)
 	assert.Empty(t, fixture.entity(t, seeded.entityID).Metadata.PfamDomains)
+}
+
+func Test_should_write_no_revision_when_the_revision_is_changed_in_place_while_rcsb_is_read(t *testing.T) {
+	// given: the archive re-derivation job fills the lists of the revision the job has read
+	fixture := newRederiveFixture(t)
+	data := newRCSBDataServer(t)
+	data.serveHaemoglobin(t, "4HHB")
+	seeded := fixture.seedArchiveEntry(t, "4HHB", models.EntryMetadata{})
+	var changeOnce sync.Once
+	data.onRequest = func(string) {
+		changeOnce.Do(func() {
+			assert.NoError(t, fixture.database.Entries.UpdateComposition(context.Background(), seeded.revisionID,
+				models.EntryComposition{Ligands: &[]string{"SO4"}, Cofactors: &[]string{}}))
+		})
+	}
+	job := fixture.annotationsJob(t, data, ArchiveAnnotationsConfig{})
+
+	// when
+	err := job.Run(context.Background())
+
+	// then
+	require.NoError(t, err)
+	assert.Equal(t, 1, fixture.revisionCount(t, seeded.entryID))
+	assert.Nil(t, fixture.revision(t, seeded.revisionID).Metadata.ArchiveAnnotations)
+
+	// when: the next run reads the revision as it now is
+	err = job.Run(context.Background())
+
+	// then
+	require.NoError(t, err)
+	annotated := fixture.activeRevision(t, seeded.entryID)
+	assert.NotNil(t, annotated.Metadata.ArchiveAnnotations)
+	assert.Equal(t, &[]string{"SO4"}, annotated.Metadata.Ligands)
 }
 
 func Test_should_stop_annotating_at_the_cap_when_max_entries_per_run_is_set(t *testing.T) {

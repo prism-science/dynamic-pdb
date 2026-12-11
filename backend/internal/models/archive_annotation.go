@@ -8,12 +8,3 @@ type ArchiveAnnotationCandidate struct {
 	EntryID         string
 	PDBID           string
 }
-
-// PolymerEntityArchiveAnnotations is what the archive annotates one polymer entity with.
-type PolymerEntityArchiveAnnotations struct {
-	ID                 uuid.UUID
-	HostOrganisms      []PolymerEntityOrganism
-	TaxonomyLineageIDs []int
-	PfamDomains        []PolymerEntityPfamDomain
-	EnzymeClasses      []string
-}

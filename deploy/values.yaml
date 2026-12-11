@@ -352,8 +352,8 @@ archiveRederiveJob:
 # The archive annotations job: gives archive entries that have none the archive annotations the
 # entry sync writes with a new archive version (release date, classification, molecular weight,
 # polymer composition, oligomeric state; per polymer entity the expression hosts, taxonomy
-# lineage, Pfam domains and enzyme classes), read from the RCSB data API, in place on the active
-# revision. On for a planned run only; see the README. The archive annotation filters
+# lineage, Pfam domains and enzyme classes), read from the RCSB data API, as a new revision of
+# each entry. On for a planned run only; see the README. The archive annotation filters
 # (model_search.archive_annotation_filters_enabled) wait for it.
 archiveAnnotationsJob:
   enabled: false

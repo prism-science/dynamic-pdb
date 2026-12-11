@@ -735,36 +735,6 @@ func (r *EntriesRepository) ListWithoutArchiveAnnotations(
 	return candidates, nil
 }
 
-// SetArchiveAnnotations sets the archive annotations of an active entry revision in place, for
-// the archive annotations job. The other metadata keys and updated_at stay as they are.
-func (r *EntriesRepository) SetArchiveAnnotations(
-	ctx context.Context,
-	revisionID uuid.UUID,
-	annotations models.EntryArchiveAnnotations,
-) error {
-	encoded, err := json.Marshal(annotations)
-	if err != nil {
-		return fmt.Errorf("prepare archive annotations: %w", err)
-	}
-	result, err := r.queriers.Querier(ctx, r.db).ExecContext(ctx,
-		`update entry_revisions
-		 set metadata = jsonb_set(metadata, '{archive_annotations}', cast($2 as jsonb))
-		 where id = $1 and state = 'active'`,
-		revisionID, string(encoded),
-	)
-	if err != nil {
-		return fmt.Errorf("set archive annotations of entry revision %s: %w", revisionID, err)
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("count updated entry revisions: %w", err)
-	}
-	if updated != 1 {
-		return ErrEntryRevisionNotFound
-	}
-	return nil
-}
-
 // UpdateComposition sets the composition of an active entry revision in place, for the archive
 // re-derivation job. It changes only those values: the
 // other metadata keys and updated_at stay as they are.

@@ -404,7 +404,6 @@ func (s *ModelSearchSuite) Test_should_answer_400_naming_the_parameter_when_a_me
 
 func (s *ModelSearchSuite) Test_should_find_models_by_the_archive_annotations_of_their_entry() {
 	// given: two entries sharing a ligand no other test uses, annotated as the archive sync does
-	ctx := context.Background()
 	token := issueEntryTokenForGitHubIDForTest(s.T(), "model-search-annotations-owner", 8814)
 	ligand := randomCompoundIDForTest()
 	modelIDs := make(map[string]string)
@@ -421,7 +420,7 @@ func (s *ModelSearchSuite) Test_should_find_models_by_the_archive_annotations_of
 		entry := createAndActivateEntryForTest(s.T(), token, map[string]any{"entry": map[string]any{
 			"title": name + " entry", "ligands": []string{ligand},
 		}})
-		s.Require().NoError(testDatabase.Entries.SetArchiveAnnotations(ctx, entry.RevisionId, annotations))
+		setArchiveAnnotationsForTest(s.T(), entry.RevisionId, annotations)
 		model := createAndActivateModelForTest(s.T(), token, entry.EntryId, map[string]any{
 			"model": map[string]any{"title": "search model", "metadata": map[string]any{"model_type": "Deposited"}},
 		})

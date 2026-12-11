@@ -266,13 +266,13 @@ func (s *EntriesSuite) Test_should_return_archive_annotations_of_the_entry_and_i
 			},
 		},
 	})
-	s.Require().NoError(testDatabase.Entries.SetArchiveAnnotations(ctx, entry.RevisionId, models.EntryArchiveAnnotations{
+	setArchiveAnnotationsForTest(s.T(), entry.RevisionId, models.EntryArchiveAnnotations{
 		ReleaseDate:        new("2009-06-30"),
 		Classification:     new("LYASE"),
 		MolecularWeightKDa: new(29.6),
 		PolymerEntityTypes: new("Protein (only)"),
 		OligomericState:    new("Monomer"),
-	}))
+	})
 	sequences, err := testDatabase.ProteinSequences.List(ctx, db.ProteinSequenceFilters{EntryRevisionID: &entry.RevisionId})
 	s.Require().NoError(err)
 	s.Require().Len(sequences, 1)
@@ -281,18 +281,17 @@ func (s *EntriesSuite) Test_should_return_archive_annotations_of_the_entry_and_i
 	_, err = testDatabase.PolymerEntities.Create(ctx, models.PolymerEntity{
 		ID:                polymerEntityID,
 		ProteinSequenceID: sequences[0].ID,
-		Metadata:          models.PolymerEntityMetadata{LabelEntityID: new("1")},
-		CreatedAt:         time.Now().UTC(),
+		Metadata: models.PolymerEntityMetadata{
+			LabelEntityID:      new("1"),
+			HostOrganisms:      []models.PolymerEntityOrganism{{ScientificName: "Escherichia coli", NCBITaxonomyID: &hostTaxonomyID}},
+			TaxonomyLineageIDs: []int{9606, 40674},
+			PfamDomains:        []models.PolymerEntityPfamDomain{{Accession: "PF00194", Name: "Carb_anhydrase"}},
+			EnzymeClasses:      []string{"4", "4.2", "4.2.1", "4.2.1.1"},
+		},
+		CreatedAt: time.Now().UTC(),
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(testDatabase.PolymerEntities.AttachToEntryRevision(ctx, entry.RevisionId, polymerEntityID))
-	s.Require().NoError(testDatabase.PolymerEntities.SetArchiveAnnotations(ctx, models.PolymerEntityArchiveAnnotations{
-		ID:                 polymerEntityID,
-		HostOrganisms:      []models.PolymerEntityOrganism{{ScientificName: "Escherichia coli", NCBITaxonomyID: &hostTaxonomyID}},
-		TaxonomyLineageIDs: []int{9606, 40674},
-		PfamDomains:        []models.PolymerEntityPfamDomain{{Accession: "PF00194", Name: "Carb_anhydrase"}},
-		EnzymeClasses:      []string{"4", "4.2", "4.2.1", "4.2.1.1"},
-	}))
 
 	// when
 	//nolint:bodyclose // decodeJSONResponse closes the response body.
@@ -1155,4 +1154,22 @@ func (s *EntriesSuite) Test_should_create_model_revision_when_active_revision_ha
 	s.NotEqual(model.RevisionId, renamed.RevisionId)
 	s.Equal("renamed model", stringValue(published.Title))
 	s.Len(published.Metrics, 2, "both quarantined metrics are copied, none dropped")
+}
+
+// setArchiveAnnotationsForTest gives the entry revision the archive annotations the archive sync
+// and the annotation fill write. No API sets them.
+func setArchiveAnnotationsForTest(t *testing.T, revisionID uuid.UUID, annotations models.EntryArchiveAnnotations) {
+	t.Helper()
+	encoded, err := json.Marshal(annotations)
+	require.NoError(t, err)
+	rawDatabase, err := sqlx.Connect("postgres", rawTestDatabaseDSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rawDatabase.Close()) })
+	result, err := rawDatabase.Exec(`update entry_revisions
+		set metadata = jsonb_set(metadata, '{archive_annotations}', cast($2 as jsonb))
+		where id = $1`, revisionID, string(encoded))
+	require.NoError(t, err)
+	updated, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), updated)
 }
