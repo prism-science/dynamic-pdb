@@ -1130,9 +1130,10 @@ each field was obtained.
 - `uniprot_position` is not stored: the API joins it from the entry's oldest active Deposited
   model's rows by author numbering when the revision is returned.
 
-They are off in every environment: `coordinate_index.residue_rows`, `residue_rows_fill`,
-`residue_member_reports` and `residue_rows_archive_copies` are `false` in
-`backend/config/<env>.yml`, and so is `residue_data.sources_enabled` for the API. All five are in
+They are on for dev only, since its switch-on PR (S12): `coordinate_index.residue_rows`,
+`residue_rows_fill` and `residue_rows_archive_copies` are `true` in `backend/config/dev.yml`, and
+so is `residue_data.sources_enabled` for the API; `residue_member_reports` stays `false`. All five
+are `false` in `backend/config/production.yml` and `local.yml`. All five are in
 `backend/config/<env>.yml`, so each environment is switched on and off by its own PR (the Helm
 values are the same for dev and prod). Off, a read stores no rows and keeps any an earlier read
 stored; the API returns a revision's own rows only, without `residue_data_sources`. The job
@@ -1141,7 +1142,12 @@ rows on and `residue_counts` off: a row's `conformer_count` must come from the r
 the search's counts. Member reports are their own switch-on PR, after the rows' fill and a way to
 download them through the API.
 
-Rollout, dev first, each step its own PR:
+Rollout, dev first, each step its own PR. Dev took steps 2 and 4 in one PR (S12), with archive
+copies, as it has few files; production keeps the steps apart. To roll dev back:
+`residue_data.sources_enabled: false` stops the API returning the stored rows; `residue_rows`,
+`residue_rows_fill` and `residue_rows_archive_copies` all `false` stop the writes (suspend the
+CronJob to stop at once). Stored sets, runs and rows stay; a later switch-on keeps them, and the
+fill reads again only files whose rows are missing or out of date.
 
 1. Before the fill: check RDS free storage. The rows of the ~152,000 Multiconformer and Ensemble
    files on prod are estimated at about 1 GB, and their runs at about 40 MB; stop the fill if free

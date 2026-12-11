@@ -154,8 +154,13 @@ coordinate_index:
 	assert.True(t, cfg.CoordinateIndex.ResidueMemberReports)
 }
 
-func Test_should_store_no_residue_rows_in_any_environment_when_the_repository_configs_are_read(t *testing.T) {
-	for _, env := range []string{"local", "dev", "production"} {
+func Test_should_store_residue_rows_in_dev_only_when_the_repository_configs_are_read(t *testing.T) {
+	type switches struct{ rows, fill, memberReports, archiveCopies bool }
+	for env, want := range map[string]switches{
+		"local":      {},
+		"dev":        {rows: true, fill: true, archiveCopies: true},
+		"production": {},
+	} {
 		t.Run(env, func(t *testing.T) {
 			// given
 			t.Chdir("../..")
@@ -163,12 +168,14 @@ func Test_should_store_no_residue_rows_in_any_environment_when_the_repository_co
 			// when
 			cfg, err := readConfig(env)
 
-			// then: merged dark; each environment's switch-on PR turns them on.
+			// then: dev since its switch-on PR (S12), production with its own; member reports are their
+			// own PR, after the fill. The rows need conformer counts, on in every environment (see
+			// Test_should_count_conformers_in_every_environment_when_the_repository_configs_are_read).
 			require.NoError(t, err)
-			assert.False(t, cfg.CoordinateIndex.ResidueRows)
-			assert.False(t, cfg.CoordinateIndex.ResidueRowsFill)
-			assert.False(t, cfg.CoordinateIndex.ResidueMemberReports)
-			assert.False(t, cfg.CoordinateIndex.ResidueRowsArchiveCopies)
+			assert.Equal(t, want.rows, cfg.CoordinateIndex.ResidueRows)
+			assert.Equal(t, want.fill, cfg.CoordinateIndex.ResidueRowsFill)
+			assert.Equal(t, want.memberReports, cfg.CoordinateIndex.ResidueMemberReports)
+			assert.Equal(t, want.archiveCopies, cfg.CoordinateIndex.ResidueRowsArchiveCopies)
 		})
 	}
 }
